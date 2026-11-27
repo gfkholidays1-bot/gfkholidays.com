@@ -1,5 +1,5 @@
 import { useState, useEffect, FormEvent } from 'react';
-import { Agent, Booking, Package, TransportRoute, Hotel, Ticket, Allotment, Review, GlobalSettings, FlightInquiry } from './types';
+import { Agent, Booking, Package, TransportRoute, Hotel, Ticket, Allotment, GlobalSettings, FlightInquiry } from './types';
 import { useFirestoreCollection } from './hooks/useFirestore';
 import {
   INITIAL_PACKAGES,
@@ -21,24 +21,53 @@ import ProductDetail from './components/ProductDetail';
 import { CheckoutForm, BookingSuccess, StripeCheckoutMeta } from './components/CheckoutAndSuccess';
 import AgentPortal from './components/AgentPortal';
 import AdminPortal from './components/AdminPortal';
-import CtfuBuilder from './components/CtfuBuilder';
 import MobileBottomNav from './components/MobileBottomNav';
 import MarketplaceBookingSection from './components/MarketplaceBookingSection';
+import TripVoucherCenter, { UnlockedBookingPaymentPayload } from './components/TripVoucherCenter';
+import TermsAndPoliciesPage from './components/TermsAndPoliciesPage';
 import {
   syncFxConfig,
   formatCurrencyValue,
   SupportedCurrency,
   setDefaultCurrencyByCountry,
   resolveCountryFromCoordinates,
-  detectGeoCurrency
+  detectGeoCurrency,
+  useCurrencyRate
 } from './lib/currency';
 import { isHomeSectionId, scrollToHomeSection } from './lib/homeSections';
+import { applyDynamicSeo } from './lib/seo';
 import {
+  isCompletePackageProduct,
+  isHotelProduct,
+  isInstantVoucherProduct,
+  requiresAvailabilityCheckFirst,
+  computeVoucherValidUntil,
+  computeStripeSettlementEta,
+  saveRecentBookingId
+} from './lib/pricing';
+import {
+  resolveActiveBrandLogo,
   resolveBookingMailDispatch,
   dispatchTransactionalEmail,
   renderTransactionalEmail
 } from './lib/mailRouting';
+import { formatMyr, generateInvoicePdfBase64, resolveInvoiceModel } from './lib/invoicePdf';
 import { Sparkles } from 'lucide-react';
+
+const PUBLIC_SEO_PATHS = new Set([
+  '/',
+  '/search',
+  '/tickets',
+  '/hotels',
+  '/transport',
+  '/flights',
+  '/cruises',
+  '/restaurants',
+  '/marketplaces',
+  '/terms',
+  '/package',
+  '/my-bookings'
+]);
 
 function useBrowserGeolocationCurrency() {
   useEffect(() => {
@@ -97,7 +126,6 @@ export default function App() {
   const [agents, setAgents] = useFirestoreCollection<Agent>('agents', INITIAL_AGENTS);
   const [bookings, setBookings] = useFirestoreCollection<Booking>('bookings', INITIAL_BOOKINGS);
   const [allotments, setAllotments] = useFirestoreCollection<Allotment>('allotments', INITIAL_ALLOTMENTS);
-  const [reviews, setReviews] = useFirestoreCollection<Review>('reviews', []);
   const [flightInquiries, setFlightInquiries] = useFirestoreCollection<FlightInquiry>('flight_inquiries', []);
   const [settings, setSettings] = useFirestoreCollection<GlobalSettings>('settings', [DEFAULT_GLOBAL_SETTINGS]);
 
@@ -107,14 +135,39 @@ export default function App() {
     ...(rawGlobalSettings || {})
   };
 
-  // 2. Navigation State Engine
+  // Track current region/currency for localized SEO & JSON-LD
+  const { currency, geoInfo } = useCurrencyRate();
+
+  // Respect explicit ?region=IN|MY|SG links (used by hreflang tags)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const region = new URLSearchParams(window.location.search).get('region')?.toUpperCase();
+    if (region === 'IN') setDefaultCurrencyByCountry('IN', 'India', 'locale-timezone');
+    else if (region === 'MY') setDefaultCurrencyByCountry('MY', 'Malaysia', 'locale-timezone');
+    else if (region === 'SG') setDefaultCurrencyByCountry('SG', 'Singapore', 'locale-timezone');
+  }, []);
+
+  // 2. Navigation State Engine (supports clean crawlable public URLs & /admin)
   const [currentPath, setCurrentPath] = useState<string>(() => {
-    if (typeof window !== 'undefined' && (window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/'))) {
-      return '/admin';
-    }
+    if (typeof window === 'undefined') return '/';
+    const p = window.location.pathname;
+    if (p === '/admin' || p.startsWith('/admin/')) return '/admin';
+    if (PUBLIC_SEO_PATHS.has(p)) return p;
     return '/';
   });
-  const [routeParams, setRouteParams] = useState<any>({});
+  const [routeParams, setRouteParams] = useState<any>(() => {
+    if (typeof window === 'undefined') return {};
+    const search = new URLSearchParams(window.location.search);
+    if (window.location.pathname === '/package') {
+      const id = search.get('id');
+      if (id) return { id };
+    }
+    if (window.location.pathname === '/my-bookings') {
+      const bookingId = search.get('booking_id');
+      if (bookingId) return { bookingId };
+    }
+    return {};
+  });
   const [navHistory, setNavHistory] = useState<Array<{ path: string; params?: any }>>([]);
 
   // 3. Authentication & Sessions State Engine
@@ -130,20 +183,37 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [authModalRole, setAuthModalRole] = useState<'customer' | 'agent' | null>(null);
 
-  // Sync dynamic SEO & Favicon from Admin Portal settings
+  // Sync dynamic route-specific & region-aware SEO tags, OpenGraph, hreflang & JSON-LD
   useEffect(() => {
-    if (globalSettings.seoTitle) {
-      document.title = globalSettings.seoTitle;
-    }
-    if (globalSettings.seoDescription) {
-      const descMeta = document.querySelector('meta[name="description"]');
-      if (descMeta) descMeta.setAttribute('content', globalSettings.seoDescription);
-    }
-    if (globalSettings.seoKeywords) {
-      const kwMeta = document.querySelector('meta[name="keywords"]');
-      if (kwMeta) kwMeta.setAttribute('content', globalSettings.seoKeywords);
-    }
-  }, [globalSettings.seoTitle, globalSettings.seoDescription, globalSettings.seoKeywords]);
+    const activeProduct =
+      currentPath === '/package' && routeParams?.id
+        ? packages.find((p) => p.id === routeParams.id) ||
+          transport.find((t) => t.id === routeParams.id) ||
+          hotels.find((h) => h.id === routeParams.id) ||
+          tickets.find((t) => t.id === routeParams.id)
+        : undefined;
+
+    applyDynamicSeo({
+      path: currentPath,
+      countryCode: geoInfo.countryCode,
+      currency,
+      globalSettings,
+      product: activeProduct,
+      imageMap: IMAGE_MAP
+    });
+  }, [
+    currentPath,
+    routeParams?.id,
+    geoInfo.countryCode,
+    currency,
+    globalSettings.seoTitle,
+    globalSettings.seoDescription,
+    globalSettings.seoKeywords,
+    packages,
+    transport,
+    hotels,
+    tickets
+  ]);
 
   // Sync Admin-configured FX buffer (+₹1 default INR, +2% international) and auto-refresh interval (120s default)
   useEffect(() => {
@@ -172,9 +242,9 @@ export default function App() {
     globalSettings.fxManualRateOverride
   ]);
 
-  // Browser URL /admin detection (Admin portal is only accessible via browser URL /admin)
+  // Browser URL /admin detection & popstate history sync
   useEffect(() => {
-    const checkBrowserAdminUrl = () => {
+    const syncRouteFromLocation = () => {
       const pathname = window.location.pathname;
       const hash = window.location.hash;
       const searchParams = new URLSearchParams(window.location.search);
@@ -187,51 +257,157 @@ export default function App() {
       ) {
         setUserRole('admin');
         setCurrentPath('/admin');
+        return;
+      }
+      if (PUBLIC_SEO_PATHS.has(pathname)) {
+        setCurrentPath(pathname);
+        if (pathname === '/package') {
+          const pkgId = searchParams.get('id');
+          setRouteParams(pkgId ? { id: pkgId } : {});
+        } else if (pathname === '/my-bookings') {
+          const bookingId = searchParams.get('booking_id');
+          const autoOpenStripe = searchParams.get('pay_stripe') === '1';
+          setRouteParams(bookingId ? { bookingId, autoOpenStripe } : { autoOpenStripe });
+        }
       }
     };
 
-    checkBrowserAdminUrl();
-    window.addEventListener('hashchange', checkBrowserAdminUrl);
-    window.addEventListener('popstate', checkBrowserAdminUrl);
+    syncRouteFromLocation();
+    window.addEventListener('hashchange', syncRouteFromLocation);
+    window.addEventListener('popstate', syncRouteFromLocation);
     return () => {
-      window.removeEventListener('hashchange', checkBrowserAdminUrl);
-      window.removeEventListener('popstate', checkBrowserAdminUrl);
+      window.removeEventListener('hashchange', syncRouteFromLocation);
+      window.removeEventListener('popstate', syncRouteFromLocation);
     };
   }, []);
 
-  // Handle Stripe Checkout redirect return (?stripe_status=success|cancelled&booking_id=...)
+  // Handle Stripe Checkout redirect return (?stripe_status=success|cancelled&booking_id=...&session_id=...)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const stripeStatus = params.get('stripe_status');
     const bookingId = params.get('booking_id');
+    const urlSessionId = params.get('session_id');
     if (!stripeStatus || !bookingId) return;
 
-    const matched = bookings.find(b => b.id === bookingId);
+    const matched = bookings.find((b) => b.id === bookingId);
     if (!matched) return;
 
-    if (stripeStatus === 'success') {
-      if (matched.paymentStatus !== 'PAID') {
-        const updated = bookings.map(b =>
-          b.id === bookingId
-            ? { ...b, paymentStatus: 'PAID' as const, status: 'CONFIRMED' as const }
-            : b
-        );
-        setBookings(updated);
-      }
-      const productItem = getNormalizedItem(matched.pkgId);
-      setRouteParams({
-        booking: { ...matched, paymentStatus: 'PAID', status: 'CONFIRMED' },
-        product: productItem
-      });
-      setCurrentPath('/booking-success');
-      showToast(`Stripe INR payment confirmed for ${bookingId}.`);
-    } else if (stripeStatus === 'cancelled') {
-      showToast(`Stripe checkout cancelled for ${bookingId}. You can retry payment anytime.`);
-    }
+    let cancelled = false;
 
     const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
     window.history.replaceState({}, document.title, cleanUrl);
+
+    if (stripeStatus === 'cancelled') {
+      showToast(`Stripe checkout cancelled for ${bookingId}. You can retry payment anytime.`);
+      return;
+    }
+
+    if (stripeStatus === 'success') {
+      (async () => {
+        const sessionToVerify =
+          urlSessionId && urlSessionId !== '{CHECKOUT_SESSION_ID}'
+            ? urlSessionId
+            : matched.stripeSessionId;
+
+        let verifiedSource: Booking['paymentVerifiedBy'] = 'stripe_redirect';
+        if (sessionToVerify) {
+          try {
+            const verifyRes = await fetch('/api/verify-stripe-session', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ sessionId: sessionToVerify, bookingId })
+            });
+            const verifyData = await verifyRes.json().catch(() => ({}));
+            if (verifyData?.verified && !verifyData?.paid) {
+              if (!cancelled) {
+                showToast(`Stripe reports payment status "${verifyData.paymentStatus}" for ${bookingId}.`);
+              }
+              return;
+            }
+            if (verifyData?.verified && verifyData?.paid) {
+              verifiedSource = 'stripe_api';
+            }
+          } catch {
+            // Fallback gracefully to redirect confirmation if offline
+          }
+        }
+
+        if (cancelled) return;
+
+        const productItem = getNormalizedItem(matched.pkgId);
+        const allowDeposit = isCompletePackageProduct(productItem);
+        const isDepositPlan = allowDeposit && matched.paymentPlan === 'deposit_30';
+        const nextPayStatus: Booking['paymentStatus'] = isDepositPlan ? 'PARTIAL_DEPOSIT' : 'PAID';
+        const hasAllotment = Boolean(matched.allotmentId);
+        const isInstantTicket = isInstantVoucherProduct(productItem);
+        const autoVoucher = isInstantTicket || hasAllotment;
+        const nowIso = new Date().toISOString();
+        const waitDays = Number(globalSettings.stripePayoutWaitDays) || 30;
+
+        const nextStatus: Booking['status'] = 'CONFIRMED';
+        const nextOpsStatus: Booking['operationsStatus'] = 'VOUCHER_ISSUED';
+        const totalMyr = Number(matched.total) || 0;
+        const paidDepositMyr = isDepositPlan
+          ? Number(matched.depositAmountMyr) || Math.max(1, Math.round(totalMyr * 0.3))
+          : totalMyr;
+        const nextBalanceDueMyr = isDepositPlan ? Math.max(0, totalMyr - paidDepositMyr) : 0;
+
+        const updatedBooking: Booking = {
+          ...matched,
+          stripeSessionId: sessionToVerify || matched.stripeSessionId,
+          paymentPlan: isDepositPlan ? 'deposit_30' : 'full',
+          paymentStatus: nextPayStatus,
+          paymentVerifiedBy: verifiedSource,
+          status: nextStatus,
+          operationsStatus: nextOpsStatus,
+          depositAmountMyr: paidDepositMyr,
+          balanceDueMyr: nextBalanceDueMyr,
+          paidAt: matched.paidAt || nowIso,
+          confirmedAt: matched.confirmedAt || nowIso,
+          voucherIssuedAt: matched.voucherIssuedAt || nowIso,
+          instantVoucherIssued: true,
+          voucherValidUntil:
+            matched.voucherValidUntil ||
+            computeVoucherValidUntil(productItem, matched.date, nowIso),
+          allowResale: matched.allowResale ?? Boolean(productItem?.allowResale),
+          stripeSettlementEta:
+            matched.stripeSettlementEta || computeStripeSettlementEta(nowIso, waitDays),
+          supplierName:
+            matched.supplierName ||
+            (isInstantTicket
+              ? 'GFK Instant E-Voucher Inventory'
+              : hasAllotment
+              ? 'GFK Direct Allotment Inventory'
+              : 'GFK Confirmed Partner'),
+          supplierRef:
+            matched.supplierRef ||
+            (isInstantTicket
+              ? `EV-${bookingId}`
+              : hasAllotment
+              ? `ALOT-${bookingId}`
+              : `CONF-${bookingId}`)
+        };
+
+        const updated = bookings.map((b) => (b.id === bookingId ? updatedBooking : b));
+        setBookings(updated);
+        saveRecentBookingId(bookingId);
+        setRouteParams({
+          booking: updatedBooking,
+          product: productItem
+        });
+        setCurrentPath('/booking-success');
+        showToast(
+          isDepositPlan
+            ? `30% Booking Deposit confirmed via Stripe for ${bookingId}.`
+            : `Payment successful! Booking #${bookingId} Confirmed — Invoice Paid & Settled.`
+        );
+      })();
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, [bookings.length]);
 
   const showToast = (msg: string) => {
@@ -285,11 +461,22 @@ export default function App() {
     if (path === '/') {
       setNavHistory([]);
       setPendingSectionId(null);
-      if (typeof window !== 'undefined' && window.location.hash && !window.location.hash.includes('admin')) {
-        window.history.replaceState(null, document.title, '/');
+      if (typeof window !== 'undefined' && !window.location.hash.includes('admin')) {
+        window.history.pushState(null, document.title, '/');
       }
     } else if (path !== currentPath || params?.id !== routeParams?.id) {
       setNavHistory((prev) => [...prev.slice(-9), { path: currentPath, params: routeParams }]);
+      if (typeof window !== 'undefined' && PUBLIC_SEO_PATHS.has(path)) {
+        const nextUrl =
+          path === '/package' && params?.id
+            ? `/package?id=${encodeURIComponent(String(params.id))}`
+            : path === '/my-bookings' && params?.bookingId
+            ? `/my-bookings?booking_id=${encodeURIComponent(String(params.bookingId))}${
+                params?.autoOpenStripe ? '&pay_stripe=1' : ''
+              }`
+            : path;
+        window.history.pushState(null, document.title, nextUrl);
+      }
     }
     setCurrentPath(path);
     setRouteParams(params);
@@ -316,8 +503,12 @@ export default function App() {
         return 'Back to Cruises';
       case '/marketplaces':
         return 'Back to Marketplace Bookings';
+      case '/terms':
+        return 'Back to Terms & Policies';
       case '/package':
         return 'Back to Package Details';
+      case '/my-bookings':
+        return 'Back to My Trips & Vouchers';
       default:
         return 'Back';
     }
@@ -327,13 +518,24 @@ export default function App() {
     if (navHistory.length > 0) {
       const prev = navHistory[navHistory.length - 1];
       setNavHistory((stack) => stack.slice(0, -1));
-      setCurrentPath(prev.path || '/');
+      const nextPath = prev.path || '/';
+      setCurrentPath(nextPath);
       setRouteParams(prev.params || {});
+      if (typeof window !== 'undefined' && PUBLIC_SEO_PATHS.has(nextPath)) {
+        const prevUrl =
+          nextPath === '/package' && prev.params?.id
+            ? `/package?id=${encodeURIComponent(String(prev.params.id))}`
+            : nextPath;
+        window.history.replaceState(null, document.title, prevUrl);
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     setCurrentPath('/');
     setRouteParams({});
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, document.title, '/');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -465,10 +667,14 @@ export default function App() {
       );
 
       if (flightsDispatch.sendCustomerCopy && payload.customerEmail) {
+        const rawFlightLogo = resolveActiveBrandLogo(
+          globalSettings?.invoiceLogoUrl,
+          globalSettings?.logoUrl
+        );
         const activeLogoSrc =
-          globalSettings?.logoUrl?.startsWith('http') || globalSettings?.logoUrl?.startsWith('data:')
-            ? globalSettings.logoUrl
-            : `${window.location.origin}${globalSettings?.logoUrl || '/gfk-custom-logo.webp'}`;
+          rawFlightLogo.startsWith('http') || rawFlightLogo.startsWith('data:')
+            ? rawFlightLogo
+            : `${window.location.origin}${rawFlightLogo}`;
 
         const renderedFlightEmail = renderTransactionalEmail(
           'flight_inquiry',
@@ -484,6 +690,7 @@ export default function App() {
             billingEmail: flightsDispatch.billingEmail,
             policyNote: `All payment & Stripe billing matters are handled by ${flightsDispatch.billingEmail}.`,
             logo: activeLogoSrc,
+            companyName: globalSettings?.invoiceConfig?.companyLegalName,
             bankDetailsHtml: ''
           },
           globalSettings
@@ -514,42 +721,157 @@ export default function App() {
     clientName: string,
     email: string,
     phone: string,
-    paymentMethod: 'stripe' | 'credit',
+    paymentMethod: 'stripe' | 'credit' | 'bank_transfer',
     stripeMeta?: StripeCheckoutMeta
   ) => {
     const productItem = routeParams.product;
     if (!productItem) return;
 
     const voucherCode = 'GFK' + Math.floor(100000 + Math.random() * 900000);
-    const checkoutTotal = routeParams.total;
+    const allowPackageDeposit = isCompletePackageProduct(productItem);
+    const breakdown = stripeMeta?.pricingBreakdown || routeParams.pricingBreakdown;
+    const checkoutTotal = breakdown?.grandTotalMyr ?? routeParams.total;
+
+    // Enforce: ONLY Complete Packages allow 30% deposit; activities/tickets/hotels/transfers are Full or Bank Transfer
+    const rawPlan: Booking['paymentPlan'] =
+      stripeMeta?.paymentPlan || (paymentMethod === 'bank_transfer' ? 'approved_arrangement' : 'full');
+    const paymentPlan: Booking['paymentPlan'] =
+      rawPlan === 'deposit_30' && !allowPackageDeposit ? 'full' : rawPlan;
+
+    const depositAmountMyr =
+      paymentPlan === 'deposit_30'
+        ? breakdown?.payableNowMyr ?? Math.max(1, Math.round(checkoutTotal * 0.3))
+        : paymentPlan === 'approved_arrangement'
+        ? 0
+        : checkoutTotal;
+    const balanceDueMyr =
+      paymentPlan === 'deposit_30'
+        ? breakdown?.balanceDueMyr ?? Math.max(0, checkoutTotal - depositAmountMyr)
+        : paymentPlan === 'approved_arrangement'
+        ? checkoutTotal
+        : 0;
+    const paxCount = Math.max(1, Number(routeParams.pax) || 1);
+
+    const matchedAllotmentId: string | undefined = routeParams.matchedAllotmentId;
+    const matchedAllotment = matchedAllotmentId
+      ? allotments.find((a) => a.id === matchedAllotmentId)
+      : undefined;
+    const hasGuaranteedAllotment = Boolean(
+      matchedAllotment && matchedAllotment.totalSlots - matchedAllotment.bookedSlots >= paxCount
+    );
+
     const paymentsDeskEmail = globalSettings?.bookingEmail || 'booking@gfkholidays.com';
     const customMessage =
       globalSettings?.invoiceMessage ||
-      `Stripe Payments (INR): Payment confirmations & Stripe receipts are managed via ${paymentsDeskEmail}.`;
+      `Payment confirmations & e-vouchers are coordinated via ${paymentsDeskEmail}.`;
+
+    const isHotelOnly = isHotelProduct(productItem);
+    const isAvailabilityInquiry = Boolean(
+      stripeMeta?.isAvailabilityInquiry ||
+        stripeMeta?.isHotelAvailabilityRequest ||
+        requiresAvailabilityCheckFirst(productItem)
+    );
+    const isInstantTicket = !isAvailabilityInquiry && isInstantVoucherProduct(productItem);
+    const isInstantPaid = !isAvailabilityInquiry && paymentMethod === 'credit';
+    const issueInstantVoucherNow = isInstantPaid && (isInstantTicket || hasGuaranteedAllotment);
+    const nowIso = new Date().toISOString();
+    const waitDays = Number(globalSettings.stripePayoutWaitDays) || 30;
+    const travelDateStr = routeParams.date || nowIso.split('T')[0];
+
+    const bookingStatus: Booking['status'] = isAvailabilityInquiry
+      ? 'PENDING'
+      : paymentMethod === 'bank_transfer'
+      ? 'INVOICE_SENT'
+      : issueInstantVoucherNow || (isInstantPaid && hasGuaranteedAllotment)
+      ? 'CONFIRMED'
+      : paymentMethod === 'stripe'
+      ? 'CONFIRMED_AWAITING_PAYMENT'
+      : 'REQUEST_RECEIVED';
+
+    const paymentStatus: Booking['paymentStatus'] = isAvailabilityInquiry
+      ? 'UNPAID'
+      : paymentMethod === 'credit'
+      ? paymentPlan === 'deposit_30'
+        ? 'PARTIAL_DEPOSIT'
+        : 'CREDIT_CHARGED'
+      : paymentMethod === 'bank_transfer'
+      ? 'PENDING_BANK_TRANSFER'
+      : 'PENDING_STRIPE';
+
+    const operationsStatus: Booking['operationsStatus'] = isAvailabilityInquiry
+      ? 'SUPPLIER_REQUESTED'
+      : issueInstantVoucherNow
+      ? 'VOUCHER_ISSUED'
+      : isInstantPaid && hasGuaranteedAllotment
+      ? 'SUPPLIER_CONFIRMED'
+      : 'AWAITING_OPS';
 
     const newBooking: Booking = {
       id: voucherCode,
       agentId: currentAgent ? currentAgent.id : null,
       pkgId: productItem.id,
+      allotmentId: matchedAllotmentId,
       client: clientName || 'Traveler',
-      date: routeParams.date || new Date().toISOString().split('T')[0],
+      date: travelDateStr,
       timeSlot: routeParams.timeSlot,
+      optionName: stripeMeta?.optionName || routeParams.optionName,
+      pax: paxCount,
+      adults: stripeMeta?.adults ?? routeParams.adults ?? paxCount,
+      children: stripeMeta?.children ?? routeParams.children ?? 0,
+      infants: stripeMeta?.infants ?? routeParams.infants ?? 0,
+      originCountry: stripeMeta?.originCountry || routeParams.originCountry || 'India',
+      durationDays: stripeMeta?.durationDays || routeParams.durationDays,
+      customisations: stripeMeta?.customisations || routeParams.customisations,
+      pricingBreakdown: breakdown,
       total: checkoutTotal,
       commission: routeParams.commission || 0,
-      status: 'REQUEST_RECEIVED',
+      status: bookingStatus,
       paymentMethod: paymentMethod,
-      paymentStatus: paymentMethod === 'credit' ? 'CREDIT_CHARGED' : 'PENDING_STRIPE',
+      paymentStatus: paymentStatus,
+      paymentPlan: paymentPlan,
+      depositPercent: paymentPlan === 'deposit_30' ? 30 : paymentPlan === 'full' ? 100 : 0,
+      depositAmountMyr: depositAmountMyr,
+      balanceDueMyr: balanceDueMyr,
+      arrangementNote: stripeMeta?.arrangementNote,
+      operationsStatus: operationsStatus,
+      instantVoucherIssued: issueInstantVoucherNow && isInstantTicket,
+      voucherValidUntil: isInstantTicket
+        ? computeVoucherValidUntil(productItem, travelDateStr, nowIso)
+        : undefined,
+      allowResale: Boolean(productItem?.allowResale),
+      stripeSettlementEta:
+        !isAvailabilityInquiry && paymentMethod === 'stripe'
+          ? computeStripeSettlementEta(nowIso, waitDays)
+          : undefined,
+      supplierName: issueInstantVoucherNow
+        ? isInstantTicket
+          ? 'GFK Instant E-Voucher Inventory'
+          : 'GFK Direct Allotment Inventory'
+        : undefined,
+      supplierRef: issueInstantVoucherNow
+        ? isInstantTicket
+          ? `EV-${voucherCode}`
+          : `ALOT-${voucherCode}`
+        : undefined,
+      confirmedAt: issueInstantVoucherNow ? nowIso : undefined,
+      voucherIssuedAt: issueInstantVoucherNow ? nowIso : undefined,
+      paidAt: isInstantPaid ? nowIso : undefined,
       currency: stripeMeta?.currency || 'INR',
       xeRate: stripeMeta?.xeRate,
-      chargedAmount: stripeMeta?.chargedAmount,
-      chargedAmountInr: stripeMeta?.chargedAmountInr,
-      createdAt: new Date().toISOString().split('T')[0],
+      chargedAmount: isAvailabilityInquiry ? 0 : stripeMeta?.chargedAmount,
+      chargedAmountInr: isAvailabilityInquiry ? 0 : stripeMeta?.chargedAmountInr,
+      paymentLinkUrl:
+        typeof window !== 'undefined'
+          ? `${window.location.origin}/my-bookings?booking_id=${encodeURIComponent(voucherCode)}&pay_stripe=1`
+          : undefined,
+      createdAt: nowIso.split('T')[0],
       phone: phone,
       email: email
     };
 
     let stripeRedirectUrl: string | null = null;
-    if (paymentMethod === 'stripe') {
+    if (!isAvailabilityInquiry && paymentMethod === 'stripe') {
+      const payableMyrNow = paymentPlan === 'deposit_30' ? depositAmountMyr : checkoutTotal;
       try {
         const stripeRes = await fetch('/api/create-stripe-checkout', {
           method: 'POST',
@@ -561,13 +883,16 @@ export default function App() {
             amountPayable:
               stripeMeta?.chargedAmount ||
               stripeMeta?.chargedAmountInr ||
-              Math.round(checkoutTotal * 19.65),
-            amountInr: stripeMeta?.chargedAmountInr || Math.round(checkoutTotal * 19.65),
-            amountMyr: checkoutTotal,
+              Math.round(payableMyrNow * 19.65),
+            amountInr: stripeMeta?.chargedAmountInr || Math.round(payableMyrNow * 19.65),
+            amountMyr: payableMyrNow,
+            totalTripMyr: checkoutTotal,
+            balanceDueMyr: balanceDueMyr,
+            paymentPlan: paymentPlan,
             xeRate: stripeMeta?.xeRate || 19.65,
             customerEmail: email,
             customerName: clientName,
-            pax: routeParams.pax,
+            pax: paxCount,
             date: newBooking.date
           })
         });
@@ -586,43 +911,80 @@ export default function App() {
     }
 
     setBookings([...bookings, newBooking]);
+    saveRecentBookingId(voucherCode);
+
+    if (matchedAllotment && hasGuaranteedAllotment) {
+      const updatedAllotments = allotments.map((a) =>
+        a.id === matchedAllotment.id
+          ? { ...a, bookedSlots: Math.min(a.totalSlots, a.bookedSlots + paxCount) }
+          : a
+      );
+      setAllotments(updatedAllotments);
+    }
 
     if (currentAgent && paymentMethod === 'credit') {
-      const updatedAgents = agents.map(a => {
+      const debitMyr = paymentPlan === 'deposit_30' ? depositAmountMyr : checkoutTotal;
+      const updatedAgents = agents.map((a) => {
         if (a.id === currentAgent.id) {
-          return { ...a, wallet: { ...a.wallet, credit: a.wallet.credit - checkoutTotal } };
+          return { ...a, wallet: { ...a.wallet, credit: a.wallet.credit - debitMyr } };
         }
         return a;
       });
       setAgents(updatedAgents);
-      setCurrentAgent(updatedAgents.find(a => a.id === currentAgent.id) || null);
+      setCurrentAgent(updatedAgents.find((a) => a.id === currentAgent.id) || null);
     }
 
+    const rawCheckoutLogo = resolveActiveBrandLogo(
+      globalSettings?.invoiceLogoUrl,
+      globalSettings?.logoUrl
+    );
     const activeLogoSrc =
-      globalSettings?.logoUrl?.startsWith('http') || globalSettings?.logoUrl?.startsWith('data:')
-        ? globalSettings.logoUrl
-        : `${window.location.origin}${globalSettings?.logoUrl || '/gfk-custom-logo.webp'}`;
+      rawCheckoutLogo.startsWith('http') || rawCheckoutLogo.startsWith('data:')
+        ? rawCheckoutLogo
+        : `${window.location.origin}${rawCheckoutLogo}`;
 
     const dispatch = resolveBookingMailDispatch(productItem, globalSettings);
+    const cust = newBooking.customisations;
+    const custSummary = cust
+      ? [
+          cust.hotelTierLabel || cust.hotelTierId ? `Hotel: ${cust.hotelTierLabel || cust.hotelTierId}` : '',
+          cust.hotelName ? `(${cust.hotelName})` : '',
+          cust.transportName ? `Transport: ${cust.transportName}` : '',
+          cust.activities?.length ? `Add-ons: ${cust.activities.map((a) => `${a.name} x${a.pax}`).join(', ')}` : ''
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : '';
+
+    const bankDetailsHtml =
+      paymentMethod === 'bank_transfer'
+        ? `<div style="border-top:1px solid #e5e7eb;padding:12px 0;margin:12px 0;font-size:13px;color:#111827;line-height:1.6;">
+            <strong>Bank Transfer:</strong> ${globalSettings.bankAccountName || 'GFK HOLIDAYS SDN BHD'} · ${globalSettings.bankPartner || 'Maybank'} · A/C ${globalSettings.bankAccountNumber || '5141 2345 6789'}
+          </div>`
+        : '';
+
     const renderedBookingConfirmation = renderTransactionalEmail(
       'booking_confirmation',
       {
-        client: (clientName || 'Traveler').toUpperCase(),
+        client: clientName || 'Traveler',
         bookingId: voucherCode,
-        title: productItem?.title || productItem?.name || 'Service',
+        title: isAvailabilityInquiry
+          ? `${productItem?.title || productItem?.name || 'Service'} (Availability Inquiry)`
+          : productItem?.title || productItem?.name || 'Service',
         serviceTier: dispatch.rule.label,
         date: newBooking.date,
-        timeSlot: `${routeParams.timeSlot || 'Standard Time'} · ${routeParams.pax || 1} Pax`,
-        total: `RM ${checkoutTotal.toLocaleString()}${
-          stripeMeta?.chargedAmount
-            ? ` (${formatCurrencyValue(stripeMeta.chargedAmount, stripeMeta.currency as SupportedCurrency, true)})`
-            : ''
-        }`,
+        timeSlot: routeParams.timeSlot || 'Standard Schedule',
+        total: isAvailabilityInquiry
+          ? `RM 0 Charged Now (Est. RM ${checkoutTotal.toLocaleString()})`
+          : `RM ${checkoutTotal.toLocaleString()}`,
         assignedDeskEmail: dispatch.primaryRecipient,
         billingEmail: dispatch.billingEmail,
-        policyNote: customMessage,
+        policyNote: isAvailabilityInquiry
+          ? 'No payment has been charged yet. We will email your payment link once availability is confirmed.'
+          : 'Official PDF attached. View your booking anytime at My Trips.',
         logo: activeLogoSrc,
-        bankDetailsHtml: ''
+        companyName: globalSettings?.invoiceConfig?.companyLegalName,
+        bankDetailsHtml
       },
       globalSettings
     );
@@ -638,26 +1000,49 @@ export default function App() {
           categoryKey: dispatch.categoryKey,
           categoryLabel: dispatch.rule.label,
           bookingId: voucherCode,
-          subject: `[NEW ${dispatch.rule.label.toUpperCase()}] ${productItem.title || productItem.name} - ${voucherCode}`,
-          html: `<div style="font-family: sans-serif; padding: 20px; border: 1px solid #e4e4e7; border-radius: 12px;">
-          <h2 style="margin-top: 0;">New Booking Received (${dispatch.rule.label})</h2>
-          <p><strong>Booking ID:</strong> ${voucherCode}</p>
-          <p><strong>Hierarchy Tier:</strong> #${dispatch.rule.priority} · ${dispatch.rule.label}</p>
-          <p><strong>Assigned Desk:</strong> ${dispatch.primaryRecipient}${dispatch.ccRecipients.length ? ` (CC: ${dispatch.ccRecipients.join(', ')})` : ''}</p>
-          <p><strong>Customer:</strong> ${clientName} (${email})</p>
-          <p><strong>Phone:</strong> ${phone}</p>
-          <p><strong>Product:</strong> ${productItem.title || productItem.name}</p>
-          <p><strong>Travel Date:</strong> ${newBooking.date}</p>
-          <p><strong>Base Amount (MYR):</strong> RM ${checkoutTotal.toLocaleString()}</p>
-          ${stripeMeta?.chargedAmount ? `<p><strong>Stripe Payable (${stripeMeta.currency} @ ${stripeMeta.xeRate.toFixed(4)}):</strong> ${formatCurrencyValue(stripeMeta.chargedAmount, stripeMeta.currency as SupportedCurrency, true)}</p>` : ''}
-          <p><strong>Payment Method:</strong> ${paymentMethod.toUpperCase()}</p>
-          <p>Log into the admin portal (/admin) to confirm, move mail desk, or invoice this booking.</p>
+          subject: isAvailabilityInquiry
+            ? `[${isHotelOnly ? 'HOTEL' : 'ACTIVITY'} AVAILABILITY CHECK REQUIRED] ${productItem.title || productItem.name} - ${voucherCode}`
+            : `[NEW ${dispatch.rule.label.toUpperCase()}] ${productItem.title || productItem.name} - ${voucherCode}`,
+          html: `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 620px; padding: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; color: #0f172a; font-size: 13px; line-height: 1.6;">
+          <h2 style="margin: 0 0 12px 0; font-size: 16px; color: #0f172a;">${isAvailabilityInquiry ? `${isHotelOnly ? 'Hotel Room' : 'Activity Slot'} Availability Check Requested (RM 0 Charged)` : `New Booking Received (${dispatch.rule.label})`}</h2>
+          <p style="margin: 4px 0;"><strong>Booking ID:</strong> <span style="font-family:monospace;">${voucherCode}</span></p>
+          <p style="margin: 4px 0;"><strong>Operations Status:</strong> ${operationsStatus}</p>
+          <p style="margin: 4px 0;"><strong>Assigned Desk:</strong> ${dispatch.primaryRecipient}${dispatch.ccRecipients.length ? ` (CC: ${dispatch.ccRecipients.join(', ')})` : ''}</p>
+          <p style="margin: 4px 0;"><strong>Customer:</strong> ${clientName} (${email} · ${phone})</p>
+          <p style="margin: 4px 0;"><strong>Origin / Residency:</strong> ${newBooking.originCountry} · <strong>Travellers:</strong> ${newBooking.adults}A / ${newBooking.children}C / ${newBooking.infants}I</p>
+          <p style="margin: 4px 0;"><strong>Product:</strong> ${productItem.title || productItem.name}</p>
+          <p style="margin: 4px 0;"><strong>Check-In / Date:</strong> ${newBooking.date}</p>
+          ${custSummary ? `<p style="margin: 4px 0;"><strong>Customisations:</strong> ${custSummary}</p>` : ''}
+          ${cust?.specialRequests ? `<p style="margin: 4px 0;"><strong>Special Requests:</strong> ${cust.specialRequests}</p>` : ''}
+          <p style="margin: 4px 0;"><strong>${isAvailabilityInquiry ? 'Estimated Total (MYR):' : 'Total (MYR):'}</strong> RM ${checkoutTotal.toLocaleString()}${!isAvailabilityInquiry && paymentPlan === 'deposit_30' ? ` (30% Deposit: RM ${depositAmountMyr.toLocaleString()} · Balance: RM ${balanceDueMyr.toLocaleString()})` : ''}</p>
+          ${!isAvailabilityInquiry && stripeMeta?.chargedAmount ? `<p style="margin: 4px 0;"><strong>Payable (${stripeMeta.currency} @ ${stripeMeta.xeRate.toFixed(4)}):</strong> ${formatCurrencyValue(stripeMeta.chargedAmount, stripeMeta.currency as SupportedCurrency, true)}</p>` : ''}
+          <p style="margin: 4px 0;"><strong>Payment Stage:</strong> ${isAvailabilityInquiry ? 'UNPAID — Awaiting Ops Confirmation to Unlock Payment' : `${paymentMethod.toUpperCase()} (${paymentPlan})`}</p>
+          ${newBooking.arrangementNote ? `<p style="margin: 4px 0;"><strong>Customer Note:</strong> ${newBooking.arrangementNote}</p>` : ''}
+          <p style="margin: 12px 0 0 0; color: #475569;">Log into the admin portal (/admin) to ${isAvailabilityInquiry ? 'confirm supplier availability and email the customer payment link' : 'confirm supplier reservations and issue official e-vouchers'}.</p>
         </div>`
         },
         token
       );
 
       if (dispatch.sendCustomerCopy && email) {
+        let invoiceAttachments:
+          | Array<{ filename: string; contentBase64: string; contentType: string }>
+          | undefined;
+        try {
+          const pdfPayload = await generateInvoicePdfBase64(newBooking, productItem, globalSettings);
+          if (pdfPayload?.base64) {
+            invoiceAttachments = [
+              {
+                filename: pdfPayload.filename || `GFK-Invoice-${voucherCode}.pdf`,
+                contentBase64: pdfPayload.base64,
+                contentType: 'application/pdf'
+              }
+            ];
+          }
+        } catch (pdfErr) {
+          console.warn('PDF invoice generation warning at checkout:', pdfErr);
+        }
+
         await dispatchTransactionalEmail(
           {
             to: email,
@@ -665,8 +1050,11 @@ export default function App() {
             categoryKey: dispatch.categoryKey,
             categoryLabel: dispatch.rule.label,
             bookingId: `${voucherCode}-CUST`,
-            subject: renderedBookingConfirmation.subject,
-            html: renderedBookingConfirmation.html
+            subject: isAvailabilityInquiry
+              ? `[Availability Inquiry Received #${voucherCode}] ${productItem.title || productItem.name}`
+              : renderedBookingConfirmation.subject,
+            html: renderedBookingConfirmation.html,
+            ...(invoiceAttachments ? { attachments: invoiceAttachments } : {})
           },
           token
         );
@@ -684,7 +1072,250 @@ export default function App() {
       return;
     }
 
+    if (!isAvailabilityInquiry && paymentMethod === 'stripe') {
+      showToast(
+        `Invoice #INV-${voucherCode} generated — complete your Stripe payment (${formatMyr(checkoutTotal)}) to confirm booking.`
+      );
+      handleNavigate('/my-bookings', { bookingId: voucherCode, autoOpenStripe: true });
+      return;
+    }
+
     handleNavigate('/booking-success', { booking: newBooking, product: productItem });
+  };
+
+  const handlePayUnlockedBooking = async (
+    targetBooking: Booking,
+    payload: UnlockedBookingPaymentPayload
+  ) => {
+    const productItem = getNormalizedItem(targetBooking.pkgId);
+    const allowDeposit = isCompletePackageProduct(productItem);
+    const effectivePlan: Booking['paymentPlan'] =
+      payload.paymentPlan === 'deposit_30' && !allowDeposit ? 'full' : payload.paymentPlan;
+    const invModelBefore = resolveInvoiceModel(targetBooking, productItem, globalSettings);
+    const totalMyr =
+      Number(payload.updatedTotalMyr || invModelBefore.grandTotalMyr || targetBooking.total) || 0;
+    const dueNowMyr =
+      invModelBefore.balanceDueMyr > 0 ? invModelBefore.balanceDueMyr : totalMyr;
+    const depositAmountMyr =
+      effectivePlan === 'deposit_30'
+        ? Math.max(1, Math.round(totalMyr * 0.3))
+        : dueNowMyr;
+    const balanceDueMyr =
+      effectivePlan === 'deposit_30' ? Math.max(0, totalMyr - depositAmountMyr) : 0;
+
+    let stripeRedirectUrl: string | null = null;
+    let nextStripeSessionId = targetBooking.stripeSessionId;
+
+    if (payload.paymentMethod === 'stripe') {
+      try {
+        const stripeRes = await fetch('/api/create-stripe-checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            bookingId: targetBooking.id,
+            title: `${invModelBefore.documentTitle} #${invModelBefore.invoiceNumber} — ${
+              productItem?.title || productItem?.name || 'GFK Holidays Malaysia Booking'
+            }`,
+            currency: 'MYR',
+            amountPayable: depositAmountMyr,
+            amountInr: payload.chargedAmountInr,
+            amountMyr: depositAmountMyr,
+            totalTripMyr: totalMyr,
+            balanceDueMyr,
+            paymentPlan: effectivePlan,
+            xeRate: 1,
+            customerEmail: targetBooking.email,
+            customerName: targetBooking.client,
+            pax: targetBooking.pax || targetBooking.adults || 1,
+            date: targetBooking.date
+          })
+        });
+        if (stripeRes.ok) {
+          const stripeData = await stripeRes.json();
+          if (stripeData?.sessionId) {
+            nextStripeSessionId = stripeData.sessionId;
+          }
+          if (stripeData?.mode === 'stripe_live_session' && stripeData?.checkoutUrl) {
+            stripeRedirectUrl = stripeData.checkoutUrl;
+          }
+        }
+      } catch (err) {
+        console.warn('Stripe session creation warning for unlocked booking:', err);
+      }
+    }
+
+    if (stripeRedirectUrl) {
+      const pendingRedirectBooking: Booking = {
+        ...targetBooking,
+        total: totalMyr,
+        paymentMethod: 'stripe',
+        paymentPlan: effectivePlan,
+        paymentStatus: 'PENDING_STRIPE',
+        status: 'CONFIRMED_AWAITING_PAYMENT',
+        depositAmountMyr,
+        balanceDueMyr,
+        stripeSessionId: nextStripeSessionId
+      };
+      setBookings((prev) =>
+        prev.map((b) => (b.id === targetBooking.id ? pendingRedirectBooking : b))
+      );
+      window.location.href = stripeRedirectUrl;
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const isStripePaid = payload.paymentMethod === 'stripe';
+    const nextPaymentStatus: Booking['paymentStatus'] =
+      payload.paymentMethod === 'bank_transfer'
+        ? 'PENDING_BANK_TRANSFER'
+        : effectivePlan === 'deposit_30'
+        ? 'PARTIAL_DEPOSIT'
+        : 'PAID';
+    const nextBookingStatus: Booking['status'] =
+      payload.paymentMethod === 'bank_transfer' ? 'INVOICE_SENT' : 'CONFIRMED';
+
+    const prevBreakdown = targetBooking.pricingBreakdown;
+    const updatedBreakdown = prevBreakdown
+      ? {
+          ...prevBreakdown,
+          stripeFeePercent: payload.stripeFeePercent,
+          stripeFeeMyr: payload.stripeFeeMyr,
+          grandTotalMyr: totalMyr,
+          payableNowMyr: payload.paymentMethod === 'bank_transfer' ? 0 : depositAmountMyr,
+          balanceDueMyr: payload.paymentMethod === 'bank_transfer' ? totalMyr : balanceDueMyr,
+          depositPercent:
+            effectivePlan === 'deposit_30' ? 30 : effectivePlan === 'full' ? 100 : 0
+        }
+      : undefined;
+
+    const updatedBooking: Booking = {
+      ...targetBooking,
+      total: totalMyr,
+      pricingBreakdown: updatedBreakdown,
+      paymentMethod: payload.paymentMethod,
+      paymentPlan: effectivePlan,
+      paymentStatus: nextPaymentStatus,
+      paymentVerifiedBy: isStripePaid ? 'stripe_api' : targetBooking.paymentVerifiedBy,
+      status: nextBookingStatus,
+      operationsStatus: isStripePaid ? 'VOUCHER_ISSUED' : targetBooking.operationsStatus,
+      currency: 'MYR',
+      xeRate: 1,
+      chargedAmount: isStripePaid ? depositAmountMyr : 0,
+      chargedAmountInr: payload.chargedAmountInr,
+      depositPercent:
+        effectivePlan === 'deposit_30' ? 30 : effectivePlan === 'full' ? 100 : 0,
+      depositAmountMyr: isStripePaid ? depositAmountMyr : 0,
+      balanceDueMyr: isStripePaid ? balanceDueMyr : totalMyr,
+      arrangementNote: payload.arrangementNote || targetBooking.arrangementNote,
+      stripeSessionId: nextStripeSessionId || `cs_settled_${targetBooking.id}`,
+      paidAt: isStripePaid ? nowIso : targetBooking.paidAt,
+      confirmedAt: isStripePaid ? targetBooking.confirmedAt || nowIso : targetBooking.confirmedAt,
+      voucherIssuedAt: isStripePaid ? nowIso : targetBooking.voucherIssuedAt,
+      instantVoucherIssued: isStripePaid ? true : targetBooking.instantVoucherIssued,
+      voucherValidUntil:
+        targetBooking.voucherValidUntil ||
+        (isStripePaid
+          ? computeVoucherValidUntil(productItem, targetBooking.date, nowIso)
+          : undefined),
+      supplierName:
+        targetBooking.supplierName || (isStripePaid ? 'GFK Confirmed Partner' : undefined),
+      supplierRef:
+        targetBooking.supplierRef || (isStripePaid ? `CONF-${targetBooking.id}` : undefined),
+      invoiceSentAt: nowIso,
+      invoicePdfSentAt: nowIso
+    };
+
+    setBookings((prev) => prev.map((b) => (b.id === targetBooking.id ? updatedBooking : b)));
+    saveRecentBookingId(targetBooking.id);
+
+    // Automatically email the PAID & SETTLED Official PDF Invoice & Booking Confirmation
+    if (isStripePaid && targetBooking.email) {
+      try {
+        const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
+        const dispatch = resolveBookingMailDispatch(
+          productItem || { id: targetBooking.pkgId },
+          globalSettings
+        );
+        const rawLogo = resolveActiveBrandLogo(
+          globalSettings?.invoiceLogoUrl,
+          globalSettings?.logoUrl
+        );
+        const resolvedLogo =
+          rawLogo.startsWith('http') || rawLogo.startsWith('data:')
+            ? rawLogo
+            : `${window.location.origin}${rawLogo}`;
+
+        const paidInvModel = resolveInvoiceModel(updatedBooking, productItem, globalSettings);
+        const pdfPayload = await generateInvoicePdfBase64(
+          updatedBooking,
+          productItem,
+          globalSettings
+        );
+
+        const settledBlockHtml = `<div style="border-top:1px solid #e5e7eb;padding:12px 0;margin:12px 0;font-size:13px;color:#111827;line-height:1.6;">
+          <div><strong>Status:</strong> BOOKING CONFIRMED &middot; INVOICE #${paidInvModel.invoiceNumber} PAID &amp; SETTLED</div>
+          <div><strong>Amount Paid via Stripe:</strong> ${formatMyr(depositAmountMyr)} &middot; <strong>Balance Due:</strong> ${formatMyr(balanceDueMyr)}</div>
+          <div>Your official Paid &amp; Settled PDF Invoice (${pdfPayload.filename}) is attached.</div>
+        </div>`;
+
+        const renderedPaidMail = renderTransactionalEmail(
+          'voucher_confirmation',
+          {
+            client: updatedBooking.client || 'Traveler',
+            bookingId: updatedBooking.id,
+            title: `${productItem?.title || productItem?.name || updatedBooking.pkgId} (Booking Confirmed · Paid & Settled)`,
+            serviceTier: dispatch.rule.label,
+            date: updatedBooking.date || '',
+            timeSlot: updatedBooking.timeSlot || 'Standard',
+            total: `${formatMyr(depositAmountMyr)} (PAID & SETTLED)`,
+            assignedDeskEmail: dispatch.primaryRecipient,
+            billingEmail: dispatch.billingEmail,
+            policyNote: 'Booking Confirmed. Your Paid & Settled PDF Invoice is attached.',
+            logo: resolvedLogo,
+            companyName: globalSettings?.invoiceConfig?.companyLegalName,
+            bankDetailsHtml: settledBlockHtml
+          },
+          globalSettings
+        );
+
+        await dispatchTransactionalEmail(
+          {
+            to: targetBooking.email,
+            cc: [dispatch.primaryRecipient].filter(Boolean),
+            replyTo: dispatch.primaryRecipient,
+            categoryKey: dispatch.categoryKey,
+            categoryLabel: dispatch.rule.label,
+            bookingId: `${updatedBooking.id}-PAID`,
+            subject: `Booking Confirmed #${updatedBooking.id} — Invoice #${paidInvModel.invoiceNumber} Paid & Settled`,
+            html: renderedPaidMail.html,
+            ...(pdfPayload?.base64
+              ? {
+                  attachments: [
+                    {
+                      filename: pdfPayload.filename || `GFK-Invoice-${updatedBooking.id}.pdf`,
+                      contentBase64: pdfPayload.base64,
+                      contentType: 'application/pdf'
+                    }
+                  ]
+                }
+              : {})
+          },
+          token
+        );
+      } catch (mailErr) {
+        console.warn('Paid invoice email dispatch warning:', mailErr);
+      }
+    }
+
+    if (payload.paymentMethod === 'bank_transfer') {
+      showToast(`Bank arrangement invoice locked for ${targetBooking.id}.`);
+      handleNavigate('/booking-success', { booking: updatedBooking, product: productItem });
+    } else {
+      showToast(
+        `Payment successful! Booking #${targetBooking.id} Confirmed — Invoice Paid & Settled.`
+      );
+      handleNavigate('/booking-success', { booking: updatedBooking, product: productItem });
+    }
   };
 
   // If browser navigated to /admin, render the standalone Admin Portal directly
@@ -720,9 +1351,6 @@ export default function App() {
             allotments={allotments}
             setAllotments={setAllotments}
             onUpdateAllotments={setAllotments}
-            reviews={reviews}
-            setReviews={setReviews}
-            onUpdateReviews={setReviews}
             flightInquiries={flightInquiries}
             setFlightInquiries={setFlightInquiries}
             onUpdateFlightInquiries={setFlightInquiries}
@@ -800,6 +1428,13 @@ export default function App() {
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
+            initialQuery={routeParams.query}
+            initialDestination={routeParams.destination}
+            initialDuration={routeParams.duration}
+            initialOrigin={routeParams.originCountry}
+            initialPax={routeParams.pax}
+            fromExplore={Boolean(routeParams.fromExplore)}
+            presetLabel={routeParams.presetLabel}
             onNavigate={handleNavigate}
             imageMap={IMAGE_MAP}
           />
@@ -816,6 +1451,9 @@ export default function App() {
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
+            initialQuery={routeParams.query}
+            initialOrigin={routeParams.originCountry}
+            initialPax={routeParams.pax}
             onNavigate={handleNavigate}
             onSubmitFlightInquiry={handleCreateFlightInquiry}
             imageMap={IMAGE_MAP}
@@ -833,6 +1471,11 @@ export default function App() {
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
+            initialQuery={routeParams.query}
+            initialDestination={routeParams.destination}
+            initialOrigin={routeParams.originCountry}
+            initialPax={routeParams.pax}
+            fromExplore={Boolean(routeParams.fromExplore)}
             onNavigate={handleNavigate}
             imageMap={IMAGE_MAP}
           />
@@ -849,6 +1492,7 @@ export default function App() {
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
+            initialQuery={routeParams.query}
             onNavigate={handleNavigate}
             imageMap={IMAGE_MAP}
           />
@@ -865,6 +1509,7 @@ export default function App() {
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
+            initialQuery={routeParams.query}
             onNavigate={handleNavigate}
             imageMap={IMAGE_MAP}
           />
@@ -881,6 +1526,11 @@ export default function App() {
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
+            initialQuery={routeParams.query}
+            initialDestination={routeParams.destination}
+            initialOrigin={routeParams.originCountry}
+            initialPax={routeParams.pax}
+            fromExplore={Boolean(routeParams.fromExplore)}
             onNavigate={handleNavigate}
             imageMap={IMAGE_MAP}
           />
@@ -912,6 +1562,11 @@ export default function App() {
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
+            initialQuery={routeParams.query}
+            initialDestination={routeParams.destination}
+            initialOrigin={routeParams.originCountry}
+            initialPax={routeParams.pax}
+            fromExplore={Boolean(routeParams.fromExplore)}
             onNavigate={handleNavigate}
             imageMap={IMAGE_MAP}
           />
@@ -924,13 +1579,23 @@ export default function App() {
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
             allotments={allotments}
-            reviews={reviews}
-            onAddReview={rev => setReviews([...reviews, rev])}
+            hotels={hotels}
+            tickets={tickets}
+            transport={transport}
+            initialOriginCountry={routeParams.originCountry}
+            initialPax={routeParams.pax}
+            initialDate={routeParams.date}
             getNormalizedItem={getNormalizedItem}
             onNavigate={handleNavigate}
             onBack={handleGoBack}
             backLabel={getRouteLabel(navHistory[navHistory.length - 1]?.path || '/')}
             imageMap={IMAGE_MAP}
+            stripeFeePercent={
+              globalSettings.stripeFeePercent !== undefined
+                ? Number(globalSettings.stripeFeePercent)
+                : 8
+            }
+            stripeGrossUpEnabled={globalSettings.stripeGrossUpEnabled !== false}
             showToast={showToast}
           />
         )}
@@ -942,20 +1607,37 @@ export default function App() {
             <CheckoutForm
               product={routeParams.product}
               pax={routeParams.pax}
+              adults={routeParams.adults}
+              children={routeParams.children}
+              infants={routeParams.infants}
+              originCountry={routeParams.originCountry}
+              durationDays={routeParams.durationDays}
               date={routeParams.date}
               optionName={routeParams.optionName}
               timeSlot={routeParams.timeSlot}
               displayPrice={routeParams.displayPrice}
               total={routeParams.total}
               commission={routeParams.commission}
+              customisations={routeParams.customisations}
+              pricingBreakdown={routeParams.pricingBreakdown}
               userRole={userRole}
               currentUser={currentAgent}
               bookingEmail={globalSettings.bookingEmail || 'booking@gfkholidays.com'}
               flightsEmail={globalSettings.flightsEmail || 'flights@gfkholidays.com'}
               assignedDeskEmail={checkoutDispatch.primaryRecipient}
               serviceHierarchyLabel={checkoutDispatch.rule.label}
+              bankAccountName={globalSettings.bankAccountName}
+              bankPartner={globalSettings.bankPartner}
+              bankAccountNumber={globalSettings.bankAccountNumber}
+              stripeFeePercent={
+                globalSettings.stripeFeePercent !== undefined
+                  ? Number(globalSettings.stripeFeePercent)
+                  : 8
+              }
+              stripeGrossUpEnabled={globalSettings.stripeGrossUpEnabled !== false}
               onConfirm={handleConfirmCheckout}
               onCancel={handleGoBack}
+              onOpenFullTerms={() => handleNavigate('/terms')}
               backLabel={getRouteLabel(navHistory[navHistory.length - 1]?.path || '/')}
               showToast={showToast}
             />
@@ -970,14 +1652,40 @@ export default function App() {
               booking={routeParams.booking}
               product={routeParams.product}
               userRole={userRole}
+              globalSettings={globalSettings}
               bookingEmail={globalSettings.bookingEmail || 'booking@gfkholidays.com'}
               flightsEmail={globalSettings.flightsEmail || 'flights@gfkholidays.com'}
               assignedDeskEmail={successDispatch.primaryRecipient}
               serviceHierarchyLabel={successDispatch.rule.label}
+              bankAccountName={globalSettings.bankAccountName}
+              bankPartner={globalSettings.bankPartner}
+              bankAccountNumber={globalSettings.bankAccountNumber}
               onNavigate={handleNavigate}
             />
           );
         })()}
+
+        {/* Path: LEGAL TERMS, CANCELLATION & PAYOUT POLICY */}
+        {currentPath === '/terms' && (
+          <TermsAndPoliciesPage
+            globalSettings={globalSettings}
+            onNavigate={handleNavigate}
+            onBack={handleGoBack}
+          />
+        )}
+
+        {/* Path: TRAVELER BOOKING & VOUCHER CENTER */}
+        {currentPath === '/my-bookings' && (
+          <TripVoucherCenter
+            bookings={bookings}
+            getNormalizedItem={getNormalizedItem}
+            globalSettings={globalSettings}
+            initialBookingId={routeParams?.bookingId}
+            autoOpenStripe={Boolean(routeParams?.autoOpenStripe)}
+            onPayUnlockedBooking={handlePayUnlockedBooking}
+            onNavigate={handleNavigate}
+          />
+        )}
 
         {/* Path: B2B AGENT CORE HUB */}
         {currentPath === '/agent' && currentAgent && (
@@ -993,9 +1701,6 @@ export default function App() {
             showToast={showToast}
           />
         )}
-
-        {/* Path: CTFU BUILDER */}
-        {currentPath === '/ctfu-builder' && <CtfuBuilder />}
       </main>
 
       {/* Footer shortlinks (Strictly no Admin Portal links) */}

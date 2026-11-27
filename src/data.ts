@@ -61,7 +61,7 @@ export const INITIAL_PACKAGES: Package[] = [
     instructions: 'Includes twin-sharing overwater accommodation, daily gourmet breakfast, private return airport transfers from LGK, and sunset yacht dinner cruise.',
     timings: 'Daily Departures · Flexible Check-in',
     childPolicy: 'Children aged 3–11 enjoy 35% off adult twin-share rate. Infants under 2 travel free.',
-    termsAndConditions: 'Free cancellation up to 7 days prior to departure. 50% deposit required to confirm. All ferry and speed boat transfers are subject to marine weather safety regulations.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid (30% booking deposit or 100% full payment accepted on this complete holiday package). Date reschedule requests must be submitted at least 7 days prior, subject to resort & marine supplier approval. All ferry and speed boat transfers remain subject to Coast Guard weather safety regulations.',
     importantInfo: 'Includes private LGK airport transfers, daily breakfast buffet, sunset catamaran cruise dinner, and SkyCab VIP express passes.',
     itinerary: [
       { day: 1, title: 'Arrival in Langkawi & Sunset Yacht Cruise', activities: 'VIP meet and greet at Langkawi International Airport, private transfer to your overwater villa, and evening Andaman Sea sunset dinner cruise with saltwater jacuzzi net.' },
@@ -121,7 +121,7 @@ export const INITIAL_PACKAGES: Package[] = [
     instructions: 'Includes 4-star/5-star KLCC hotel stay, guaranteed Twin Towers slot, private chauffeur-guide, and KLIA Ekspres or private car return transfer.',
     timings: 'Daily · 09:00 AM - 09:00 PM',
     childPolicy: 'Children under 90cm enter attractions free. Ages 3–12 qualify for child package rate.',
-    termsAndConditions: 'Twin Towers observation slots are subject to government quota and guaranteed upon booking. Free cancellation up to 72 hours before check-in.',
+    termsAndConditions: 'Twin Towers observation slots are registered under official allotment quota upon payment. Strict No-Cancellation Policy once paid (30% package deposit or 100% full payment accepted; non-refundable once confirmed).',
     importantInfo: 'Includes private KLIA airport roundtrip transfers, 4-star KLCC hotel, guaranteed Twin Towers 86th-floor entry, and Batu Caves private tour.',
     itinerary: [
       { day: 1, title: 'KLIA Private Arrival & Bukit Bintang Check-in', activities: 'Private air-conditioned chauffeur pickup from KLIA/KLIA2 directly to your luxury hotel. Evening stroll through Jalan Alor foodie haven.' },
@@ -177,7 +177,7 @@ export const INITIAL_PACKAGES: Package[] = [
     instructions: 'Includes boutique heritage Mansion stay, Fast-Lane Penang Hill funicular pass, guided trishaw ride, and private culinary guide.',
     timings: 'Daily · Flexible Start',
     childPolicy: 'Children aged 3–11 receive 30% discount.',
-    termsAndConditions: 'Trishaw rides and street food tastings included. Free cancellation up to 5 days prior to arrival.',
+    termsAndConditions: 'Trishaw rides and street food tastings included. Strict No-Cancellation Policy once payment is completed; 30% booking deposit option available for this complete holiday package.',
     importantInfo: 'Includes boutique Peranakan mansion stay, VIP Fast-Lane Penang Hill funicular railway, and curated Michelin street food safari.',
     itinerary: [
       { day: 1, title: 'Arrival in Pearl of the Orient & Trishaw Heritage Ride', activities: 'Private Penang Airport (PEN) transfer to George Town, nostalgic bicycle trishaw ride through Armenian Street mural alleys, and Chew Clan Jetty on stilts.' },
@@ -261,7 +261,7 @@ export const INITIAL_PACKAGES: Package[] = [
     instructions: 'Includes hotel pick-up and drop-off in Kuala Lumpur, Melaka River Cruise ticket, Nyonya lunch set, and English-speaking heritage driver-guide.',
     timings: '08:30 AM - 06:30 PM (10 Hours)',
     childPolicy: 'Children aged 3–11 at RM 210.',
-    termsAndConditions: 'Door-to-door hotel pickup included. 100% refund for cancellations made at least 24 hours prior to departure.',
+    termsAndConditions: 'Door-to-door hotel pickup included. Strict No-Cancellation Policy once paid. One-time date modification may be requested 48h prior subject to driver/supplier confirmation.',
     importantInfo: 'Includes private driver-guide, Dutch Square admission, Melaka River boat cruise pass, and 6-course Nyonya Peranakan feast.',
     itinerary: [
       { day: 1, title: 'Full-Day Historic Melaka Discovery', activities: '08:30 AM pickup from KL hotel. Explore 16th-century A Famosa Portuguese fortress, St. Paul’s Church on the hill, red brick Stadthuys, scenic 45-min Melaka River boat cruise, traditional Peranakan banquet lunch, and afternoon shopping for antiques & gula melaka on Jonker Street before 06:30 PM return to KL.' }
@@ -270,7 +270,7 @@ export const INITIAL_PACKAGES: Package[] = [
 ];
 
 export const INITIAL_TRANSPORT: TransportRoute[] = [
-  { id: 'tr-1', name: 'KLIA / KLIA2 Airport ↔ Kuala Lumpur City Hotel (Private Transfer)', image: 'transfer', car: 110, mpv: 120, van7: 180, van13: 250, rating: 4.9, reviews: 640, trending: true, viatorUrl: 'https://www.viator.com/searchResults/all?text=KLIA+Kuala+Lumpur+Private+Airport+Transfer', tripadvisorUrl: 'https://www.tripadvisor.com/Search?q=Kuala+Lumpur+Airport+Private+Transfer', instructions: 'Includes flight tracking, 60-minute complimentary airport waiting time, highway tolls, and fuel.', termsAndConditions: 'Free cancellation up to 6 hours before scheduled pickup. Child safety seats available upon request.', timings: '24/7 Service' },
+  { id: 'tr-1', name: 'KLIA / KLIA2 Airport ↔ Kuala Lumpur City Hotel (Private Transfer)', image: 'transfer', car: 110, mpv: 120, van7: 180, van13: 250, rating: 4.9, reviews: 640, trending: true, viatorUrl: 'https://www.viator.com/searchResults/all?text=KLIA+Kuala+Lumpur+Private+Airport+Transfer', tripadvisorUrl: 'https://www.tripadvisor.com/Search?q=Kuala+Lumpur+Airport+Private+Transfer', instructions: 'Includes flight tracking, 60-minute complimentary airport waiting time, highway tolls, and fuel.', termsAndConditions: 'Strict No-Cancellation Policy once paid (100% Full Payment or Bank Transfer only). Flight-delay waiting up to 60 mins included; pickup time updates permitted up to 6h prior. Child safety seats available upon request.', timings: '24/7 Service' },
   { id: 'tr-2', name: 'KLIA Airport → KL Hotel via Putrajaya Pink Mosque Photo Stop', image: 'transfer', car: 160, mpv: 180, van7: 250, van13: 300, rating: 4.8, reviews: 215, instructions: 'Includes 2-hour Putrajaya sightseeing stop enroute to your Kuala Lumpur hotel.', termsAndConditions: 'Tolls, parking, and luggage assistance included.', timings: '24/7 Service' },
   { id: 'tr-3', name: 'KLIA / KLIA2 Airport ↔ Genting Highlands Resort (Direct)', image: 'genting', car: 200, mpv: 220, van7: 300, van13: 400, rating: 4.9, reviews: 310, instructions: 'Direct door-to-door mountain highway transfer.', termsAndConditions: 'Direct express highway transfer with mountain-certified drivers.', timings: '24/7 Service' },
   { id: 'tr-4', name: 'Kuala Lumpur Hotel ↔ Genting Highlands (One-Way Private)', image: 'genting', car: 130, mpv: 140, van7: 250, van13: 320, rating: 4.8, reviews: 420, instructions: 'Includes optional stop at Batu Caves (45 mins) upon request.', termsAndConditions: 'Fixed price with no surge pricing.', timings: 'Daily · 07:00 AM - 10:00 PM' },
@@ -303,7 +303,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Daily buffet breakfast included. Deluxe twin/king rooms.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children aged 0–11 stay free using existing bedding. Extra bed available at RM60/night.',
-    termsAndConditions: 'Free cancellation up to 48 hours prior to check-in. Malaysian Tourism Tax of RM10/night applies to non-citizens payable at front desk.',
+    termsAndConditions: 'Room availability is verified with the hotel BEFORE charging payment (RM 0 inquiry first). Strict No-Cancellation Policy once payment link is settled. Malaysian Tourism Tax of RM10/night applies to non-citizens payable at front desk.',
     importantInfo: 'Includes high-speed WiFi, rooftop pool access, 24/7 fitness centre, and complimentary bottled water.',
     roomCategories: [
       { name: 'Deluxe King Room', price: 120, pax: 2 },
@@ -325,7 +325,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Located 2 mins from LRT station. Safe and central.',
     timings: 'Check-in: 2:00 PM | Check-out: 12:00 PM',
     childPolicy: '1 child under 6 stays free with parents.',
-    termsAndConditions: 'Free cancellation up to 24 hours prior to arrival date.',
+    termsAndConditions: 'Availability verified with hotel BEFORE payment (RM 0 charged upfront). Strict No-Cancellation Policy once paid (100% Full Payment or Bank Transfer only).',
     importantInfo: 'Prime location adjacent to historic Masjid Jamek LRT interchange and Chinatown.',
     roomCategories: [
       { name: 'Standard Room', price: 125, pax: 2 },
@@ -347,7 +347,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'In the heart of food and shopping district Bukit Bintang.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children under 10 stay free without extra bed.',
-    termsAndConditions: 'Non-refundable within 48h of check-in.',
+    termsAndConditions: 'Availability confirmed with hotel first before payment. Strict No-Cancellation Policy once paid.',
     importantInfo: 'Walking distance to Berjaya Times Square, Lot 10, and Pavilion KL.',
     roomCategories: [
       { name: 'Standard Twin Room', price: 130, pax: 2 },
@@ -369,7 +369,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Modern boutique rooms steps from Petaling Street & Merdeka 118.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children under 12 stay free with parents.',
-    termsAndConditions: 'Free cancellation up to 48 hours prior to check-in.',
+    termsAndConditions: 'Hotel allotment verified first (RM 0 upfront). Strict No-Cancellation Policy once paid.',
     importantInfo: 'Boutique stay right by Merdeka 118 tower and historic Petaling Street.',
     roomCategories: [
       { name: 'Encore Superior King', price: 140, pax: 2 },
@@ -391,7 +391,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Executive rooms with city skyline vistas & outdoor pool.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Up to 2 children under 12 stay free using existing beds.',
-    termsAndConditions: 'Free cancellation up to 3 days before arrival.',
+    termsAndConditions: 'Availability checked with property prior to payment link unlock. Strict No-Cancellation Policy once paid.',
     importantInfo: 'Includes outdoor pool, buffet breakfast option, and gym.',
     roomCategories: [
       { name: 'Deluxe City View Room', price: 210, pax: 2 },
@@ -414,7 +414,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Infinity pool access, international breakfast buffet.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children up to 11 stay free with parents.',
-    termsAndConditions: 'Free cancellation up to 48h before check-in date.',
+    termsAndConditions: 'Hotel room availability verified first before payment. Strict No-Cancellation Policy once paid.',
     importantInfo: 'Quiet hillside sanctuary in Bukit Ceylon with rooftop infinity pool.',
     roomCategories: [
       { name: 'Deluxe King Bed', price: 215, pax: 2 },
@@ -436,7 +436,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Spacious family rooms and premier fitness facilities.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children under 12 stay free.',
-    termsAndConditions: 'Free cancellation up to 72h prior to arrival.',
+    termsAndConditions: 'Availability verified before payment is collected. Strict No-Cancellation Policy once paid.',
     importantInfo: 'Olympic-style pool, squash courts, sauna, and gourmet restaurant.',
     roomCategories: [
       { name: 'Deluxe Room', price: 220, pax: 2 },
@@ -462,7 +462,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Rooftop infinity pool with spectacular Petronas Twin Towers view.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children stay free. Baby cots available upon request.',
-    termsAndConditions: 'Free cancellation up to 24h prior to check-in.',
+    termsAndConditions: 'Room allotment verified with hotel before payment link is unlocked. Strict No-Cancellation Policy once paid.',
     importantInfo: 'Signature rooftop infinity pool with unobstructed Petronas Twin Towers skyline vista.',
     roomCategories: [
       { name: 'Standard King Room', price: 230, pax: 2 },
@@ -484,7 +484,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Large suite apartments with panoramic views and kitchenettes.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Family suites accommodate up to 4 guests.',
-    termsAndConditions: 'Free cancellation up to 48 hours before check-in.',
+    termsAndConditions: 'Availability confirmed prior to payment. Strict No-Cancellation Policy once paid.',
     importantInfo: 'All rooms are spacious luxury suites with kitchenettes, sitting lounge, and Luna Bar rooftop access.',
     roomCategories: [
       { name: 'Superior Studio Suite (55 sqm)', price: 290, pax: 2 },
@@ -509,7 +509,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Directly integrated with shopping mall, indoor theme park, and Imbi Monorail.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children under 12 stay free. High chairs and cribs provided.',
-    termsAndConditions: 'Free cancellation up to 48h before arrival. Non-smoking property.',
+    termsAndConditions: 'Room availability checked with hotel first (RM 0 upfront). Strict No-Cancellation Policy once paid. Non-smoking property.',
     importantInfo: 'Over-sized suites directly connected to 1,000 retail shops, indoor roller coaster, and monorail.',
     roomCategories: [
       { name: 'Studio Suite (51 sqm)', price: 380, pax: 2 },
@@ -532,7 +532,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Grand Malay royal architecture with luxury courtyard pool and spa.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children stay free. Babysitting services available.',
-    termsAndConditions: 'Free cancellation up to 72h prior to check-in.',
+    termsAndConditions: 'Hotel confirmation verified prior to payment link dispatch. Strict No-Cancellation Policy once paid.',
     importantInfo: 'Malay heritage palace design, indoor heated pool, Samsara spa, and 5 gourmet restaurants.',
     roomCategories: [
       { name: 'Superior King Room', price: 320, pax: 2 },
@@ -581,7 +581,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     instructions: 'Rainforest and overwater chalets steps from Langkawi SkyCab.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children aged 0–11 stay free. Complimentary baby cot available.',
-    termsAndConditions: 'Free cancellation up to 7 days before arrival. Overwater chalets reserved for ages 12 and above.',
+    termsAndConditions: 'Availability verified before payment (RM 0 inquiry first). Strict No-Cancellation Policy once paid. Overwater chalets reserved for ages 12 and above.',
     importantInfo: 'Overwater stilted chalets, private private beach, 8 dining venues, and direct proximity to Langkawi SkyCab.',
     roomCategories: [
       { name: 'Rainforest Chalet (Twin/King)', price: 460, pax: 2 },
@@ -602,12 +602,15 @@ export const INITIAL_TICKETS: Ticket[] = [
     rating: 4.8,
     reviews: 720,
     featured: true,
-    info: 'Instant E-Ticket | Official Supplier Rate',
+    instantVoucher: true,
+    validityDays: 30,
+    allowResale: true,
+    info: 'Instant E-Voucher | 30-Day Open Validity | Transferable Before Scan',
     addInfo: '9:00 AM - 10:00 PM Daily',
     instructions: 'Present mobile QR code directly at the turnstile. Valid for all nationalities.',
     timings: '09:00 AM - 10:00 PM Daily (Last entry 09:30 PM)',
     childPolicy: 'Children aged 3-12 enter at child rate. Infants under 3 enter free of charge.',
-    termsAndConditions: 'Instant QR delivery. Pass valid for 90 days from purchase. Direct gate entry with turnstile scan. Sky Box access is subject to local weather safety regulations.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid (100% Full Payment or Bank Transfer only). Instant E-Voucher issued upon payment, valid for 30 days from purchase. Unused, unscanned QR pass may be transferred or resold privately before gate scan. Sky Box access subject to weather safety.',
     importantInfo: 'Includes indoor Observation Deck (276m) and open-air Sky Deck (300m) with 360-degree panoramic Kuala Lumpur skyline vistas.',
     ticketCategories: [
       { name: 'Malaysian Citizen (MyKad) - Adult', price: 45, description: 'Requires valid Malaysian MyKad at turnstile' },
@@ -625,12 +628,15 @@ export const INITIAL_TICKETS: Ticket[] = [
     originalPrice: 55,
     rating: 4.8,
     reviews: 310,
-    info: 'Instant E-Ticket | Official Supplier Rate',
+    instantVoucher: true,
+    validityDays: 30,
+    allowResale: true,
+    info: 'Instant E-Voucher | 30-Day Open Validity | Transferable Before Scan',
     addInfo: '9:00 AM - 10:00 PM Daily',
     instructions: 'Child policy: 3-12 years. Under 2 years free of charge.',
     timings: '09:00 AM - 10:00 PM Daily',
     childPolicy: 'Ages 3 to 12. Must be accompanied by a paying adult.',
-    termsAndConditions: 'Valid for 90 days. Instant QR turnstile scan.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid. Instant E-Voucher issued immediately, valid for 30 days from issue and transferable/resellable before gate scan.',
     ticketCategories: [
       { name: 'Child (Malaysian MyKid)', price: 28, description: 'Ages 3-12 Malaysian citizen' },
       { name: 'Child (International Visitor)', price: 43, description: 'Ages 3-12 international' }
@@ -646,12 +652,15 @@ export const INITIAL_TICKETS: Ticket[] = [
     rating: 4.7,
     reviews: 415,
     featured: true,
-    info: 'Flexible Date | Mobile QR Voucher',
+    instantVoucher: true,
+    validityDays: 15,
+    allowResale: true,
+    info: 'Instant E-Voucher | 15-Day Open Validity | Transferable Before Scan',
     addInfo: '9:00 AM - 6:00 PM Daily',
     instructions: 'Walk through the world\'s largest free-flight walk-in aviary with daily hornbill & flamingo feeding.',
     timings: '09:00 AM - 06:00 PM Daily (Last admission 05:00 PM)',
     childPolicy: 'Child rate applies for ages 3 to 11. Under 3 enter free.',
-    termsAndConditions: 'Instant voucher issuance. Voucher is valid for 90 days. Same-day re-entry allowed with hand stamp. Rain or shine attraction.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid (Full Payment or Bank Transfer only). Instant E-Voucher issued upon payment with 15-day open validity; unused pass may be transferred/resold prior to gate scan. Same-day re-entry allowed with hand stamp.',
     importantInfo: 'Over 3,000 birds across 20.9 acres of landscaped tropical rainforest. Includes daily bird shows at 12:30 PM & 3:30 PM.',
     ticketCategories: [
       { name: 'Malaysian Citizen (MyKad) - Adult', price: 45, description: 'Proof of MyKad required at turnstile' },
@@ -668,12 +677,15 @@ export const INITIAL_TICKETS: Ticket[] = [
     originalPrice: 75,
     rating: 4.7,
     reviews: 190,
-    info: 'Flexible Date | Mobile QR Voucher',
+    instantVoucher: true,
+    validityDays: 15,
+    allowResale: true,
+    info: 'Instant E-Voucher | 15-Day Open Validity',
     addInfo: '9:00 AM - 6:00 PM Daily',
     instructions: 'Child policy: 3-12 years. Under 2 free.',
     timings: '09:00 AM - 06:00 PM Daily',
     childPolicy: 'Ages 3–11.',
-    termsAndConditions: 'Instant QR voucher valid 90 days.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid. Instant QR voucher valid for 15 days; unused ticket transferable prior to scan.',
     ticketCategories: [
       { name: 'Child (MyKid)', price: 20, description: 'Malaysian children 3-11' },
       { name: 'Child (International)', price: 67, description: 'International children 3-11' }
@@ -689,12 +701,15 @@ export const INITIAL_TICKETS: Ticket[] = [
     rating: 4.9,
     reviews: 980,
     featured: true,
-    info: 'Instant Confirmation | Direct Gate Entry',
+    instantVoucher: true,
+    validityDays: 30,
+    allowResale: true,
+    info: 'Instant E-Voucher | 30-Day Open Validity | Transferable Before Scan',
     addInfo: '10:00 AM - 8:00 PM Daily',
     instructions: '90-meter underwater tunnel oceanarium right beneath Kuala Lumpur Convention Centre.',
     timings: '10:00 AM - 08:00 PM Daily (Last entry 07:00 PM)',
     childPolicy: 'Child tickets apply for ages 3-12. Children under 3 enter free.',
-    termsAndConditions: 'Instant mobile QR entry. Scan directly at gate turnstiles. Non-refundable once scanned. Valid for 90 days from purchase.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid. Instant mobile QR entry issued upon payment, valid 30 days from purchase. Unused QR voucher may be transferred/resold before turnstile scan.',
     importantInfo: 'Includes 90m underwater tunnel with moving walkway, shark feeding sessions at 3:00 PM, and touch pool interactions.',
     ticketCategories: [
       { name: 'Malaysian Citizen (MyKad) - Adult', price: 52, description: 'Valid MyKad required at gate' },
@@ -712,12 +727,15 @@ export const INITIAL_TICKETS: Ticket[] = [
     originalPrice: 69,
     rating: 4.9,
     reviews: 410,
-    info: 'Instant Confirmation | Direct Gate Entry',
+    instantVoucher: true,
+    validityDays: 30,
+    allowResale: true,
+    info: 'Instant E-Voucher | 30-Day Open Validity',
     addInfo: '10:00 AM - 8:00 PM Daily',
     instructions: 'Ages 3 to 12. Must be accompanied by an adult.',
     timings: '10:00 AM - 08:00 PM Daily',
     childPolicy: 'Ages 3-12.',
-    termsAndConditions: 'Instant gate QR delivery.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid. Instant gate QR delivery valid 30 days; transferable before scan.',
     ticketCategories: [
       { name: 'Child (MyKid)', price: 42, description: 'Malaysian MyKid holders' },
       { name: 'Child (International)', price: 58, description: 'International child 3-12' }
@@ -739,12 +757,15 @@ export const INITIAL_TICKETS: Ticket[] = [
     viatorUrl: 'https://www.viator.com/searchResults/all?text=Sunway+Lagoon+Kuala+Lumpur',
     tripadvisorUrl: 'https://www.tripadvisor.com/Search?q=Sunway+Lagoon+Malaysia+Tickets',
     klookUrl: 'https://www.klook.com/search/result/?query=Sunway+Lagoon+Malaysia',
-    info: 'All 6 Parks | Express E-Voucher',
+    instantVoucher: true,
+    validityDays: 15,
+    allowResale: false,
+    info: 'Instant E-Voucher | 15-Day Open Validity | Closed Tue',
     addInfo: '10:00 AM - 6:00 PM (Closed Tue)',
     instructions: 'Includes Water Park, Amusement Park, Wildlife Park, Extreme Park, Scream Park & Nickelodeon Lost Lagoon.',
     timings: '10:00 AM - 06:00 PM (Wed - Mon, Closed Tuesdays except Malaysian school holidays)',
     childPolicy: 'Child entry applies for height 90cm–120cm or under age 12. Children below 90cm enter free.',
-    termsAndConditions: 'Instant QR wristband exchange at express counters. Re-entry not permitted once wristband is removed. Lockers and tube rentals payable separately.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid (100% Full Payment or Bank Transfer only). Instant QR wristband exchange issued immediately and valid for 15 days on open operating days. Non-transferable.',
     importantInfo: 'Full all-day access to all 6 theme parks including the world’s largest surf pool and Vuvuzela water ride.',
     ticketCategories: [
       { name: 'Malaysian Citizen (MyKad) - Adult', price: 125, description: 'Requires MyKad at turnstile' },
@@ -762,12 +783,15 @@ export const INITIAL_TICKETS: Ticket[] = [
     originalPrice: 185,
     rating: 4.9,
     reviews: 530,
-    info: 'All 6 Parks | Express E-Voucher',
+    instantVoucher: true,
+    validityDays: 15,
+    allowResale: false,
+    info: 'Instant E-Voucher | 15-Day Open Validity',
     addInfo: '10:00 AM - 6:00 PM',
     instructions: 'Child height below 90cm enters free. Child ticket covers up to age 12.',
     timings: '10:00 AM - 06:00 PM',
     childPolicy: 'Height 90cm–120cm.',
-    termsAndConditions: 'Wristband exchange at express counter.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid. Instant QR wristband exchange valid for 15 days. Non-transferable.',
     ticketCategories: [
       { name: 'Child (MyKid)', price: 95, description: 'Malaysian child with MyKid' },
       { name: 'Child (International)', price: 130, description: 'International child' }
@@ -789,12 +813,15 @@ export const INITIAL_TICKETS: Ticket[] = [
     viatorUrl: 'https://www.viator.com/searchResults/all?text=Genting+SkyWorlds+Theme+Park',
     tripadvisorUrl: 'https://www.tripadvisor.com/Search?q=Genting+SkyWorlds+Theme+Park',
     klookUrl: 'https://www.klook.com/search/result/?query=Genting+SkyWorlds',
-    info: 'Includes Complimentary Virtual Queue (VQ)',
+    instantVoucher: true,
+    validityDays: 0,
+    allowResale: false,
+    info: 'Instant E-Voucher | Fixed Selected Date · Virtual Queue Included',
     addInfo: '11:00 AM - 6:00 PM',
     instructions: 'Link your QR ticket in the Genting SkyWorlds App for complimentary VQ ride reservations.',
     timings: '11:00 AM - 06:00 PM Daily',
     childPolicy: 'Children under 90cm enter free. Child ticket applies for 90cm–110cm.',
-    termsAndConditions: 'Instant QR turnstile entry. Valid on selected date. Includes Rainy Day Guarantee: free return visit if it rains for more than 2 consecutive hours between 11 AM - 4 PM.',
+    termsAndConditions: 'Strict No-Cancellation Policy once paid (100% Full Payment or Bank Transfer only). Instant QR turnstile entry valid strictly on selected date (non-transferable). Rainy Day Guarantee per park operator rules.',
     importantInfo: 'Includes unlimited access to 26 rides across 9 movie & adventure-themed worlds, plus 6 free Virtual Queue reservations via mobile app.',
     ticketCategories: [
       { name: 'Standard 1-Day Pass (Adult)', price: 143, description: 'Full access to all 9 themed worlds' },
@@ -818,12 +845,16 @@ export const INITIAL_TICKETS: Ticket[] = [
     viatorUrl: 'https://www.viator.com/searchResults/all?text=Petronas+Twin+Towers+Observation+Deck',
     tripadvisorUrl: 'https://www.tripadvisor.com/Search?q=Petronas+Twin+Towers+Tickets',
     klookUrl: 'https://www.klook.com/search/result/?query=Petronas+Twin+Towers',
-    info: 'Guaranteed Time Slot | Authorized Allotment',
+    instantVoucher: false,
+    requiresAvailabilityCheck: true,
+    validityDays: 0,
+    allowResale: false,
+    info: 'Timed Slot Verification Required First (RM 0 Inquiry)',
     addInfo: '09:00 AM - 09:00 PM (Closed Mon)',
     instructions: 'Official timed-entry ticket to the Double-Decker Skybridge (Level 41/42) and Level 86 Spire Deck.',
     timings: '09:00 AM - 09:00 PM (Closed Mondays except public holidays)',
     childPolicy: 'Children under 3 enter free. Child rate applies for ages 3–12.',
-    termsAndConditions: 'Fixed timed entry. Please arrive at the concourse level 15 minutes before your allotted slot. Luggage storage available. Non-refundable once slot is confirmed by KLCC management.',
+    termsAndConditions: 'Timed-quota slot verified with Petronas Twin Towers desk BEFORE payment link is unlocked (RM 0 charged upfront). Strict No-Cancellation Policy once payment is completed. Fixed date/time entry; non-transferable.',
     importantInfo: 'Guaranteed entry allotment to the world\'s tallest twin towers. Includes high-speed double-deck elevator, Skybridge walk at 170m, and 86th-floor observation gallery.',
     ticketCategories: [
       { name: 'Malaysian Citizen (MyKad) - Adult', price: 35, description: 'Requires valid MyKad at registration desk' },
@@ -848,12 +879,16 @@ export const INITIAL_TICKETS: Ticket[] = [
     viatorUrl: 'https://www.viator.com/searchResults/all?text=Langkawi+Sunset+Dinner+Cruise',
     tripadvisorUrl: 'https://www.tripadvisor.com/Search?q=Langkawi+Sunset+Dinner+Cruise',
     klookUrl: 'https://www.klook.com/search/result/?query=Langkawi+Sunset+Cruise',
-    info: 'Daily Sunset Sail | Jacuzzi Net & BBQ Buffet',
+    instantVoucher: false,
+    requiresAvailabilityCheck: true,
+    validityDays: 0,
+    allowResale: false,
+    info: 'Vessel Slot Verification Required First (RM 0 Inquiry)',
     addInfo: '4:30 PM - 8:00 PM',
     instructions: 'Set sail across the Andaman Straits with live music, saltwater jacuzzi net, and gourmet buffet.',
     timings: '04:30 PM - 08:00 PM Daily (Boarding at 04:00 PM)',
     childPolicy: 'Children aged 4-11 enjoy child rate. Infants under 4 travel free with life vest.',
-    termsAndConditions: 'Departs punctually from Awana Porto Malai / Telaga Terminal. 100% refund or free date change in the event of Coast Guard weather advisory.',
+    termsAndConditions: 'Marine deck availability verified BEFORE payment (RM 0 inquiry first). Strict No-Cancellation Policy once paid (100% Full Payment or Bank Transfer only). Complimentary date reschedule or GFK Travel Credit provided if cancelled by Coast Guard weather advisory.',
     importantInfo: 'Includes 3.5-hour sunset catamaran cruise, saltwater jacuzzi boom netting, unlimited drinks, and BBQ seafood banquet.',
     ticketCategories: [
       { name: 'Standard Sunset Cruise & BBQ Buffet', price: 219, description: 'Includes open bar and dinner buffet' },
@@ -1077,7 +1112,7 @@ export const DEFAULT_SOCIAL_CHANNELS: SocialMediaChannel[] = [
     handle: 'GFK Holidays Sdn Bhd Official',
     url: 'https://facebook.com/gfkholidays',
     followers: '92K Community',
-    highlightText: 'Verified traveler reviews, family holiday bundles & live Q&A',
+    highlightText: 'Family holiday bundles, travel guides & live Q&A',
     enabled: true
   },
   {
@@ -1182,7 +1217,7 @@ export const DEFAULT_OTA_PARTNERS: OtaPartner[] = [
     roleBadge: 'Badge of Excellence Operator',
     description: 'Reserve now & pay later with free 24-hour cancellation and Viator Experience Awards across Malaysia tours, skydecks & private transfers.',
     rating: '4.9 / 5.0',
-    reviewsCount: '11,800+ Global Reviews',
+    reviewsCount: '11,800+ Global Travelers',
     accentColor: '#00AA6C',
     url: 'https://www.viator.com/Malaysia/d18-ttd',
     verified: true,
@@ -1194,14 +1229,14 @@ export const DEFAULT_OTA_PARTNERS: OtaPartner[] = [
     name: 'TripAdvisor',
     logoUrl: createBrandSvgDataUri('#052e16', '#34E0A1', 'TA', 'TRIPADVISOR'),
     roleBadge: 'Travelers\' Choice Ground Partner',
-    description: 'Book top-reviewed Malaysia day tours, heritage food walks & island cruises backed by verified traveler ratings and TripAdvisor support.',
+    description: 'Book top-rated Malaysia day tours, heritage food walks & island cruises backed by official ground support.',
     rating: '4.9 / 5.0',
-    reviewsCount: '15,600+ Verified Reviews',
+    reviewsCount: '15,600+ Verified Bookings',
     accentColor: '#34E0A1',
     url: 'https://www.tripadvisor.com/Attractions-g293951-Activities-Malaysia.html',
     verified: true,
     ctaLabel: 'Book on TripAdvisor',
-    perks: ['Verified Global Reviews', 'Lowest Price Guarantee', '24/7 Traveler Support']
+    perks: ['Direct Local Operator', 'Lowest Price Guarantee', '24/7 Traveler Support']
   },
   {
     id: 'ota-1',
@@ -1335,7 +1370,7 @@ export const DEFAULT_FLIGHT_PARTNER_LOGOS: PartnerLogoItem[] = [
 ];
 
 export const DEFAULT_SEO_KEYWORDS =
-  'Malaysia tour packages, book Malaysia activities, Kuala Lumpur attraction tickets, Langkawi luxury tour package, Petronas Twin Towers Skybridge tickets, Genting SkyWorlds tickets, Penang heritage tour, Sabah Borneo wildlife expedition, Semporna Mabul island hopping, Cameron Highlands tea tour, Sunway Lagoon tickets, KLIA private airport transfer, Malaysia DMC, GFK Holidays Malaysia, GetYourGuide Malaysia supplier, Viator Malaysia tours, Trip.com Malaysia partner';
+  'Malaysia tour packages from India, Malaysia holiday packages Delhi Mumbai Bengaluru Chennai Hyderabad Kochi, Malaysia visa free Indian travelers, Kuala Lumpur Langkawi Genting packages in INR, Malaysia DMC, GFK Holidays Malaysia, Kuala Lumpur attraction tickets, Petronas Twin Towers Skybridge tickets, Genting SkyWorlds tickets, Langkawi luxury tour package, Penang heritage tour, Sabah Borneo wildlife expedition, Semporna Mabul island hopping, Cameron Highlands tea tour, Sunway Lagoon tickets, KLIA private airport transfer, Singapore to Malaysia tour packages, Changi Singapore to Johor Bahru Kuala Lumpur private transfer, Legoland Malaysia Johor Bahru, weekend Malaysia getaways from Singapore, Southeast Asia holiday packages, ASEAN multi-country tours, GetYourGuide Malaysia supplier, Viator Malaysia tours, Trip.com Malaysia partner, Klook Malaysia partner';
 
 export const DEFAULT_AVAILABLE_FLIGHTS: AvailableFlight[] = [
   {
@@ -1498,8 +1533,8 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   otaPartners: DEFAULT_OTA_PARTNERS,
   availableFlights: DEFAULT_AVAILABLE_FLIGHTS,
   packagePosters: DEFAULT_PACKAGE_POSTERS,
-  seoTitle: 'GFK Holidays Malaysia | Book Best Malaysia Tour Packages, Activities & Hotels',
-  seoDescription: 'Book Malaysia\'s top-rated tour packages, attraction tickets, Langkawi & Sabah island escapes, private transfers, and contracted hotels directly with GFK Holidays — Official Supplier on GetYourGuide, Trip.com & Viator.',
+  seoTitle: 'GFK Holidays | Malaysia Tours – India, MY, SG & SEA',
+  seoDescription: 'Book Malaysia tours, tickets, hotels & transfers direct with GFK Holidays. Instant INR, MYR & SGD rates for India, Malaysia, Singapore & SEA travelers.',
   seoKeywords: DEFAULT_SEO_KEYWORDS,
   bookingEmail: 'booking@gfkholidays.com',
   accountsEmail: 'booking@gfkholidays.com',
@@ -1528,6 +1563,30 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   fxIntlMarkupPercent: 2,
   fxRefreshSeconds: 120,
   fxUseManualRate: false,
-  fxManualRateOverride: 20.65
+  fxManualRateOverride: 20.65,
+  stripeFeePercent: 8,
+  stripeGrossUpEnabled: true,
+  stripePayoutWaitDays: 30,
+  invoiceConfig: {
+    companyLegalName: 'GFK HOLIDAYS SDN BHD',
+    companyRegNo: 'SSM: 202301018452 · MOTAC: KPK/LN 10492',
+    companyTaxId: 'SST Reg: W10-2408-32000192',
+    companyAddress: 'Suite 18-04, Menara Sentral Vista, Jalan Sultan Abdul Samad, 50470 Kuala Lumpur, Malaysia',
+    companyPhone: '+60 18-941 3812 / +91 78889 71303',
+    companyEmail: 'booking@gfkholidays.com',
+    companyWebsite: 'https://gfkholidays.com',
+    accentHex: '#0F172A',
+    proformaLabel: 'PROFORMA INVOICE',
+    taxInvoiceLabel: 'TAX INVOICE',
+    paidReceiptLabel: 'OFFICIAL TAX INVOICE & RECEIPT',
+    signatoryName: 'Accounts & Ticketing Desk',
+    signatoryTitle: 'GFK Holidays Sdn Bhd',
+    footerLegalText: 'Computer-generated official document by GFK Holidays Sdn Bhd. Strict No-Cancellation once settled unless explicitly stated on voucher.',
+    showLogo: true,
+    showTaxBreakdown: true,
+    showBankDetails: true,
+    showPaymentLink: true,
+    showPaidStamp: true
+  }
 };
 

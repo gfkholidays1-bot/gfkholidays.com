@@ -1,5 +1,5 @@
 import { useState, useEffect, type CSSProperties } from 'react';
-import { Menu, X, Briefcase, Users, LogOut, ChevronRight, Globe } from 'lucide-react';
+import { Menu, X, Briefcase, Users, LogOut, ChevronRight, Globe, FileText } from 'lucide-react';
 import { Agent } from '../types';
 import { useCurrencyRate, SUPPORTED_CURRENCIES } from '../lib/currency';
 import { HOME_SECTIONS } from '../lib/homeSections';
@@ -184,17 +184,19 @@ export default function Header({
             >
               Available Flights
             </a>
-            <button
-              type="button"
-              onClick={() => handleNavClick('/ctfu-builder')}
-              className="hover:text-emerald-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Trip Builder
-            </button>
           </nav>
 
-          {/* Zone 3: Auto-Detected Regional Currency Indicator + Primary Action */}
+          {/* Zone 3: Auto-Detected Regional Currency Indicator + My Trips + Primary Action */}
           <div className="hidden lg:flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleNavClick('/my-bookings')}
+              className="flex items-center gap-1.5 bg-white hover:bg-emerald-50 border border-zinc-200 hover:border-emerald-300 rounded-xl px-3 py-1.5 text-[11px] font-extrabold text-zinc-800 hover:text-emerald-800 whitespace-nowrap transition-colors cursor-pointer"
+              title="Look up bookings, invoices, itineraries & e-vouchers"
+            >
+              <FileText className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              <span>My Trips</span>
+            </button>
             <div
               className="flex items-center gap-1.5 bg-zinc-100 border border-zinc-200 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-800 whitespace-nowrap"
               title={`Prices automatically localized for ${geoInfo.countryName || geoInfo.countryCode}`}
@@ -348,10 +350,10 @@ export default function Header({
               Marketplace Booking (Viator · TripAdvisor · GYG)
             </button>
             <button
-              onClick={() => handleNavClick('/ctfu-builder')}
-              className="block w-full text-left font-bold text-sm p-3 rounded-xl hover:bg-zinc-50 text-zinc-900"
+              onClick={() => handleNavClick('/my-bookings')}
+              className="block w-full text-left font-bold text-sm p-3 rounded-xl bg-emerald-50/70 hover:bg-emerald-50 text-emerald-800"
             >
-              Custom Trip Builder
+              My Trips &amp; E-Vouchers (Lookup Booking)
             </button>
 
             <div className="h-px bg-zinc-100 my-2"></div>

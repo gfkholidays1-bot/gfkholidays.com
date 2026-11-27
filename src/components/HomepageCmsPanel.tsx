@@ -904,7 +904,7 @@ service firebase.storage {
           { id: 'hero_video', label: '2. Hero & Featured Video', icon: Video },
           { id: 'hero_copy', label: '3. Hero Headlines & Content', icon: Sliders },
           { id: 'partner_marquee', label: '4. Partner Preview Ticker', icon: Award },
-          { id: 'customer_media', label: '5. Recent Trips & Reviews', icon: Camera },
+          { id: 'customer_media', label: '5. Guest Photos & Videos', icon: Camera },
           { id: 'social_media', label: '6. Social Media Presence', icon: Share2 },
           { id: 'seo', label: '7. SEO & Trending Keywords', icon: Globe },
           { id: 'flights_cms', label: '8. Available Flights & Status', icon: Plane },
@@ -1406,7 +1406,7 @@ service firebase.storage {
               </div>
               <div className="sm:col-span-3">
                 <label className="block text-xs font-bold text-zinc-600 mb-1">
-                  Customer Review Caption
+                  Guest Photo / Video Caption
                 </label>
                 <input
                   type="text"
@@ -2806,10 +2806,10 @@ service firebase.storage {
           <div className="flex items-center justify-between border-b border-zinc-100 pb-4">
             <div>
               <h3 className="text-base font-black text-zinc-950">
-                Search Engine Optimization (SEO) &amp; Trending Malaysia Keywords
+                Search Engine Optimization (SEO) — India, Malaysia &amp; SG / SEA
               </h3>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Dynamically updates &lt;title&gt;, meta description, OpenGraph tags, and trending search keywords
+                Dynamically updates &lt;title&gt;, meta description, OpenGraph, hreflang &amp; regional keywords for India, Malaysia, Singapore &amp; Southeast Asia
               </p>
             </div>
             <button
@@ -2818,24 +2818,29 @@ service firebase.storage {
                 saveToFirebase(
                   {
                     seoTitle:
-                      'GFK Holidays Malaysia | Book Best Malaysia Tour Packages, Activities & Hotels',
+                      'GFK Holidays | Malaysia Tours – India, MY, SG & SEA',
                     seoDescription:
-                      "Book Malaysia's top-rated tour packages, attraction tickets, Langkawi & Sabah island escapes, private transfers, and contracted hotels directly with GFK Holidays — Official Supplier on GetYourGuide, Trip.com & Viator.",
+                      'Book Malaysia tours, tickets, hotels & transfers direct with GFK Holidays. Instant INR, MYR & SGD rates for India, Malaysia, Singapore & SEA travelers.',
                     seoKeywords: DEFAULT_SEO_KEYWORDS
                   },
-                  'Loaded recommended Malaysia SEO keywords & saved to Firebase!'
+                  'Loaded India, Malaysia & SG/SEA SEO settings & saved!'
                 )
               }
               className="text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-2 rounded-xl cursor-pointer"
             >
-              Load Recommended Malaysia Trending Keywords
+              Load India, MY &amp; SG/SEA SEO Preset
             </button>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1.5">
-              SEO Page Title (&lt;title&gt; &amp; og:title)
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-bold text-zinc-700">
+                SEO Page Title (&lt;title&gt; &amp; og:title)
+              </label>
+              <span className="text-[11px] font-semibold text-zinc-400">
+                {(formState.seoTitle || '').length}/60 chars recommended
+              </span>
+            </div>
             <input
               type="text"
               value={formState.seoTitle || ''}
@@ -2847,9 +2852,14 @@ service firebase.storage {
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1.5">
-              SEO Meta Description (&lt;meta name="description"&gt; &amp; og:description)
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-bold text-zinc-700">
+                SEO Meta Description (&lt;meta name="description"&gt; &amp; og:description)
+              </label>
+              <span className="text-[11px] font-semibold text-zinc-400">
+                {(formState.seoDescription || '').length}/160 chars recommended
+              </span>
+            </div>
             <textarea
               rows={3}
               value={formState.seoDescription || ''}
@@ -2862,7 +2872,7 @@ service firebase.storage {
 
           <div>
             <label className="block text-xs font-bold text-zinc-700 mb-1.5">
-              Trending Malaysia Travel Keywords (Comma-Separated)
+              Regional Travel Keywords — India, Malaysia &amp; SG / SEA (Comma-Separated)
             </label>
             <textarea
               rows={4}
@@ -3609,7 +3619,7 @@ service firebase.storage {
                     roleBadge: 'Verified Official Partner',
                     description: 'Book our Malaysia tours with traveler protection and flexible cancellation.',
                     rating: '4.9 / 5.0',
-                    reviewsCount: '1,200+ Reviews',
+                    reviewsCount: '1,200+ Bookings',
                     accentColor: '#00AA6C',
                     url: 'https://www.viator.com',
                     verified: true,
@@ -3772,7 +3782,7 @@ service firebase.storage {
                   </div>
                   <div className="md:col-span-2">
                     <label className="text-[10px] font-bold text-zinc-500 uppercase block mb-1">
-                      Rating / Reviews
+                      Platform Rating
                     </label>
                     <input
                       type="text"

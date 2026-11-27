@@ -299,9 +299,6 @@ export default function MarketplaceBookingSection({
                         <div className="text-xs font-extrabold text-amber-600">
                           ★ {partner.rating}
                         </div>
-                        <div className="text-[10px] text-zinc-500">
-                          {partner.reviewsCount}
-                        </div>
                       </div>
                     </div>
 

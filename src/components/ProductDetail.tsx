@@ -1,67 +1,177 @@
-import { useState, useMemo } from 'react';
-import { ArrowLeft, Star, MapPin, Info, ArrowRight, Briefcase, Clock, Calendar, Check, Car, Flame, ExternalLink, ShieldCheck } from 'lucide-react';
-import { Allotment, Review } from '../types';
+import { useState, useMemo, useEffect } from 'react';
+import {
+  ArrowLeft,
+  Star,
+  MapPin,
+  Info,
+  ArrowRight,
+  Briefcase,
+  Clock,
+  Calendar,
+  Check,
+  Car,
+  Flame,
+  ExternalLink,
+  ShieldCheck,
+  Camera,
+  Building2,
+  Ticket as TicketIcon,
+  Globe,
+  Plus,
+  Minus,
+  ChevronLeft,
+  ChevronRight,
+  Sparkles,
+  Users
+} from 'lucide-react';
+import {
+  Allotment,
+  BookingAddonSelection,
+  BookingCustomisations,
+  Hotel,
+  Ticket,
+  TransportRoute
+} from '../types';
 import { useCurrencyRate } from '../lib/currency';
+import { resolveCatalogGallery, resolveCatalogPhoto } from '../lib/photoStorage';
+import {
+  calculateTripPricing,
+  estimateAddonMyrSum,
+  getTicketPolicyBadge,
+  HOTEL_TIER_OPTIONS,
+  isCompletePackageProduct,
+  isHotelProduct,
+  isInstantVoucherProduct,
+  ORIGIN_COUNTRY_OPTIONS,
+  requiresAvailabilityCheckFirst,
+  TRANSPORT_CHOICE_OPTIONS
+} from '../lib/pricing';
 
 interface ProductDetailProps {
   pkgId: string;
   userRole: 'guest' | 'customer' | 'agent' | 'admin';
   agentCommission: number;
   allotments: Allotment[];
-  reviews: Review[];
-  onAddReview: (review: Review) => void;
+  hotels?: Hotel[];
+  tickets?: Ticket[];
+  transport?: TransportRoute[];
+  initialOriginCountry?: string;
+  initialPax?: number;
+  initialDate?: string;
   getNormalizedItem: (id: string) => any;
   onNavigate: (path: string, params?: any) => void;
   onBack?: () => void;
   backLabel?: string;
   imageMap: Record<string, string>;
+  stripeFeePercent?: number;
+  stripeGrossUpEnabled?: boolean;
   showToast: (msg: string) => void;
 }
+
+const REQUEST_CHIPS = [
+  'Indian Vegetarian Meals',
+  'Adjoining / Family Rooms',
+  'Early Check-In Request',
+  'Honeymoon Room Decor',
+  'Private Guide Language: English'
+];
 
 export default function ProductDetail({
   pkgId,
   userRole,
   agentCommission,
   allotments = [],
-  reviews = [],
-  onAddReview,
+  hotels = [],
+  tickets = [],
+  transport: _transport = [],
+  initialOriginCountry = 'India',
+  initialPax,
+  initialDate,
   getNormalizedItem,
   onNavigate,
   onBack,
   backLabel,
   imageMap,
+  stripeFeePercent = 8,
+  stripeGrossUpEnabled = true,
   showToast
 }: ProductDetailProps) {
-  const { formatPrice } = useCurrencyRate();
-  const [travelDate, setTravelDate] = useState('');
+  const { formatPrice, geoInfo } = useCurrencyRate();
+  const [travelDate, setTravelDate] = useState(initialDate || '');
   const [selectedSlot, setSelectedSlot] = useState('');
-  const [adults, setAdults] = useState(2);
+  const [adults, setAdults] = useState(Math.max(1, Number(initialPax) || 2));
   const [children, setChildren] = useState(0);
   const [infants, setInfants] = useState(0);
   const [selectedOption, setSelectedOption] = useState(-1);
   const [transportType, setTransportType] = useState<'car' | 'mpv' | 'van7' | 'van13'>('car');
   const [bags, setBags] = useState(2);
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  const [showPromoVideo, setShowPromoVideo] = useState(false);
+
+  // Multi-stage flow for Holiday Packages (eliminates endless scrolling)
+  // Step 1: Explore & Day-by-Day | Step 2: Customise Stays, Attractions & Rides | Step 3: Dates, Travelers & Review
+  const [pkgStep, setPkgStep] = useState<1 | 2 | 3>(1);
+  const [customTab, setCustomTab] = useState<'stay' | 'addons' | 'transport'>('stay');
+  const [activeDayIdx, setActiveDayIdx] = useState(0);
+  const [showAllDays, setShowAllDays] = useState(false);
+  const [infoTab, setInfoTab] = useState<'overview' | 'policies'>('overview');
+
+  // Customise State
+  const [originCountry, setOriginCountry] = useState<string>(() => {
+    if (initialOriginCountry) return initialOriginCountry;
+    if (geoInfo?.countryCode === 'MY') return 'Malaysia';
+    if (geoInfo?.countryCode === 'SG') return 'Singapore';
+    return 'India';
+  });
+  const [selectedHotelTierId, setSelectedHotelTierId] = useState<'3-star' | '4-star' | '5-star'>('3-star');
+  const [selectedContractedHotelId, setSelectedContractedHotelId] = useState<string>('');
+  const [selectedAddonIds, setSelectedAddonIds] = useState<string[]>([]);
+  const [selectedTransportTierId, setSelectedTransportTierId] = useState<
+    'shared_included' | 'private_sedan' | 'private_mpv' | 'private_van' | 'luxury_coach'
+  >('shared_included');
+  const [specialRequests, setSpecialRequests] = useState('');
+
+  useEffect(() => {
+    setActivePhotoIdx(0);
+    setShowPromoVideo(false);
+    setPkgStep(1);
+    setCustomTab('stay');
+    setActiveDayIdx(0);
+    setShowAllDays(false);
+    setInfoTab('overview');
+  }, [pkgId]);
+
+  useEffect(() => {
+    if (initialOriginCountry) setOriginCountry(initialOriginCountry);
+  }, [initialOriginCountry]);
+
+  useEffect(() => {
+    if (initialDate) setTravelDate(initialDate);
+  }, [initialDate]);
+
+  useEffect(() => {
+    if (initialPax && initialPax > 0) setAdults(Math.max(1, initialPax));
+  }, [initialPax]);
+
+  const goToPackageStep = (step: 1 | 2 | 3) => {
+    setPkgStep(step);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   const product = useMemo(() => {
     return getNormalizedItem(pkgId);
   }, [pkgId, getNormalizedItem]);
 
-  // Filter allotments associated with this specific product
   const activeAllotments = useMemo(() => {
     if (!product) return [];
-    return allotments.filter(al => al.itemId === product.id);
+    return allotments.filter((al) => al.itemId === product.id);
   }, [allotments, product]);
 
-  // Unique allotted dates for this item to help guide the customer
-  const uniqueAllottedDates = useMemo(() => {
-    const dates = activeAllotments.map(al => al.date);
-    return Array.from(new Set(dates)).sort();
-  }, [activeAllotments]);
-
-  // Allotments matching the currently selected travel date
   const slotsForSelectedDate = useMemo(() => {
     if (!travelDate) return [];
-    return activeAllotments.filter(al => al.date === travelDate);
+    return activeAllotments.filter((al) => al.date === travelDate);
   }, [activeAllotments, travelDate]);
 
   const tomorrowStr = useMemo(() => {
@@ -72,11 +182,11 @@ export default function ProductDetail({
 
   if (!product) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-32 text-center font-sans">
+      <div className="max-w-7xl mx-auto px-4 py-24 text-center font-sans">
         <h2 className="text-2xl font-bold text-zinc-900">Product not found</h2>
         <button
           onClick={() => onNavigate('/')}
-          className="mt-6 bg-zinc-900 hover:bg-zinc-800 text-white px-6 py-2.5 rounded-full font-semibold transition-colors cursor-pointer"
+          className="mt-6 bg-zinc-900 hover:bg-zinc-800 text-white px-6 py-2.5 rounded-xl font-semibold transition-colors cursor-pointer"
         >
           Return Home
         </button>
@@ -84,18 +194,41 @@ export default function ProductDetail({
     );
   }
 
-  const img = product.image && product.image.match(/^(http|data:)/) ? product.image : (imageMap[product.image] || imageMap.petronas);
+  const fallbackPhotoKey = pkgId.startsWith('tr-')
+    ? 'transfer'
+    : pkgId.startsWith('ht-')
+    ? 'hotel'
+    : pkgId.startsWith('tk-')
+    ? 'petronas'
+    : 'kl';
+  const galleryImages = resolveCatalogGallery(product.image, product.mediaUrls, imageMap, fallbackPhotoKey);
+  const safePhotoIdx = Math.min(activePhotoIdx, Math.max(0, galleryImages.length - 1));
+  const img = galleryImages[safePhotoIdx] || imageMap[fallbackPhotoKey] || imageMap.petronas;
+  const displayTitle = product.title || product.name || 'Malaysia Travel Service';
+  const displayLocation = product.destination || product.location || 'Malaysia';
   const isAgent = userRole === 'agent';
 
-  // Calculations
+  const isPackage = isCompletePackageProduct(product);
+  const isHotel = isHotelProduct(product);
   const isTransport = pkgId.startsWith('tr-');
-  const hasOptions = (product.roomCategories && product.roomCategories.length > 0) || (product.ticketCategories && product.ticketCategories.length > 0) || isTransport;
-  
-  let basePrice = product.base_price || 0;
+  const needsAvailabilityCheck = requiresAvailabilityCheckFirst(product);
+  const isInstantVoucher = isInstantVoucherProduct(product);
+  const ticketPolicyBadge = getTicketPolicyBadge(product);
+  const hasOptions =
+    (product.roomCategories && product.roomCategories.length > 0) ||
+    (product.ticketCategories && product.ticketCategories.length > 0) ||
+    isTransport;
+
+  let basePrice = product.base_price || product.price || 0;
   let optionName = '';
   if (isTransport) {
     basePrice = product[transportType] || 0;
-    const typeNames = { car: 'Sedan (1-3 Pax)', mpv: 'MPV (4-5 Pax)', van7: 'Van (6-7 Pax)', van13: 'Van (8-13 Pax)' };
+    const typeNames = {
+      car: 'Sedan (1-3 Pax)',
+      mpv: 'MPV (4-5 Pax)',
+      van7: 'Van (6-7 Pax)',
+      van13: 'Van (8-13 Pax)'
+    };
     optionName = typeNames[transportType];
   } else if (selectedOption >= 0) {
     if (product.roomCategories && product.roomCategories.length > selectedOption) {
@@ -114,42 +247,186 @@ export default function ProductDetail({
   const childPrice = product.childPrice !== undefined ? product.childPrice : Math.round(displayPrice * 0.75);
   const childDisplayPrice = isAgent ? Math.round(childPrice * (1 - agentCommission / 100)) : childPrice;
   const b2bDiscount = basePrice - displayPrice;
-  const total = (displayPrice * adults) + (childDisplayPrice * children); // infants free
-  const totalDiscount = (b2bDiscount * adults) + (Math.round(b2bDiscount * 0.75) * children);
+  const basePaxTotalMyr = displayPrice * adults + childDisplayPrice * children;
+  const totalDiscount = b2bDiscount * adults + Math.round(b2bDiscount * 0.75) * children;
   const totalPax = adults + children + infants;
+  const payingPax = Math.max(1, adults + children);
 
-  // Click handler to quickly select preset date/slot
+  const durationDays = Number(product.duration_days) || (isHotel ? 2 : 1);
+  const packageNights = isPackage ? Math.max(1, durationDays - 1) : isHotel ? 1 : 0;
+  const roomsNeeded = Math.max(1, Math.ceil((adults + children * 0.5) / 2));
+
+  const selectedHotelTier =
+    HOTEL_TIER_OPTIONS.find((t) => t.id === selectedHotelTierId) || HOTEL_TIER_OPTIONS[0];
+  const matchingContractedHotels = useMemo(() => {
+    if (!hotels || hotels.length === 0) return [];
+    const destLower = String(displayLocation || '').toLowerCase();
+    const tierKeyword = selectedHotelTierId.toLowerCase();
+    const filtered = hotels.filter((h) => {
+      const catMatch =
+        h.cat.toLowerCase().includes(tierKeyword) ||
+        (selectedHotelTierId === '5-star' && h.cat === 'Resort');
+      const locMatch =
+        !destLower ||
+        destLower === 'malaysia' ||
+        (h.location || h.name).toLowerCase().includes(destLower.split(' ')[0]);
+      return catMatch && locMatch;
+    });
+    return (filtered.length > 0 ? filtered : hotels).slice(0, 4);
+  }, [hotels, displayLocation, selectedHotelTierId]);
+
+  const chosenHotelObj = matchingContractedHotels.find((h) => h.id === selectedContractedHotelId);
+  const hotelUpgradeMyr = isPackage
+    ? selectedHotelTier.nightlySupplementPerRoomMyr * roomsNeeded * packageNights
+    : 0;
+
+  const recommendedAddons = useMemo(() => {
+    if (!tickets || tickets.length === 0) return [];
+    const destToken = String(displayLocation || '')
+      .toLowerCase()
+      .split(',')[0]
+      .split('&')[0]
+      .trim();
+    const sorted = [...tickets].sort((a, b) => {
+      const aMatch = (a.location || a.name).toLowerCase().includes(destToken) ? 1 : 0;
+      const bMatch = (b.location || b.name).toLowerCase().includes(destToken) ? 1 : 0;
+      return bMatch - aMatch;
+    });
+    return sorted.slice(0, 6);
+  }, [tickets, displayLocation]);
+
+  const selectedAddons: BookingAddonSelection[] = useMemo(() => {
+    return selectedAddonIds
+      .map((id) => tickets.find((t) => t.id === id))
+      .filter(Boolean)
+      .map((tk) => {
+        const unit = isAgent ? Math.round(tk!.price * (1 - agentCommission / 100)) : tk!.price;
+        return {
+          id: tk!.id,
+          name: tk!.name,
+          unitPriceMyr: unit,
+          pax: payingPax,
+          totalMyr: unit * payingPax
+        };
+      });
+  }, [selectedAddonIds, tickets, payingPax, isAgent, agentCommission]);
+
+  const addonsTotalMyr = estimateAddonMyrSum(selectedAddons);
+
+  const selectedTransportOption =
+    TRANSPORT_CHOICE_OPTIONS.find((tr) => tr.id === selectedTransportTierId) ||
+    TRANSPORT_CHOICE_OPTIONS[0];
+  const transportUpgradeMyr = isPackage ? selectedTransportOption.supplementMyr : 0;
+
+  const pricingBreakdown = useMemo(
+    () =>
+      calculateTripPricing({
+        baseAmountMyr: basePaxTotalMyr,
+        hotelUpgradeMyr,
+        addonsTotalMyr,
+        transportTotalMyr: transportUpgradeMyr,
+        nights: packageNights,
+        rooms: roomsNeeded,
+        originCountry,
+        isHotelStay: isHotel,
+        includeTaxes: true,
+        paymentMethod: 'stripe',
+        stripeFeePercent,
+        stripeGrossUpEnabled
+      }),
+    [
+      basePaxTotalMyr,
+      hotelUpgradeMyr,
+      addonsTotalMyr,
+      transportUpgradeMyr,
+      packageNights,
+      roomsNeeded,
+      originCountry,
+      isHotel,
+      stripeFeePercent,
+      stripeGrossUpEnabled
+    ]
+  );
+
+  const toggleAddon = (ticketId: string) => {
+    setSelectedAddonIds((prev) =>
+      prev.includes(ticketId) ? prev.filter((x) => x !== ticketId) : [...prev, ticketId]
+    );
+  };
+
+  const toggleRequestChip = (chip: string) => {
+    setSpecialRequests((prev) => {
+      const parts = prev
+        .split('·')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parts.includes(chip)) {
+        return parts.filter((s) => s !== chip).join(' · ');
+      }
+      return [...parts, chip].join(' · ');
+    });
+  };
+
   const handleSelectPresetAllotment = (al: Allotment) => {
     setTravelDate(al.date);
     setSelectedSlot(al.timeSlot);
-    showToast(`Selected allotted slot: ${al.date} at ${al.timeSlot}`);
+    showToast(`Selected slot: ${al.date} at ${al.timeSlot}`);
   };
 
   const handleBooking = () => {
     if (!travelDate) {
+      if (isPackage && pkgStep !== 3) {
+        goToPackageStep(3);
+        showToast('Select your departure date & travelers to complete your custom trip');
+        return;
+      }
       showToast('Please select your travel date to proceed');
       return;
     }
 
-    // If slots are allotted by admin for this service, user must select a valid one
+    let matchedAllotmentId: string | undefined;
     if (activeAllotments.length > 0) {
-      const dateAllotments = activeAllotments.filter(al => al.date === travelDate);
+      const dateAllotments = activeAllotments.filter((al) => al.date === travelDate);
       if (dateAllotments.length > 0) {
         if (!selectedSlot) {
           showToast('Please select one of the available time slots for this date');
           return;
         }
-
-        const selectedAllotmentObj = dateAllotments.find(al => al.timeSlot === selectedSlot);
+        const selectedAllotmentObj = dateAllotments.find((al) => al.timeSlot === selectedSlot);
         if (selectedAllotmentObj) {
           const spotsLeft = selectedAllotmentObj.totalSlots - selectedAllotmentObj.bookedSlots;
           if (totalPax > spotsLeft) {
             showToast(`Only ${spotsLeft} spots are left for this slot. Adjust your travelers count.`);
             return;
           }
+          matchedAllotmentId = selectedAllotmentObj.id;
         }
       }
     }
+
+    const customisations: BookingCustomisations = {
+      originCountry,
+      hotelTierId: isPackage ? selectedHotelTier.id : undefined,
+      hotelTierLabel: isPackage ? selectedHotelTier.shortLabel : undefined,
+      hotelName: chosenHotelObj?.name,
+      nights: packageNights,
+      rooms: roomsNeeded,
+      activities: selectedAddons,
+      transportTierId: isPackage ? selectedTransportOption.id : undefined,
+      transportName: isPackage
+        ? selectedTransportOption.label
+        : isTransport
+        ? `${optionName} · ${bags} Bags`
+        : undefined,
+      transportPriceMyr: transportUpgradeMyr,
+      specialRequests: specialRequests.trim() || undefined
+    };
+
+    const resolvedOptionName = isPackage
+      ? `${durationDays}D/${packageNights}N · ${selectedHotelTier.shortLabel}${
+          selectedAddons.length > 0 ? ` + ${selectedAddons.length} Add-on` : ''
+        }`
+      : optionName;
 
     onNavigate('/checkout', {
       product,
@@ -157,658 +434,1454 @@ export default function ProductDetail({
       adults,
       children,
       infants,
+      originCountry,
+      durationDays,
       date: travelDate,
       timeSlot: selectedSlot || 'Standard Admission Slot',
-      optionName,
+      optionName: resolvedOptionName,
       displayPrice,
       childDisplayPrice,
-      total,
+      customisations,
+      pricingBreakdown,
+      matchedAllotmentId,
+      total: pricingBreakdown.grandTotalMyr,
       commission: totalDiscount
     });
   };
 
+  const itineraryDays: any[] = Array.isArray(product.itinerary) ? product.itinerary : [];
+  const safeDayIdx = Math.min(activeDayIdx, Math.max(0, itineraryDays.length - 1));
+  const activeDay = itineraryDays[safeDayIdx];
+
+  // Shared Date + Travelers selector block (used on Step 3 for Packages, and Sidebar/Form for non-packages)
+  const renderDateAndTravelers = (compact = false) => (
+    <div className="space-y-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label className="block text-[11px] font-bold text-zinc-600 uppercase tracking-wider mb-1">
+            Departure / Travel Date *
+          </label>
+          <input
+            type="date"
+            min={tomorrowStr}
+            value={travelDate}
+            onChange={(e) => {
+              setTravelDate(e.target.value);
+              setSelectedSlot('');
+            }}
+            className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-bold text-zinc-600 uppercase tracking-wider mb-1">
+            Guest Nationality (Tourism Tax)
+          </label>
+          <select
+            value={originCountry}
+            onChange={(e) => setOriginCountry(e.target.value)}
+            className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
+          >
+            {ORIGIN_COUNTRY_OPTIONS.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Dynamic Time Slot Selector */}
+      {travelDate && (
+        <div>
+          <label className="block text-[11px] font-bold text-zinc-600 uppercase tracking-wider mb-1">
+            Session / Departure Time
+          </label>
+          {slotsForSelectedDate.length > 0 ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {slotsForSelectedDate.map((al) => {
+                const spotsLeft = al.totalSlots - al.bookedSlots;
+                const isSoldOut = spotsLeft <= 0;
+                const isSelected = selectedSlot === al.timeSlot;
+                return (
+                  <button
+                    key={al.id}
+                    type="button"
+                    disabled={isSoldOut}
+                    onClick={() => setSelectedSlot(al.timeSlot)}
+                    className={`p-2 rounded-xl border text-xs font-semibold text-center transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : isSoldOut
+                        ? 'bg-zinc-100 text-zinc-400 border-zinc-200 cursor-not-allowed'
+                        : 'bg-zinc-50 hover:bg-zinc-100 text-zinc-800 border-zinc-200'
+                    }`}
+                  >
+                    <div>{al.timeSlot}</div>
+                    <div className={`text-[10px] ${isSelected ? 'text-indigo-200' : 'text-zinc-400'}`}>
+                      {isSoldOut ? 'Sold Out' : `${spotsLeft} left`}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : activeAllotments.length > 0 ? (
+            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-xl">
+              No preset slots on this date — supplier confirmation will verify your request.
+            </p>
+          ) : (
+            <select
+              value={selectedSlot}
+              onChange={(e) => setSelectedSlot(e.target.value)}
+              className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2 text-xs font-semibold text-zinc-900 outline-none focus:border-emerald-600"
+            >
+              <option value="">Standard Departure / Admission Hours</option>
+              <option value="09:00 AM">Morning Arrival / Session (09:00 AM)</option>
+              <option value="01:00 PM">Afternoon Arrival / Session (01:00 PM)</option>
+              <option value="04:00 PM">Evening Arrival / Session (04:00 PM)</option>
+            </select>
+          )}
+        </div>
+      )}
+
+      {/* Compact 3-Column Traveler Counter Grid */}
+      <div>
+        <label className="block text-[11px] font-bold text-zinc-600 uppercase tracking-wider mb-1.5">
+          Travelers ({totalPax} Pax{isPackage ? ` · ${roomsNeeded} Room${roomsNeeded > 1 ? 's' : ''}` : ''})
+        </label>
+        <div className={`grid ${compact ? 'grid-cols-1 gap-2' : 'grid-cols-1 sm:grid-cols-3 gap-2.5'}`}>
+          <div className="flex items-center justify-between bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2">
+            <div>
+              <span className="text-xs font-bold text-zinc-900 block">Adults 12+</span>
+              <span className="text-[10px] text-zinc-500 tabular-nums">{formatPrice(displayPrice)}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAdults(Math.max(1, adults - 1))}
+                className="w-7 h-7 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer hover:bg-zinc-100"
+              >
+                -
+              </button>
+              <span className="w-5 text-center font-bold text-xs tabular-nums">{adults}</span>
+              <button
+                type="button"
+                onClick={() => setAdults(adults + 1)}
+                className="w-7 h-7 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer hover:bg-zinc-100"
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2">
+            <div>
+              <span className="text-xs font-bold text-zinc-900 block">Children 3–11</span>
+              <span className="text-[10px] text-emerald-700 font-semibold tabular-nums">
+                {formatPrice(childDisplayPrice)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setChildren(Math.max(0, children - 1))}
+                className="w-7 h-7 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer hover:bg-zinc-100"
+              >
+                -
+              </button>
+              <span className="w-5 text-center font-bold text-xs tabular-nums">{children}</span>
+              <button
+                type="button"
+                onClick={() => setChildren(children + 1)}
+                className="w-7 h-7 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer hover:bg-zinc-100"
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2">
+            <div>
+              <span className="text-xs font-bold text-zinc-900 block">Infants 0–2</span>
+              <span className="text-[10px] text-indigo-700 font-semibold">Free</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setInfants(Math.max(0, infants - 1))}
+                className="w-7 h-7 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer hover:bg-zinc-100"
+              >
+                -
+              </button>
+              <span className="w-5 text-center font-bold text-xs tabular-nums">{infants}</span>
+              <button
+                type="button"
+                onClick={() => setInfants(infants + 1)}
+                className="w-7 h-7 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer hover:bg-zinc-100"
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  // Reusable Live Price Breakdown
+  const renderPriceBreakdown = () => (
+    <div className="pt-3 border-t border-zinc-200 space-y-1.5 text-xs">
+      <div className="flex justify-between text-zinc-600">
+        <span>
+          Base Fare ({adults}A{children > 0 ? `, ${children}C` : ''})
+        </span>
+        <span className="font-bold text-zinc-900 tabular-nums">
+          {formatPrice(pricingBreakdown.baseAmountMyr)}
+        </span>
+      </div>
+      {pricingBreakdown.hotelUpgradeMyr > 0 && (
+        <div className="flex justify-between text-zinc-600">
+          <span>
+            {selectedHotelTier.shortLabel} ({roomsNeeded}R &times; {packageNights}N)
+          </span>
+          <span className="font-bold text-zinc-900 tabular-nums">
+            +{formatPrice(pricingBreakdown.hotelUpgradeMyr)}
+          </span>
+        </div>
+      )}
+      {pricingBreakdown.addonsTotalMyr > 0 && (
+        <div className="flex justify-between text-zinc-600">
+          <span>Add-On Passes ({selectedAddons.length})</span>
+          <span className="font-bold text-zinc-900 tabular-nums">
+            +{formatPrice(pricingBreakdown.addonsTotalMyr)}
+          </span>
+        </div>
+      )}
+      {pricingBreakdown.transportTotalMyr > 0 && (
+        <div className="flex justify-between text-zinc-600">
+          <span>{selectedTransportOption.label}</span>
+          <span className="font-bold text-zinc-900 tabular-nums">
+            +{formatPrice(pricingBreakdown.transportTotalMyr)}
+          </span>
+        </div>
+      )}
+      {pricingBreakdown.tourismTaxMyr > 0 && (
+        <div className="flex justify-between text-zinc-500">
+          <span>Tourism Tax</span>
+          <span className="font-semibold text-zinc-800 tabular-nums">
+            {formatPrice(pricingBreakdown.tourismTaxMyr)}
+          </span>
+        </div>
+      )}
+      <div className="flex justify-between text-zinc-500">
+        <span>SST &amp; Handling (6%)</span>
+        <span className="font-semibold text-zinc-800 tabular-nums">
+          {formatPrice(pricingBreakdown.sstAndFeesMyr)}
+        </span>
+      </div>
+      {(pricingBreakdown.stripeFeeMyr || 0) > 0 && (
+        <div className="flex justify-between text-zinc-500">
+          <span>Card &amp; FX Recovery ({pricingBreakdown.stripeFeePercent ?? stripeFeePercent}%)</span>
+          <span className="font-semibold text-zinc-800 tabular-nums">
+            +{formatPrice(pricingBreakdown.stripeFeeMyr || 0)}
+          </span>
+        </div>
+      )}
+
+      <div className="pt-2.5 border-t border-zinc-200 flex justify-between items-baseline gap-2">
+        <div className="min-w-0">
+          <span className="text-[11px] uppercase tracking-wider font-extrabold text-zinc-500 block">
+            {needsAvailabilityCheck ? 'Estimated Total' : 'Calculated Total'}
+          </span>
+          <span className="text-[11px] text-emerald-700 font-semibold block">
+            {needsAvailabilityCheck
+              ? 'RM 0 upfront · verify first'
+              : isPackage
+              ? '30% deposit or bank wire available'
+              : 'Stripe full pay or 0%-fee bank wire'}
+          </span>
+        </div>
+        <span className="text-2xl font-black text-zinc-950 tracking-tight tabular-nums shrink-0">
+          {formatPrice(pricingBreakdown.grandTotalMyr)}
+        </span>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-8 pb-16 animate-fade-in w-full font-sans">
-      
-      {/* Return button */}
-      <button
-        type="button"
-        onClick={() => {
-          if (onBack) {
-            onBack();
-            return;
-          }
-          if (pkgId.startsWith('pkg-')) onNavigate('/search');
-          else if (pkgId.startsWith('tr-')) onNavigate('/transport');
-          else if (pkgId.startsWith('ht-')) onNavigate('/hotels');
-          else if (pkgId.startsWith('tk-')) onNavigate('/tickets');
-          else onNavigate('/');
-        }}
-        className="inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-600 hover:text-zinc-950 mb-6 bg-white hover:bg-zinc-100 px-4 py-2 rounded-xl border border-zinc-200 transition-colors shadow-xs cursor-pointer"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        <span>{backLabel || 'Back'}</span>
-      </button>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-3 sm:pt-5 pb-14 animate-fade-in w-full font-sans text-zinc-900">
+      {/* Compact Top Bar + Metadata */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (isPackage && pkgStep > 1) {
+                goToPackageStep((pkgStep - 1) as 1 | 2);
+                return;
+              }
+              if (onBack) {
+                onBack();
+                return;
+              }
+              if (pkgId.startsWith('pkg-')) onNavigate('/search');
+              else if (pkgId.startsWith('tr-')) onNavigate('/transport');
+              else if (pkgId.startsWith('ht-')) onNavigate('/hotels');
+              else if (pkgId.startsWith('tk-')) onNavigate('/tickets');
+              else onNavigate('/');
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-600 hover:text-zinc-950 bg-white hover:bg-zinc-100 px-3 py-1.5 rounded-lg border border-zinc-200 transition-colors cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>{isPackage && pkgStep > 1 ? `Back to Step ${pkgStep - 1}` : backLabel || 'Back'}</span>
+          </button>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-12">
-        
-        {/* Left Column (Details) */}
-        <div className="lg:col-span-2 space-y-10">
-          <div>
-            <div className="flex flex-wrap items-center gap-3 mb-4">
-              <span className="bg-emerald-50 text-emerald-700 border border-emerald-100 px-4 py-1 rounded-full text-[0.65rem] font-bold uppercase tracking-wider">
-                {product.category || 'Direct Listing'}
-              </span>
-              <span className="flex items-center text-[0.65rem] font-bold text-zinc-500 bg-zinc-100 px-4 py-1 rounded-full">
-                <MapPin className="w-3.5 h-3.5 mr-1 text-zinc-400" />
-                {product.destination || 'Malaysia'}
-              </span>
-              {product.trending && (
-                <span className="inline-flex items-center gap-1 bg-amber-400 text-zinc-950 px-3 py-1 rounded-full text-[0.65rem] font-extrabold uppercase tracking-wider">
-                  <Flame className="w-3 h-3 shrink-0" />
-                  Trending Now
+          {/* Clean Hairline Typographic Metadata (Zero static pills) */}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-zinc-500 min-w-0">
+            <span className="font-bold text-emerald-700 uppercase tracking-wide">
+              {product.category || 'Malaysia'}
+            </span>
+            <span>·</span>
+            <span className="inline-flex items-center gap-1 text-zinc-700">
+              <MapPin className="w-3.5 h-3.5 text-zinc-400" />
+              {displayLocation}
+            </span>
+            {isPackage && (
+              <>
+                <span>·</span>
+                <span className="tabular-nums font-bold text-zinc-800">
+                  {durationDays}D/{packageNights}N
                 </span>
-              )}
-              {activeAllotments.length > 0 && (
-                <span className="bg-indigo-50 text-indigo-700 border border-indigo-100 px-3 py-1 rounded-full text-[0.65rem] font-bold">
-                  ● Admin Allotted Availability
+              </>
+            )}
+            <span>·</span>
+            <span className="inline-flex items-center gap-1 font-bold text-zinc-800 tabular-nums">
+              <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+              {product.rating || 4.8}
+            </span>
+            {product.trending && (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1 font-bold text-amber-700">
+                  <Flame className="w-3.5 h-3.5" />
+                  Trending
                 </span>
-              )}
-            </div>
+              </>
+            )}
+          </div>
+        </div>
 
-            <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-zinc-900 mb-6 tracking-tight leading-tight">
-              {product.title}
-            </h1>
+        {/* Policy Mode Cue */}
+        <div className="text-[11px] font-bold text-emerald-800">
+          {isInstantVoucher
+            ? `${ticketPolicyBadge.modeLabel} · ${ticketPolicyBadge.validityLabel}`
+            : needsAvailabilityCheck
+            ? 'Verified Before Charging (RM 0 Now)'
+            : isPackage
+            ? '30% Package Deposit Eligible'
+            : ''}
+        </div>
+      </div>
 
-            {/* Main Picture */}
-            <div className="w-full h-[350px] sm:h-[450px] rounded-[2rem] overflow-hidden relative shadow-sm border border-zinc-100 bg-zinc-100">
-              <img
-                src={img}
-                alt={product.title}
-                className="w-full h-full object-cover"
-                loading="lazy"
-                referrerPolicy="no-referrer"
-              />
-              <div className="absolute top-6 right-6 bg-white/95 backdrop-blur-md px-4 py-2 rounded-2xl flex items-center font-bold text-zinc-800 shadow-lg border border-zinc-100 text-sm">
-                <Star className="w-4 h-4 text-amber-500 fill-amber-500 mr-1.5" />
-                {product.rating || 4.5} <span className="text-zinc-400 text-[0.65rem] font-semibold ml-2">({reviews.filter((r: any) => r.itemId === pkgId).length || product.reviews || 0} reviews)</span>
-              </div>
-            </div>
+      {/* Title + Interactive 3-Page Package Journey Stepper */}
+      <div className="mb-5 space-y-3">
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-zinc-950 tracking-tight leading-tight">
+          {displayTitle}
+        </h1>
 
-            {/* Extra Media Gallery */}
-            {(product.videoUrl || (product.mediaUrls && product.mediaUrls.length > 0)) && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
-                {product.videoUrl && (
-                  <div className="rounded-[1.5rem] overflow-hidden bg-zinc-950 aspect-video relative shadow-sm">
+        {isPackage && (
+          <div className="grid grid-cols-3 gap-2 bg-zinc-100/90 p-1.5 rounded-2xl border border-zinc-200">
+            {[
+              {
+                step: 1 as const,
+                title: '1. Explore & Itinerary',
+                sub: `${itineraryDays.length || durationDays} Days Plan`
+              },
+              {
+                step: 2 as const,
+                title: '2. Customise Trip',
+                sub: `${selectedHotelTier.shortLabel} · ${selectedAddons.length} Add-Ons`
+              },
+              {
+                step: 3 as const,
+                title: '3. Dates & Final Review',
+                sub: travelDate ? `${travelDate} · ${totalPax} Pax` : `${totalPax} Pax · Pick Date`
+              }
+            ].map((item) => {
+              const active = pkgStep === item.step;
+              const completed = pkgStep > item.step;
+              return (
+                <button
+                  key={item.step}
+                  type="button"
+                  onClick={() => goToPackageStep(item.step)}
+                  className={`text-left px-3 py-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                    active
+                      ? 'bg-white text-zinc-950 shadow-xs border border-zinc-200'
+                      : 'text-zinc-600 hover:text-zinc-950 hover:bg-white/60'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className={`text-xs font-extrabold truncate ${active ? 'text-emerald-800' : ''}`}>
+                      {item.title}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 truncate hidden sm:block">
+                      {item.sub}
+                    </div>
+                  </div>
+                  {completed && (
+                    <span className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                      <Check className="w-3 h-3" />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Main Interactive Stage (Left 8 Columns) */}
+        <div className="lg:col-span-8 space-y-5">
+          {/* ================================================================= */}
+          {/* HOLIDAY PACKAGE PAGE 1: INTERACTIVE PHOTOS + DAY-BY-DAY EXPLORER   */}
+          {/* ================================================================= */}
+          {(!isPackage || pkgStep === 1) && (
+            <>
+              {/* Clean Photo Stage with Prev/Next Carousel Controls */}
+              <div className="bg-white p-3 sm:p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+                <div className="w-full h-[260px] sm:h-[360px] rounded-xl overflow-hidden relative bg-zinc-100">
+                  {showPromoVideo && product.videoUrl ? (
                     <iframe
                       src={product.videoUrl.replace('watch?v=', 'embed/')}
-                      className="absolute inset-0 w-full h-full border-none"
+                      className="w-full h-full border-none"
                       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                       allowFullScreen
                       title="Service Video"
-                    ></iframe>
+                    />
+                  ) : (
+                    <img
+                      src={img}
+                      alt={displayTitle}
+                      className="w-full h-full object-cover"
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).src = imageMap[fallbackPhotoKey] || imageMap.kl;
+                      }}
+                    />
+                  )}
+
+                  {/* Interactive Prev / Next Carousel Buttons */}
+                  {!showPromoVideo && galleryImages.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Previous photo"
+                        onClick={() =>
+                          setActivePhotoIdx((prev) =>
+                            prev === 0 ? galleryImages.length - 1 : prev - 1
+                          )
+                        }
+                        className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-zinc-900 shadow-md flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Next photo"
+                        onClick={() =>
+                          setActivePhotoIdx((prev) => (prev + 1) % galleryImages.length)
+                        }
+                        className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-zinc-900 shadow-md flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                      <div className="absolute bottom-3 left-3 bg-zinc-950/75 backdrop-blur-xs text-white px-2.5 py-1 rounded-lg flex items-center gap-1.5 text-[11px] font-bold tabular-nums">
+                        <Camera className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>
+                          {safePhotoIdx + 1} / {galleryImages.length}
+                        </span>
+                      </div>
+                    </>
+                  )}
+
+                  {product.videoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPromoVideo((v) => !v)}
+                      className="absolute bottom-3 right-3 bg-zinc-950/85 hover:bg-zinc-950 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
+                    >
+                      {showPromoVideo ? 'Back to Photos' : 'Watch Promo Video'}
+                    </button>
+                  )}
+                </div>
+
+                {galleryImages.length > 1 && (
+                  <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                    {galleryImages.map((photoUrl, idx) => (
+                      <button
+                        key={`${photoUrl}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setShowPromoVideo(false);
+                          setActivePhotoIdx(idx);
+                        }}
+                        className={`relative w-20 h-14 rounded-lg overflow-hidden shrink-0 border-2 transition-all cursor-pointer bg-zinc-100 ${
+                          !showPromoVideo && safePhotoIdx === idx
+                            ? 'border-emerald-600 opacity-100'
+                            : 'border-zinc-200 opacity-65 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={photoUrl}
+                          alt={`${displayTitle} view ${idx + 1}`}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).src =
+                              imageMap[fallbackPhotoKey] || imageMap.kl;
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                    ))}
                   </div>
                 )}
-                {product.mediaUrls && product.mediaUrls.map((mUrl: string, idx: number) => (
-                  <div key={idx} className="rounded-[1.5rem] overflow-hidden bg-zinc-100 aspect-video relative shadow-sm border border-zinc-200/50">
-                    <img src={mUrl} className="absolute inset-0 w-full h-full object-cover" alt="Service Gallery" referrerPolicy="no-referrer" />
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Options Selector */}
-                    {hasOptions && !isTransport && (product.roomCategories || product.ticketCategories) && (
-            <div className="bg-white p-6 sm:p-8 rounded-[2rem] border border-zinc-100 shadow-sm">
-              <h3 className="text-lg font-bold text-zinc-900 mb-4 tracking-tight flex items-center">
-                <Check className="w-5 h-5 mr-2.5 text-rose-600" />
-                Select Category
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {(product.roomCategories || product.ticketCategories).map((opt: any, idx: number) => (
-                  <button
-                    key={idx}
-                    onClick={() => setSelectedOption(idx)}
-                    className={`text-left p-4 rounded-[1.25rem] border transition-all cursor-pointer ${
-                      selectedOption === idx
-                        ? 'border-rose-500 bg-rose-50/50 shadow-md ring-4 ring-rose-500/10'
-                        : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100 hover:border-zinc-300'
-                    }`}
-                  >
-                    <div className="flex justify-between items-start mb-2">
-                      <span className="font-bold text-zinc-900">{opt.name}</span>
-                      <span className="font-black text-rose-600">{formatPrice(opt.price)}</span>
-                    </div>
-                    {opt.description && <p className="text-[0.65rem] text-zinc-500 font-semibold">{opt.description}</p>}
-                    {opt.pax && <p className="text-[0.65rem] text-zinc-500 font-semibold mt-1">Max Pax: {opt.pax}</p>}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {isTransport && (
-            <div className="bg-white p-6 sm:p-8 rounded-[2rem] border border-zinc-100 shadow-sm">
-              <h3 className="text-lg font-bold text-zinc-900 mb-4 tracking-tight flex items-center">
-                <Car className="w-5 h-5 mr-2.5 text-indigo-600" />
-                Select Vehicle & Luggage
-              </h3>
-              
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 mb-6">
-                {[
-                  { id: 'car', name: 'Sedan', cap: '1-3 Pax', price: product.car },
-                  { id: 'mpv', name: 'MPV', cap: '4-5 Pax', price: product.mpv },
-                  { id: 'van7', name: 'Van', cap: '6-7 Pax', price: product.van7 },
-                  { id: 'van13', name: 'Large Van', cap: '8-13 Pax', price: product.van13 }
-                ].map((veh) => (
-                  <button
-                    key={veh.id}
-                    onClick={() => setTransportType(veh.id as any)}
-                    className={`text-left p-4 rounded-[1.25rem] border transition-all cursor-pointer ${
-                      transportType === veh.id
-                        ? 'border-indigo-500 bg-indigo-50/50 shadow-md ring-4 ring-indigo-500/10'
-                        : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100 hover:border-zinc-300'
-                    }`}
-                  >
-                    <div className="flex justify-between items-start mb-2">
-                      <span className="font-bold text-zinc-900">{veh.name}</span>
-                      <span className="font-black text-indigo-600">{formatPrice(veh.price)}</span>
-                    </div>
-                    <p className="text-[0.65rem] text-zinc-500 font-semibold">Capacity: {veh.cap}</p>
-                  </button>
-                ))}
               </div>
 
-              <div>
-                <label className="block text-sm font-bold text-zinc-900 mb-2">Number of Bags / Luggage</label>
-                <div className="flex items-center">
-                  <button onClick={() => setBags(Math.max(0, bags - 1))} className="w-10 h-10 flex items-center justify-center bg-zinc-100 rounded-l-full font-black text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 transition-colors cursor-pointer">-</button>
-                  <input type="number" readOnly value={bags} className="w-16 h-10 text-center bg-zinc-50 border-y border-zinc-100 font-black text-zinc-900" />
-                  <button onClick={() => setBags(bags + 1)} className="w-10 h-10 flex items-center justify-center bg-zinc-100 rounded-r-full font-black text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 transition-colors cursor-pointer">+</button>
-                </div>
-                <p className="text-xs text-zinc-400 mt-3 font-medium">Please ensure your vehicle selection matches your passenger and luggage count.</p>
-              </div>
-            </div>
-          )}
-
-          {/* Day-by-Day Itinerary (Packages only) */}
-          {product.itinerary && product.itinerary.length > 0 && (
-            <div className="bg-white p-6 sm:p-8 rounded-[2rem] shadow-sm border border-zinc-200">
-              <h3 className="text-lg font-bold text-zinc-900 mb-6 tracking-tight flex items-center">
-                <MapPin className="w-5 h-5 mr-2.5 text-indigo-600" />
-                Day-by-Day Itinerary
-              </h3>
-              <div className="space-y-6">
-                {product.itinerary.map((day: any, idx: number) => (
-                  <div key={idx} className="relative pl-8 border-l-2 border-zinc-100 pb-2">
-                    <div className="absolute w-4 h-4 rounded-full bg-indigo-500 -left-[9px] top-1 border-4 border-white shadow-sm" />
-                    <span className="text-[0.65rem] font-black text-indigo-600 uppercase tracking-widest block mb-1">
-                      Day {day.day}
-                    </span>
-                    <h4 className="font-bold text-zinc-900 mb-2">{day.title}</h4>
-                    <p className="text-xs text-zinc-500 font-medium leading-relaxed">
-                      {day.activities}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Allotted Slots Guide (If available) */}
-          {activeAllotments.length > 0 && (
-            <div className="bg-white p-6 sm:p-8 rounded-[2rem] shadow-sm border border-zinc-200">
-              <h3 className="text-lg font-bold text-zinc-900 mb-4 tracking-tight flex items-center">
-                <Calendar className="w-5 h-5 mr-2.5 text-indigo-600" />
-                Guaranteed Allotted Slots
-              </h3>
-              <p className="text-xs text-zinc-500 font-medium mb-5">
-                The administrator has set pre-arranged availability with real-time remaining quotas. Select one of the allotments below for instant confirmation:
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {activeAllotments.map((al) => {
-                  const spotsLeft = al.totalSlots - al.bookedSlots;
-                  const isSelected = travelDate === al.date && selectedSlot === al.timeSlot;
-                  const isSoldOut = spotsLeft <= 0;
-
-                  return (
-                    <button
-                      key={al.id}
-                      disabled={isSoldOut}
-                      onClick={() => handleSelectPresetAllotment(al)}
-                      className={`text-left p-4 rounded-2xl border transition-all flex justify-between items-center ${
-                        isSelected
-                          ? 'bg-indigo-50 border-indigo-400 ring-2 ring-indigo-500/10'
-                          : isSoldOut
-                          ? 'bg-zinc-50 border-zinc-200 opacity-60 cursor-not-allowed'
-                          : 'bg-white border-zinc-200 hover:border-zinc-350 hover:bg-zinc-50'
-                      }`}
-                    >
-                      <div>
-                        <div className="text-xs font-bold text-zinc-800 flex items-center gap-1.5">
-                          <span>{al.date}</span>
-                          <span className="text-[0.65rem] text-zinc-400 bg-zinc-100 px-2 py-0.5 rounded-full font-medium">
-                            {al.timeSlot}
+              {/* Options Selector for Hotels / Tickets / Transfers */}
+              {hasOptions && !isTransport && (product.roomCategories || product.ticketCategories) && (
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+                  <h3 className="text-sm font-extrabold text-zinc-950 flex items-center gap-2">
+                    <Check className="w-4 h-4 text-emerald-700" />
+                    <span>Select Option / Category</span>
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {(product.roomCategories || product.ticketCategories).map((opt: any, idx: number) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setSelectedOption(idx)}
+                        className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                          selectedOption === idx
+                            ? 'border-emerald-600 bg-emerald-50/50'
+                            : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                        }`}
+                      >
+                        <div className="flex justify-between items-start gap-2">
+                          <span className="font-bold text-xs text-zinc-950">{opt.name}</span>
+                          <span className="font-black text-xs text-emerald-700 tabular-nums shrink-0">
+                            {formatPrice(opt.price)}
                           </span>
                         </div>
-                        <div className="text-[0.7rem] text-zinc-500 font-medium mt-1">
-                          {isSoldOut ? 'Sold Out' : `${spotsLeft} of ${al.totalSlots} slots remaining`}
+                        {opt.description && (
+                          <p className="text-[11px] text-zinc-500 mt-1">{opt.description}</p>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {isTransport && (
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+                  <h3 className="text-sm font-extrabold text-zinc-950 flex items-center gap-2">
+                    <Car className="w-4 h-4 text-indigo-600" />
+                    <span>Select Vehicle &amp; Luggage</span>
+                  </h3>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {[
+                      { id: 'car', name: 'Sedan', cap: '1-3 Pax', price: product.car },
+                      { id: 'mpv', name: 'MPV', cap: '4-5 Pax', price: product.mpv },
+                      { id: 'van7', name: 'Van', cap: '6-7 Pax', price: product.van7 },
+                      { id: 'van13', name: 'Large Van', cap: '8-13 Pax', price: product.van13 }
+                    ].map((veh) => (
+                      <button
+                        key={veh.id}
+                        type="button"
+                        onClick={() => setTransportType(veh.id as any)}
+                        className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                          transportType === veh.id
+                            ? 'border-indigo-600 bg-indigo-50/60'
+                            : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                        }`}
+                      >
+                        <div className="font-bold text-xs text-zinc-950">{veh.name}</div>
+                        <div className="text-[11px] text-zinc-500">{veh.cap}</div>
+                        <div className="font-black text-xs text-indigo-700 mt-1 tabular-nums">
+                          {formatPrice(veh.price)}
                         </div>
-                      </div>
-
-                      {isSelected ? (
-                        <div className="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center text-white">
-                          <Check className="w-3.5 h-3.5" />
-                        </div>
-                      ) : (
-                        <span className="text-[0.65rem] font-bold text-indigo-600">Select</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Description Section */}
-          <div className="bg-white p-8 sm:p-10 rounded-[2rem] shadow-sm border border-zinc-200">
-            <h3 className="text-lg font-bold text-zinc-900 mb-4 tracking-tight">The Experience Description</h3>
-            <p className="text-sm font-medium text-zinc-500 leading-relaxed">
-              {product.description}
-            </p>
-          </div>
-
-          {/* Information & Policies Section */}
-          <div className="bg-white p-8 sm:p-10 rounded-[2rem] shadow-sm border border-zinc-200">
-            <h3 className="text-lg font-bold text-zinc-900 mb-6 tracking-tight flex items-center">
-              <Info className="w-5 h-5 mr-2.5 text-indigo-600" />
-              Policies & Important Information
-            </h3>
-            
-            <div className="space-y-6">
-              {product.importantInfo && (
-                <div>
-                  <h4 className="text-sm font-bold text-zinc-900 mb-2">Points to be noted</h4>
-                  <div className="text-xs font-semibold text-zinc-600 leading-relaxed bg-zinc-50 p-4 rounded-2xl border border-zinc-100 whitespace-pre-line">
-                    {product.importantInfo}
+                      </button>
+                    ))}
                   </div>
-                </div>
-              )}
-              
-              {product.timings && (
-                <div>
-                  <h4 className="text-sm font-bold text-zinc-900 mb-2 flex items-center"><Clock className="w-4 h-4 mr-1.5" /> Timings</h4>
-                  <div className="text-xs font-semibold text-zinc-600 leading-relaxed bg-zinc-50 p-4 rounded-2xl border border-zinc-100 whitespace-pre-line">
-                    {product.timings}
-                  </div>
-                </div>
-              )}
-              
-              {product.childPolicy && (
-                <div>
-                  <h4 className="text-sm font-bold text-zinc-900 mb-2">Child Policy</h4>
-                  <div className="text-xs font-semibold text-zinc-600 leading-relaxed bg-zinc-50 p-4 rounded-2xl border border-zinc-100 whitespace-pre-line">
-                    {product.childPolicy}
-                  </div>
-                </div>
-              )}
-              
-              {product.termsAndConditions && (
-                <div>
-                  <h4 className="text-sm font-bold text-zinc-900 mb-2">Terms and Conditions</h4>
-                  <div className="text-xs font-semibold text-zinc-600 leading-relaxed bg-zinc-50 p-4 rounded-2xl border border-zinc-100 whitespace-pre-line">
-                    {product.termsAndConditions}
-                  </div>
-                </div>
-              )}
-
-              {product.instructions && (
-                <div>
-                  <h4 className="text-sm font-bold text-zinc-900 mb-2">General Guidelines</h4>
-                  <div className="text-xs font-semibold text-zinc-600 leading-relaxed bg-zinc-50 p-4 rounded-2xl border border-zinc-100 whitespace-pre-line">
-                    {product.instructions}
-                  </div>
-                </div>
-              )}
-
-              {(!product.importantInfo && !product.timings && !product.childPolicy && !product.termsAndConditions && !product.instructions) && (
-                <div className="text-xs font-semibold text-zinc-600 leading-relaxed bg-zinc-50 p-4 rounded-2xl border border-zinc-100">
-                  Standard tourism terms apply. Surcharges might apply for outskirt transfers, public holidays, or high-occupancy cycles.
-                </div>
-              )}
-            </div>
-          </div>
-          
-          {/* Customer Reviews Section */}
-          <div className="pt-8 border-t border-zinc-200">
-            <h3 className="text-2xl font-bold text-zinc-900 mb-6 tracking-tight">Customer Reviews</h3>
-            
-            <div className="space-y-6 mb-8">
-              {reviews.filter((r: any) => r.itemId === pkgId).length === 0 ? (
-                <p className="text-sm text-zinc-500 font-medium bg-zinc-50 p-6 rounded-2xl border border-zinc-100">No reviews yet for this product. Be the first to leave a review!</p>
-              ) : (
-                reviews.filter((r: any) => r.itemId === pkgId).map((review: any) => (
-                  <div key={review.id} className="bg-zinc-50 p-6 rounded-2xl border border-zinc-100">
-                    <div className="flex justify-between items-start mb-3">
-                      <div>
-                        <p className="font-bold text-zinc-900">{review.author}</p>
-                        <p className="text-[0.65rem] text-zinc-400 font-semibold uppercase tracking-wider">{new Date(review.createdAt).toLocaleDateString()}</p>
-                      </div>
-                      <div className="flex text-amber-400">
-                        {Array.from({ length: 5 }).map((_, i) => (
-                          <Star key={i} className={`w-4 h-4 ${i < review.rating ? 'fill-current' : 'text-zinc-200'}`} />
-                        ))}
-                      </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-zinc-100">
+                    <span className="text-xs font-bold text-zinc-700">Luggage Count</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setBags(Math.max(0, bags - 1))}
+                        className="w-8 h-8 flex items-center justify-center bg-zinc-100 rounded-lg font-bold cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <span className="w-6 text-center font-bold text-xs tabular-nums">{bags}</span>
+                      <button
+                        type="button"
+                        onClick={() => setBags(bags + 1)}
+                        className="w-8 h-8 flex items-center justify-center bg-zinc-100 rounded-lg font-bold cursor-pointer"
+                      >
+                        +
+                      </button>
                     </div>
-                    <p className="text-sm text-zinc-600 font-medium leading-relaxed">{review.content}</p>
-                    
-                    {/* Admin Reply */}
-                    {review.reply && (
-                      <div className="mt-4 pt-4 border-t border-zinc-200 flex gap-3">
-                        <div className="w-1.5 bg-emerald-400 rounded-full"></div>
-                        <div>
-                          <p className="text-xs font-bold text-emerald-700 uppercase tracking-wider mb-1">GFK Holidays Reply</p>
-                          <p className="text-xs text-zinc-600 font-medium">{review.reply}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Interactive Day-by-Day Story Explorer (Packages) */}
+              {itineraryDays.length > 0 && (
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-zinc-950 flex items-center gap-2">
+                      <MapPin className="w-4 h-4 text-emerald-700" />
+                      <span>Interactive Day-by-Day Plan ({itineraryDays.length} Days)</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllDays((v) => !v)}
+                      className="text-xs font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                    >
+                      {showAllDays ? 'Focus Single Day' : 'Expand All Days'}
+                    </button>
+                  </div>
+
+                  {!showAllDays ? (
+                    <>
+                      {/* Day Tabs */}
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                        {itineraryDays.map((day, idx) => {
+                          const active = safeDayIdx === idx;
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => setActiveDayIdx(idx)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold shrink-0 transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-zinc-950 text-white'
+                                  : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-950'
+                              }`}
+                            >
+                              Day {day.day}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Focused Active Day Card */}
+                      {activeDay && (
+                        <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-4 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
+                              Day {activeDay.day} of {itineraryDays.length}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={safeDayIdx === 0}
+                                onClick={() => setActiveDayIdx((d) => Math.max(0, d - 1))}
+                                className="p-1 rounded-md bg-white border border-zinc-200 disabled:opacity-40 cursor-pointer"
+                              >
+                                <ChevronLeft className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={safeDayIdx >= itineraryDays.length - 1}
+                                onClick={() =>
+                                  setActiveDayIdx((d) => Math.min(itineraryDays.length - 1, d + 1))
+                                }
+                                className="p-1 rounded-md bg-white border border-zinc-200 disabled:opacity-40 cursor-pointer"
+                              >
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <h4 className="text-sm font-extrabold text-zinc-950">{activeDay.title}</h4>
+                          <p className="text-xs text-zinc-600 leading-relaxed">{activeDay.activities}</p>
                         </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="space-y-3">
+                      {itineraryDays.map((day, idx) => (
+                        <div key={idx} className="relative pl-6 border-l-2 border-zinc-200 pb-1">
+                          <div className="absolute w-3 h-3 rounded-full bg-emerald-600 -left-[7px] top-1" />
+                          <span className="text-[11px] font-extrabold text-emerald-700 uppercase">
+                            Day {day.day}
+                          </span>
+                          <h4 className="font-bold text-xs text-zinc-950">{day.title}</h4>
+                          <p className="text-xs text-zinc-600 mt-0.5 leading-relaxed">{day.activities}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Compact Tabbed Overview & Policies (replaces 6 stacked cards!) */}
+              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+                <div className="flex items-center gap-4 border-b border-zinc-100 pb-2.5 text-xs font-extrabold">
+                  <button
+                    type="button"
+                    onClick={() => setInfoTab('overview')}
+                    className={`pb-1 border-b-2 transition-colors cursor-pointer ${
+                      infoTab === 'overview'
+                        ? 'border-emerald-700 text-zinc-950'
+                        : 'border-transparent text-zinc-400 hover:text-zinc-700'
+                    }`}
+                  >
+                    Overview &amp; Highlights
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInfoTab('policies')}
+                    className={`pb-1 border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                      infoTab === 'policies'
+                        ? 'border-emerald-700 text-zinc-950'
+                        : 'border-transparent text-zinc-400 hover:text-zinc-700'
+                    }`}
+                  >
+                    <Info className="w-3.5 h-3.5" />
+                    <span>Policies, Timings &amp; Terms</span>
+                  </button>
+                </div>
+
+                {infoTab === 'overview' ? (
+                  <div className="space-y-2.5 text-xs text-zinc-600 leading-relaxed">
+                    <p>{product.description}</p>
+                    {product.importantInfo && (
+                      <div className="bg-zinc-50 border border-zinc-200/80 rounded-xl p-3 text-zinc-700">
+                        <strong className="text-zinc-900 block mb-0.5">Key Notes:</strong>
+                        <span className="whitespace-pre-line">{product.importantInfo}</span>
                       </div>
                     )}
                   </div>
-                ))
-              )}
-            </div>
-
-            {/* Leave a review form (Available to guest/customer) */}
-            {userRole !== 'admin' && (
-              <div className="bg-white p-6 sm:p-8 rounded-[2rem] shadow-sm border border-zinc-200 mt-8">
-                <h4 className="text-lg font-bold text-zinc-900 mb-4 tracking-tight">Write a Review</h4>
-                <form 
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const fd = new FormData(e.currentTarget);
-                    const name = fd.get('name') as string;
-                    const text = fd.get('review') as string;
-                    const rating = parseInt(fd.get('rating') as string);
-                    
-                    onAddReview({
-                      id: 'rv-' + Math.random().toString(36).substr(2, 9),
-                      itemId: pkgId,
-                      author: name || 'Anonymous',
-                      rating: rating,
-                      content: text,
-                      createdAt: new Date().toISOString()
-                    });
-                    
-                    e.currentTarget.reset();
-                    showToast('Review submitted successfully!');
-                  }}
-                  className="space-y-4"
-                >
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-bold text-zinc-500 uppercase tracking-wider mb-1.5">Your Name</label>
-                      <input name="name" required className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-2.5 text-sm font-semibold outline-none focus:border-zinc-400" placeholder="John Doe" />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-zinc-500 uppercase tracking-wider mb-1.5">Rating (1-5)</label>
-                      <select name="rating" required className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-2.5 text-sm font-semibold outline-none focus:border-zinc-400">
-                        <option value="5">5 - Excellent</option>
-                        <option value="4">4 - Very Good</option>
-                        <option value="3">3 - Average</option>
-                        <option value="2">2 - Poor</option>
-                        <option value="1">1 - Terrible</option>
-                      </select>
-                    </div>
+                ) : (
+                  <div className="space-y-2.5 text-xs text-zinc-600 leading-relaxed">
+                    {product.timings && (
+                      <div>
+                        <strong className="text-zinc-900">Timings: </strong>
+                        <span>{product.timings}</span>
+                      </div>
+                    )}
+                    {product.childPolicy && (
+                      <div>
+                        <strong className="text-zinc-900">Child Policy: </strong>
+                        <span>{product.childPolicy}</span>
+                      </div>
+                    )}
+                    {product.termsAndConditions && (
+                      <div>
+                        <strong className="text-zinc-900">Terms &amp; Conditions: </strong>
+                        <span className="whitespace-pre-line">{product.termsAndConditions}</span>
+                      </div>
+                    )}
+                    {product.instructions && (
+                      <div>
+                        <strong className="text-zinc-900">Guidelines: </strong>
+                        <span className="whitespace-pre-line">{product.instructions}</span>
+                      </div>
+                    )}
+                    {!product.timings &&
+                      !product.childPolicy &&
+                      !product.termsAndConditions &&
+                      !product.instructions && (
+                        <p>
+                          All bookings with GFK Holidays follow our Strict No-Cancellation &amp; Settlement Safeguard Policy.
+                        </p>
+                      )}
                   </div>
+                )}
+              </div>
+
+              {/* Next Step Bar for Holiday Packages */}
+              {isPackage && (
+                <div className="bg-zinc-950 text-white rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <label className="block text-xs font-bold text-zinc-500 uppercase tracking-wider mb-1.5">Review</label>
-                    <textarea name="review" required rows={3} className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-sm font-semibold outline-none focus:border-zinc-400" placeholder="Share your experience..."></textarea>
+                    <div className="text-xs font-extrabold text-emerald-400 uppercase tracking-wider">
+                      Next · Step 2 of 3
+                    </div>
+                    <div className="text-sm font-bold">
+                      Customise your Hotel Tier, Add-On Passes &amp; Chauffeur Ride
+                    </div>
                   </div>
-                  <button type="submit" className="bg-zinc-900 hover:bg-zinc-800 text-white px-6 py-2.5 rounded-full text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer">
-                    Submit Review
+                  <button
+                    type="button"
+                    onClick={() => goToPackageStep(2)}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer shrink-0"
+                  >
+                    <span>Customise My Holiday</span>
+                    <ArrowRight className="w-4 h-4" />
                   </button>
-                </form>
-              </div>
-            )}
-          </div>
-
-        </div>
-
-        {/* Right Column (Live booking calculator) */}
-        <div className="lg:col-span-1">
-          <div className="bg-white p-8 rounded-[2rem] shadow-sm border border-zinc-250 sticky top-28 space-y-6">
-            
-            {/* Price Box */}
-            <div>
-              <span className="text-[0.6rem] font-bold text-zinc-400 uppercase tracking-wider block mb-1">
-                Pricing per person
-              </span>
-              <div className="text-2xl font-bold text-zinc-900 tracking-tight">
-                {formatPrice(displayPrice)}
-                <span className="text-sm text-zinc-400 font-medium ml-1">/Pax</span>
-              </div>
-              <span className="text-xs text-zinc-500 font-medium block mt-0.5">
-                All taxes &amp; service charges included
-              </span>
-            </div>
-
-            {/* B2B Margin Alert */}
-            {isAgent && (
-              <div className="bg-indigo-50 border border-indigo-150 p-5 rounded-2xl">
-                <div className="flex items-center text-indigo-700 font-bold text-xs">
-                  <Briefcase className="w-4 h-4 mr-1.5" /> Special B2B Net Contract
                 </div>
-                <div className="flex justify-between items-center mt-3 pt-3 border-t border-indigo-200/50 text-xs">
-                  <span className="text-indigo-900/60 font-semibold">Standard Public: RM {product.base_price}</span>
-                  <span className="text-emerald-700 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-                    +RM {b2bDiscount} Commission
-                  </span>
-                </div>
-              </div>
-            )}
+              )}
+            </>
+          )}
 
-            {/* Enforce 24-Hours prior booking Warning strictly requested by user */}
-            <div className="bg-amber-50/70 border border-amber-200/60 p-4.5 rounded-2xl text-xs text-amber-900 font-medium leading-relaxed flex items-start gap-2.5">
-              <Clock className="w-4.5 h-4.5 text-amber-700 flex-shrink-0 mt-0.5" />
-              <div>
-                <span className="font-bold text-amber-950 block mb-0.5">Prior Booking & Non-Guarantee Policy</span>
-                Kindly book prior to 24 hours of activity. Please note we do not guarantee immediate booking of that service, as allocations are subject to operator availability and confirmation.
-              </div>
-            </div>
-
-            {/* Inputs */}
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Travel Date</label>
-                <input
-                  type="date"
-                  min={tomorrowStr}
-                  value={travelDate}
-                  onChange={(e) => {
-                    setTravelDate(e.target.value);
-                    setSelectedSlot(''); // reset slot when date changes
-                  }}
-                  className="w-full bg-zinc-50 border border-zinc-200 rounded-2xl p-4 text-sm font-semibold text-zinc-900 outline-none focus:ring-2 focus:ring-emerald-500/20"
-                />
-              </div>
-
-              {/* Dynamic Time Slot Selector (if slots are defined for chosen date) */}
-              {travelDate && (
+          {/* ================================================================= */}
+          {/* HOLIDAY PACKAGE PAGE 2: VISUAL STAY, ATTRACTIONS & RIDES BUILDER  */}
+          {/* ================================================================= */}
+          {isPackage && pkgStep === 2 && (
+            <div className="bg-white p-4 sm:p-6 rounded-2xl border border-zinc-200 shadow-xs space-y-5">
+              {/* Sub-Tab Selector inside Step 2 (Eliminates vertical scroll inside Customise!) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-3.5">
                 <div>
-                  <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">
-                    Available Time Slots
-                  </label>
-                  {slotsForSelectedDate.length > 0 ? (
-                    <div className="grid grid-cols-2 gap-2">
-                      {slotsForSelectedDate.map((al) => {
-                        const spotsLeft = al.totalSlots - al.bookedSlots;
-                        const isSoldOut = spotsLeft <= 0;
-                        const isSelected = selectedSlot === al.timeSlot;
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 block">
+                    Step 2 · Interactive Trip Studio
+                  </span>
+                  <h2 className="text-base sm:text-lg font-extrabold text-zinc-950">
+                    Shape Your Stay, Passes &amp; Transport
+                  </h2>
+                </div>
 
+                <div className="inline-flex items-center bg-zinc-100 p-1 rounded-xl border border-zinc-200 gap-1">
+                  {[
+                    {
+                      id: 'stay' as const,
+                      label: `Stay (${selectedHotelTier.shortLabel.split(' ')[0]})`,
+                      icon: Building2
+                    },
+                    {
+                      id: 'addons' as const,
+                      label: `Passes (${selectedAddons.length})`,
+                      icon: TicketIcon
+                    },
+                    {
+                      id: 'transport' as const,
+                      label: 'Rides & Notes',
+                      icon: Car
+                    }
+                  ].map((tab) => {
+                    const Icon = tab.icon;
+                    const active = customTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setCustomTab(tab.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white text-zinc-950 shadow-xs'
+                            : 'text-zinc-600 hover:text-zinc-950'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* SUB-TAB A: HOTEL TIER & VISUAL HOTEL PICKER */}
+              {customTab === 'stay' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between text-xs text-zinc-500">
+                    <span>
+                      Comparing hotel categories for <strong>{packageNights} Nights · {roomsNeeded} Room{roomsNeeded > 1 ? 's' : ''}</strong>
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {HOTEL_TIER_OPTIONS.map((tier) => {
+                      const active = selectedHotelTierId === tier.id;
+                      const upgradeCost =
+                        tier.nightlySupplementPerRoomMyr * roomsNeeded * packageNights;
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedHotelTierId(tier.id);
+                            setSelectedContractedHotelId('');
+                          }}
+                          className={`text-left p-4 rounded-xl border transition-all cursor-pointer flex flex-col justify-between ${
+                            active
+                              ? 'border-emerald-600 bg-emerald-50/70 ring-2 ring-emerald-500/15'
+                              : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="font-extrabold text-xs text-zinc-950">
+                                {tier.shortLabel}
+                              </span>
+                              <span className="text-xs font-black text-emerald-700 tabular-nums">
+                                {upgradeCost === 0 ? 'Included' : `+${formatPrice(upgradeCost)}`}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-zinc-600 font-medium leading-snug">
+                              {tier.sampleHotels}
+                            </p>
+                          </div>
+                          <p className="text-[10.5px] text-zinc-500 mt-2.5 pt-2 border-t border-zinc-200/70">
+                            {tier.highlights}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {matchingContractedHotels.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <label className="block text-xs font-extrabold text-zinc-800">
+                        Pick Preferred Property in {displayLocation} (Optional)
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {matchingContractedHotels.map((h) => {
+                          const selected = selectedContractedHotelId === h.id;
+                          const hImg = resolveCatalogPhoto(h.image, imageMap, 'hotel');
+                          return (
+                            <button
+                              key={h.id}
+                              type="button"
+                              onClick={() =>
+                                setSelectedContractedHotelId((prev) => (prev === h.id ? '' : h.id))
+                              }
+                              className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
+                                selected
+                                  ? 'border-emerald-600 bg-emerald-50/70'
+                                  : 'border-zinc-200 bg-white hover:bg-zinc-50'
+                              }`}
+                            >
+                              <img
+                                src={hImg}
+                                alt={h.name}
+                                className="w-14 h-14 rounded-lg object-cover shrink-0 bg-zinc-100"
+                                referrerPolicy="no-referrer"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="font-bold text-xs text-zinc-950 truncate">{h.name}</div>
+                                <div className="text-[11px] text-zinc-500 truncate">
+                                  {h.cat} · {h.location || displayLocation}
+                                </div>
+                              </div>
+                              <div
+                                className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
+                                  selected
+                                    ? 'bg-emerald-700 text-white'
+                                    : 'border border-zinc-300 text-zinc-400'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setCustomTab('addons')}
+                      className="px-4 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Next: Add Attraction Passes</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-TAB B: VISUAL ADD-ON ATTRACTIONS */}
+              {customTab === 'addons' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
+                    <span>
+                      Tap any attraction pass to bundle for <strong>{payingPax} Paying Pax</strong>
+                    </span>
+                    <span className="font-bold text-emerald-700 tabular-nums">
+                      {selectedAddons.length} selected · +{formatPrice(addonsTotalMyr)}
+                    </span>
+                  </div>
+
+                  {recommendedAddons.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {recommendedAddons.map((tk) => {
+                        const active = selectedAddonIds.includes(tk.id);
+                        const unitRate = isAgent
+                          ? Math.round(tk.price * (1 - agentCommission / 100))
+                          : tk.price;
+                        const tkImg = resolveCatalogPhoto(tk.image, imageMap, 'petronas');
                         return (
                           <button
-                            key={al.id}
+                            key={tk.id}
                             type="button"
-                            disabled={isSoldOut}
-                            onClick={() => setSelectedSlot(al.timeSlot)}
-                            className={`p-3 rounded-xl border text-xs font-semibold text-center transition-all ${
-                              isSelected
-                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                                : isSoldOut
-                                ? 'bg-zinc-100 text-zinc-400 border-zinc-200 cursor-not-allowed opacity-50'
-                                : 'bg-zinc-50 hover:bg-zinc-100 text-zinc-800 border-zinc-200'
+                            onClick={() => toggleAddon(tk.id)}
+                            className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
+                              active
+                                ? 'border-purple-600 bg-purple-50/70'
+                                : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
                             }`}
                           >
-                            <div>{al.timeSlot}</div>
-                            <div className={`text-[0.6rem] font-medium mt-0.5 ${isSelected ? 'text-indigo-200' : 'text-zinc-400'}`}>
-                              {isSoldOut ? 'Sold Out' : `${spotsLeft} left`}
+                            <img
+                              src={tkImg}
+                              alt={tk.name}
+                              className="w-14 h-14 rounded-lg object-cover shrink-0 bg-zinc-100"
+                              referrerPolicy="no-referrer"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-bold text-xs text-zinc-950 line-clamp-1">
+                                {tk.name}
+                              </div>
+                              <div className="text-[11px] text-zinc-500 mt-0.5 tabular-nums">
+                                {formatPrice(unitRate)} / pax · {tk.location || 'Malaysia'}
+                              </div>
+                            </div>
+                            <div
+                              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                active
+                                  ? 'bg-purple-600 text-white'
+                                  : 'bg-white border border-zinc-300 text-zinc-700'
+                              }`}
+                            >
+                              {active ? <Minus className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
                             </div>
                           </button>
                         );
                       })}
                     </div>
                   ) : (
-                    <div>
-                      {activeAllotments.length > 0 ? (
-                        <div className="text-[0.7rem] text-amber-800 bg-amber-50 p-3 rounded-xl font-medium">
-                          No guaranteed allotments configured for this specific date. Please pick one of the indigo allotment cards above, or contact support for manual requests.
-                        </div>
-                      ) : (
-                        <select
-                          value={selectedSlot}
-                          onChange={(e) => setSelectedSlot(e.target.value)}
-                          className="w-full bg-zinc-50 border border-zinc-200 rounded-2xl p-4 text-sm font-semibold text-zinc-900 outline-none focus:ring-2 focus:ring-emerald-500/20"
-                        >
-                          <option value="">Standard Admission Hours</option>
-                          <option value="09:00 AM">Morning Session (09:00 AM)</option>
-                          <option value="01:00 PM">Afternoon Session (01:00 PM)</option>
-                          <option value="04:00 PM">Late Afternoon Session (04:00 PM)</option>
-                        </select>
-                      )}
-                    </div>
+                    <p className="text-xs text-zinc-500">No extra passes configured for this route.</p>
                   )}
+
+                  <div className="flex justify-between pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setCustomTab('stay')}
+                      className="px-4 py-2 rounded-xl border border-zinc-200 hover:bg-zinc-100 text-zinc-700 text-xs font-bold cursor-pointer"
+                    >
+                      ← Back to Stays
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCustomTab('transport')}
+                      className="px-4 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Next: Transfers &amp; Requests</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               )}
 
-              <div className="space-y-4">
-                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wider">Travelers &amp; Child Considerations</label>
-                
-                {/* Adults */}
-                <div className="flex items-center justify-between bg-zinc-50 border border-zinc-200 rounded-2xl p-3">
-                  <div>
-                    <span className="text-xs font-bold text-zinc-900 block">Adults (12+ yrs)</span>
-                    <span className="text-[10px] text-zinc-500">{formatPrice(displayPrice)} / pax</span>
+              {/* SUB-TAB C: CHAUFFEUR VEHICLE & QUICK REQUEST CHIPS */}
+              {customTab === 'transport' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {TRANSPORT_CHOICE_OPTIONS.map((tr) => {
+                      const active = selectedTransportTierId === tr.id;
+                      return (
+                        <button
+                          key={tr.id}
+                          type="button"
+                          onClick={() => setSelectedTransportTierId(tr.id)}
+                          className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-start justify-between gap-3 ${
+                            active
+                              ? 'border-indigo-600 bg-indigo-50/70'
+                              : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                          }`}
+                        >
+                          <div>
+                            <div className="font-bold text-xs text-zinc-950">{tr.label}</div>
+                            <div className="text-[11px] text-zinc-500 mt-0.5">
+                              {tr.capacityLabel} · {tr.highlights}
+                            </div>
+                          </div>
+                          <span className="text-xs font-black text-indigo-700 shrink-0 tabular-nums">
+                            {tr.supplementMyr === 0 ? 'Included' : `+${formatPrice(tr.supplementMyr)}`}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => setAdults(Math.max(1, adults - 1))} className="w-8 h-8 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer">-</button>
-                    <span className="w-6 text-center font-bold text-sm">{adults}</span>
-                    <button type="button" onClick={() => setAdults(adults + 1)} className="w-8 h-8 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer">+</button>
-                  </div>
-                </div>
 
-                {/* Children */}
-                <div className="flex items-center justify-between bg-zinc-50 border border-zinc-200 rounded-2xl p-3">
-                  <div>
-                    <span className="text-xs font-bold text-zinc-900 block">Children (3-11 yrs)</span>
-                    <span className="text-[10px] text-emerald-700 font-semibold">{formatPrice(childDisplayPrice)} / child (25% off)</span>
+                  <div className="space-y-2 pt-1">
+                    <label className="block text-xs font-extrabold text-zinc-800">
+                      Quick Preferences &amp; Flight Notes (Tap to toggle)
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {REQUEST_CHIPS.map((chip) => {
+                        const selected = specialRequests.includes(chip);
+                        return (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => toggleRequestChip(chip)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-emerald-700 text-white border-emerald-700'
+                                : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                            }`}
+                          >
+                            {selected ? '✓ ' : '+ '}
+                            {chip}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="text"
+                      value={specialRequests}
+                      onChange={(e) => setSpecialRequests(e.target.value)}
+                      placeholder="Add flight number or custom request (e.g. KUL arrival 07:00 AM)"
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3.5 py-2 text-xs font-semibold text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
+                    />
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => setChildren(Math.max(0, children - 1))} className="w-8 h-8 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer">-</button>
-                    <span className="w-6 text-center font-bold text-sm">{children}</span>
-                    <button type="button" onClick={() => setChildren(children + 1)} className="w-8 h-8 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer">+</button>
-                  </div>
-                </div>
 
-                {/* Infants */}
-                <div className="flex items-center justify-between bg-zinc-50 border border-zinc-200 rounded-2xl p-3">
-                  <div>
-                    <span className="text-xs font-bold text-zinc-900 block">Infants (0-2 yrs)</span>
-                    <span className="text-[10px] text-indigo-700 font-semibold">Free of charge</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => setInfants(Math.max(0, infants - 1))} className="w-8 h-8 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer">-</button>
-                    <span className="w-6 text-center font-bold text-sm">{infants}</span>
-                    <button type="button" onClick={() => setInfants(infants + 1)} className="w-8 h-8 flex items-center justify-center bg-white border border-zinc-200 rounded-lg font-bold text-zinc-900 cursor-pointer">+</button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-100">
+                    <button
+                      type="button"
+                      onClick={() => setCustomTab('addons')}
+                      className="px-4 py-2 rounded-xl border border-zinc-200 hover:bg-zinc-100 text-zinc-700 text-xs font-bold cursor-pointer"
+                    >
+                      ← Back to Passes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => goToPackageStep(3)}
+                      className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <span>Step 3: Pick Dates &amp; Review</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
+          )}
 
-            {/* Total Row */}
-            <div className="pt-5 border-t border-zinc-100 flex justify-between items-center font-bold text-zinc-900">
-              <span className="text-xs uppercase tracking-wider text-zinc-400">Total charge</span>
-              <div className="text-right">
-                <span className="text-xl tracking-tight block">{formatPrice(total)}</span>
+          {/* ================================================================= */}
+          {/* HOLIDAY PACKAGE PAGE 3: DATES, TRAVELERS & FINAL TRIP SNAPSHOT    */}
+          {/* ================================================================= */}
+          {isPackage && pkgStep === 3 && (
+            <div className="space-y-4">
+              <div className="bg-white p-4 sm:p-6 rounded-2xl border border-zinc-200 shadow-xs space-y-4">
+                <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
+                  <div>
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 block">
+                      Step 3 · Finalise Schedule &amp; Guests
+                    </span>
+                    <h2 className="text-base sm:text-lg font-extrabold text-zinc-950">
+                      Departure Date, Origin &amp; Travelers
+                    </h2>
+                  </div>
+                  <Users className="w-5 h-5 text-emerald-700" />
+                </div>
+
+                {renderDateAndTravelers(false)}
               </div>
-            </div>
 
-            {/* Confirm action */}
-            <button
-              onClick={handleBooking}
-              className="w-full bg-zinc-950 hover:bg-zinc-850 text-white py-4 rounded-full font-semibold text-xs uppercase tracking-wider shadow-md transition-all flex justify-center items-center cursor-pointer border-none"
-            >
-              {isAgent ? 'Secure B2B Allocation' : 'Book Now'}
-              <ArrowRight className="w-4 h-4 ml-2" />
-            </button>
-
-            {/* Official Marketplace Options: Strictly for Curated / Trending Attraction Tickets */}
-            {pkgId.startsWith('tk-') && Boolean(product?.marketplaceEnabled || product?.trending) && (
-              <div className="pt-4 border-t border-zinc-100 space-y-2.5">
-                <div className="flex items-center justify-between text-[11px] font-bold text-zinc-700">
-                  <span className="inline-flex items-center gap-1.5 text-emerald-700">
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    Also Trending on Marketplace
+              {/* Compact Customisation Snapshot Review */}
+              <div className="bg-zinc-50 p-4 sm:p-5 rounded-2xl border border-zinc-200 space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-extrabold text-zinc-950 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-emerald-700" />
+                    <span>Your Customised Malaysia Holiday</span>
                   </span>
-                  <span className="text-[10px] text-zinc-400">Attraction Tickets</span>
+                  <button
+                    type="button"
+                    onClick={() => goToPackageStep(2)}
+                    className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Edit Customisations
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="bg-white border border-zinc-200 rounded-xl p-3">
+                    <span className="text-[10px] font-bold uppercase text-zinc-400 block">Stay</span>
+                    <strong className="text-zinc-900 block mt-0.5">{selectedHotelTier.shortLabel}</strong>
+                    <span className="text-[11px] text-zinc-500 block truncate">
+                      {chosenHotelObj?.name || 'Best Available Property'}
+                    </span>
+                  </div>
+                  <div className="bg-white border border-zinc-200 rounded-xl p-3">
+                    <span className="text-[10px] font-bold uppercase text-zinc-400 block">
+                      Add-On Passes
+                    </span>
+                    <strong className="text-zinc-900 block mt-0.5">
+                      {selectedAddons.length > 0
+                        ? `${selectedAddons.length} Selected`
+                        : 'No Extra Passes'}
+                    </strong>
+                    <span className="text-[11px] text-zinc-500 block truncate">
+                      {selectedAddons.length > 0
+                        ? selectedAddons.map((a) => a.name).join(', ')
+                        : 'Core itinerary included'}
+                    </span>
+                  </div>
+                  <div className="bg-white border border-zinc-200 rounded-xl p-3">
+                    <span className="text-[10px] font-bold uppercase text-zinc-400 block">
+                      Transport
+                    </span>
+                    <strong className="text-zinc-900 block mt-0.5 truncate">
+                      {selectedTransportOption.label}
+                    </strong>
+                    <span className="text-[11px] text-zinc-500 block truncate">
+                      {specialRequests || 'Standard transfer timing'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Guaranteed Allotted Slots (for tickets/tours/packages when configured) */}
+          {activeAllotments.length > 0 && (!isPackage || pkgStep === 3) && (
+            <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-xs border border-zinc-200 space-y-3">
+              <h3 className="text-sm font-extrabold text-zinc-950 flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-indigo-600" />
+                <span>Guaranteed Allotted Slots</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {activeAllotments.map((al) => {
+                  const spotsLeft = al.totalSlots - al.bookedSlots;
+                  const isSelected = travelDate === al.date && selectedSlot === al.timeSlot;
+                  const isSoldOut = spotsLeft <= 0;
+                  return (
+                    <button
+                      key={al.id}
+                      type="button"
+                      disabled={isSoldOut}
+                      onClick={() => handleSelectPresetAllotment(al)}
+                      className={`text-left p-3 rounded-xl border transition-colors flex justify-between items-center cursor-pointer ${
+                        isSelected
+                          ? 'bg-indigo-50 border-indigo-500'
+                          : isSoldOut
+                          ? 'bg-zinc-50 border-zinc-200 opacity-60 cursor-not-allowed'
+                          : 'bg-white border-zinc-200 hover:bg-zinc-50'
+                      }`}
+                    >
+                      <div>
+                        <div className="text-xs font-bold text-zinc-900">
+                          {al.date} · {al.timeSlot}
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          {isSoldOut ? 'Sold Out' : `${spotsLeft} of ${al.totalSlots} slots left`}
+                        </div>
+                      </div>
+                      {isSelected && <Check className="w-4 h-4 text-indigo-600 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right Sticky Live Summary & Quick Action Sidebar (4 Columns) */}
+        <div className="lg:col-span-4">
+          <div className="bg-white p-5 rounded-2xl shadow-xs border border-zinc-200 lg:sticky lg:top-20 space-y-4">
+            <div className="flex items-baseline justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider block">
+                  Base Rate / Adult
+                </span>
+                <div className="text-2xl font-black text-zinc-950 tracking-tight tabular-nums">
+                  {formatPrice(displayPrice)}
+                </div>
+              </div>
+              {isPackage && (
+                <span className="text-xs font-bold text-emerald-700">
+                  Step {pkgStep} of 3
+                </span>
+              )}
+            </div>
+
+            {isAgent && (
+              <div className="bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs">
+                <span className="font-bold text-indigo-800 inline-flex items-center gap-1.5">
+                  <Briefcase className="w-3.5 h-3.5" /> B2B Net Margin
+                </span>
+                <span className="font-extrabold text-emerald-700 tabular-nums">
+                  +RM {b2bDiscount} / pax
+                </span>
+              </div>
+            )}
+
+            {/* For Non-Packages, render compact Date & Travelers directly here */}
+            {!isPackage && renderDateAndTravelers(true)}
+
+            {/* For Packages, render compact summary of current selections */}
+            {isPackage && (
+              <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-zinc-500">Departure</span>
+                  <button
+                    type="button"
+                    onClick={() => goToPackageStep(3)}
+                    className="font-bold text-zinc-900 hover:text-emerald-700 cursor-pointer tabular-nums"
+                  >
+                    {travelDate || 'Select date →'}
+                  </button>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-500">Travelers</span>
+                  <button
+                    type="button"
+                    onClick={() => goToPackageStep(3)}
+                    className="font-bold text-zinc-900 hover:text-emerald-700 cursor-pointer tabular-nums"
+                  >
+                    {adults}A{children > 0 ? `, ${children}C` : ''}{infants > 0 ? `, ${infants}I` : ''} · {roomsNeeded}R
+                  </button>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-500">Hotel Tier</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomTab('stay');
+                      goToPackageStep(2);
+                    }}
+                    className="font-bold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    {selectedHotelTier.shortLabel}
+                  </button>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-500">Add-Ons &amp; Ride</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomTab('addons');
+                      goToPackageStep(2);
+                    }}
+                    className="font-bold text-zinc-900 hover:text-emerald-700 cursor-pointer"
+                  >
+                    {selectedAddons.length} passes · {selectedTransportOption.label.split(' ')[0]}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {renderPriceBreakdown()}
+
+            {/* Context-Aware Action Button */}
+            {isPackage && pkgStep < 3 ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => goToPackageStep((pkgStep + 1) as 2 | 3)}
+                  className="w-full bg-emerald-700 hover:bg-emerald-800 text-white py-3.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer"
+                >
+                  <span>
+                    {pkgStep === 1 ? 'Step 2: Customise Hotel & Passes' : 'Step 3: Pick Dates & Review'}
+                  </span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBooking}
+                  className="w-full py-2 text-xs font-bold text-zinc-500 hover:text-zinc-950 cursor-pointer"
+                >
+                  Skip Customisation → Direct Checkout
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleBooking}
+                className="w-full bg-zinc-950 hover:bg-zinc-800 text-white py-3.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer"
+              >
+                <span>
+                  {isAgent
+                    ? 'Secure B2B Allocation'
+                    : needsAvailabilityCheck
+                    ? 'Check Availability (RM 0 Now)'
+                    : isInstantVoucher
+                    ? 'Proceed to Instant E-Voucher'
+                    : isPackage
+                    ? 'Proceed to Pay & Deposit Options'
+                    : 'Proceed to Payment Options'}
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            )}
+
+            {/* Policy note link */}
+            <div className="text-[11px] text-zinc-500 flex items-center justify-between pt-1">
+              <span>
+                {needsAvailabilityCheck
+                  ? 'Availability verified first'
+                  : 'Strict No-Cancellation Policy'}
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate('/terms')}
+                className="font-bold text-emerald-700 hover:underline cursor-pointer"
+              >
+                View Policy
+              </button>
+            </div>
+
+            {/* Official Marketplace Options for Trending Attraction Tickets */}
+            {pkgId.startsWith('tk-') && Boolean(product?.marketplaceEnabled || product?.trending) && (
+              <div className="pt-3 border-t border-zinc-100 space-y-2">
+                <div className="text-[11px] font-bold text-emerald-700 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>Also Available on Marketplace</span>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   <a
                     href={
                       product.getyourguideUrl ||
-                      `https://www.getyourguide.com/s/?q=${encodeURIComponent(`${product.title || product.name || 'Malaysia'} Malaysia`)}`
+                      `https://www.getyourguide.com/s/?q=${encodeURIComponent(
+                        `${product.title || product.name || 'Malaysia'} Malaysia`
+                      )}`
                     }
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="py-2 px-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
+                    className="py-1.5 px-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[10px] font-bold inline-flex items-center justify-center gap-1"
                   >
-                    <span>GetYourGuide</span>
-                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    <span className="truncate">GYG</span>
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                   </a>
                   <a
                     href={
                       product.viatorUrl ||
-                      `https://www.viator.com/searchResults/all?text=${encodeURIComponent(`${product.title || product.name || 'Malaysia'} Malaysia`)}`
+                      `https://www.viator.com/searchResults/all?text=${encodeURIComponent(
+                        `${product.title || product.name || 'Malaysia'} Malaysia`
+                      )}`
                     }
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="py-2 px-2 rounded-xl bg-emerald-950 hover:bg-emerald-900 text-[#34E0A1] text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
+                    className="py-1.5 px-2 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-[#34E0A1] text-[10px] font-bold inline-flex items-center justify-center gap-1"
                   >
-                    <span>Viator</span>
-                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Viator</span>
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                   </a>
                   <a
                     href={
                       product.tripadvisorUrl ||
-                      `https://www.tripadvisor.com/Search?q=${encodeURIComponent(`${product.title || product.name || 'Malaysia'} Malaysia`)}`
+                      `https://www.tripadvisor.com/Search?q=${encodeURIComponent(
+                        `${product.title || product.name || 'Malaysia'} Malaysia`
+                      )}`
                     }
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="py-2 px-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-[#34E0A1] text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
+                    className="py-1.5 px-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-[#34E0A1] text-[10px] font-bold inline-flex items-center justify-center gap-1"
                   >
-                    <span>TripAdvisor</span>
-                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    <span className="truncate">TripAdv</span>
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                   </a>
                 </div>
-                <p className="text-[10px] text-zinc-500 text-center leading-relaxed">
-                  Selected trending attraction tickets may also be booked externally on GetYourGuide, Viator, or TripAdvisor.
-                </p>
               </div>
             )}
-
           </div>
         </div>
-
       </div>
     </div>
   );

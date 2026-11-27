@@ -15,6 +15,7 @@ import {
   DEFAULT_SCENIC_HERO_VIDEO
 } from '../lib/videoStorage';
 import { HOME_SECTIONS, HOME_SECTION_EVENT, scrollToHomeSection } from '../lib/homeSections';
+import { evaluateCatalogSearch } from '../lib/smartSearchEngine';
 import {
   Search,
   MapPin,
@@ -43,11 +44,11 @@ import {
   Info,
   QrCode,
   Plane,
-  Camera,
-  Play,
   Flame,
   ExternalLink,
-  Globe
+  Globe,
+  Eye,
+  Camera
 } from 'lucide-react';
 import {
   Package,
@@ -57,18 +58,19 @@ import {
   Agent,
   GlobalSettings,
   AvailableFlight,
-  CustomerMediaItem,
   PackagePoster,
   FlightInquiry
 } from '../types';
 import {
   DEFAULT_AVAILABLE_FLIGHTS,
-  DEFAULT_CUSTOMER_MEDIA,
   DEFAULT_PACKAGE_POSTERS
 } from '../data';
 import PartnerAllianceSection from './PartnerAllianceSection';
 import FlightFinderSection from './FlightFinderSection';
+import PackageQuickViewModal from './PackageQuickViewModal';
+import CardPhotoCarousel from './CardPhotoCarousel';
 import { useCurrencyRate } from '../lib/currency';
+import { resolveCatalogGallery } from '../lib/photoStorage';
 
 interface MobileB2CHomeProps {
   packages: Package[];
@@ -99,12 +101,14 @@ export default function MobileB2CHome({
   onRequestLogin: _onRequestLogin,
   onSubmitFlightInquiry
 }: MobileB2CHomeProps) {
-  const { formatPrice } = useCurrencyRate();
+  const { formatPrice, geoInfo } = useCurrencyRate();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeBannerIdx, setActiveBannerIdx] = useState(0);
   const [selectedLocation, setSelectedLocation] = useState('ALL');
   const [selectedQuickCategory, setSelectedQuickCategory] = useState('ALL');
   const [activeTab, setActiveTab] = useState<'all' | 'packages' | 'tickets' | 'hotels' | 'flights'>('all');
+  const defaultOriginCountry =
+    geoInfo?.countryCode === 'MY' ? 'Malaysia' : geoInfo?.countryCode === 'SG' ? 'Singapore' : 'India';
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const mobileVideoRef = useRef<HTMLVideoElement>(null);
 
@@ -156,7 +160,12 @@ export default function MobileB2CHome({
   const [activeTicketModal, setActiveTicketModal] = useState<TicketType | null>(null);
   const [activeHotelModal, setActiveHotelModal] = useState<Hotel | null>(null);
   const [activePackageModal, setActivePackageModal] = useState<Package | null>(null);
-  const [activeReviewLightbox, setActiveReviewLightbox] = useState<CustomerMediaItem | null>(null);
+  const [quickViewPackage, setQuickViewPackage] = useState<Package | null>(null);
+  const [modalPhotoIdx, setModalPhotoIdx] = useState(0);
+
+  useEffect(() => {
+    setModalPhotoIdx(0);
+  }, [activeTicketModal?.id, activeHotelModal?.id, activePackageModal?.id]);
 
   // Ticket modal selections
   const [ticketSelectedCategoryIdx, setTicketSelectedCategoryIdx] = useState(0);
@@ -484,7 +493,21 @@ export default function MobileB2CHome({
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onNavigate('/search', { query: searchQuery });
+    const payload = {
+      query: searchQuery,
+      originCountry: defaultOriginCountry,
+      fromExplore: true
+    };
+    if (searchQuery.trim()) {
+      const smartEval = evaluateCatalogSearch(
+        searchQuery,
+        { packages, tickets, hotels, transport: _transport },
+        'packages'
+      );
+      onNavigate(smartEval.bestRoute, payload);
+    } else {
+      onNavigate('/search', payload);
+    }
   };
 
   const matchesLocation = (text?: string) => {
@@ -627,11 +650,6 @@ export default function MobileB2CHome({
     Array.isArray(globalSettings.packagePosters) && globalSettings.packagePosters.length > 0
       ? globalSettings.packagePosters
       : DEFAULT_PACKAGE_POSTERS;
-
-  const customerMediaList: CustomerMediaItem[] =
-    Array.isArray(globalSettings.customerMedia) && globalSettings.customerMedia.length > 0
-      ? globalSettings.customerMedia
-      : DEFAULT_CUSTOMER_MEDIA;
 
   const getFlightStatusClass = (status: AvailableFlight['status']) => {
     switch (status) {
@@ -821,6 +839,21 @@ export default function MobileB2CHome({
               </form>
 
               <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-0.5 no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigate('/search', {
+                      query: '',
+                      duration: '4-5',
+                      originCountry: 'India',
+                      pax: 2,
+                      presetLabel: '5-Day Malaysia Holiday from India'
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold shrink-0 transition-colors cursor-pointer whitespace-nowrap bg-amber-400 text-zinc-950 border border-amber-300 shadow-sm"
+                >
+                  5D Malaysia from India
+                </button>
                 {quickLocations.map((loc) => (
                   <button
                     key={loc.id}
@@ -867,12 +900,12 @@ export default function MobileB2CHome({
               <button
                 type="button"
                 onClick={() => onNavigate('/search', { category: 'Packages' })}
-                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-amber-400/75 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2.5 min-h-[56px] min-w-0 shadow-sm"
+                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-amber-400/75 rounded-xl px-2 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2 min-h-[56px] min-w-0 overflow-hidden shadow-sm"
               >
-                <div className="w-9 h-9 rounded-lg bg-amber-500 text-zinc-950 flex items-center justify-center shrink-0 shadow-xs">
-                  <Palmtree className="w-[18px] h-[18px] stroke-[2.2]" />
+                <div className="w-8 h-8 rounded-lg bg-amber-500 text-zinc-950 flex items-center justify-center shrink-0 shadow-xs">
+                  <Palmtree className="w-4 h-4 stroke-[2.2]" />
                 </div>
-                <h3 className="text-[12.5px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0">
+                <h3 className="text-[12px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0 flex-1 line-clamp-2 break-words">
                   Holiday Packages
                 </h3>
               </button>
@@ -880,12 +913,12 @@ export default function MobileB2CHome({
               <button
                 type="button"
                 onClick={() => onNavigate('/hotels')}
-                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-emerald-400/75 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2.5 min-h-[56px] min-w-0 shadow-sm"
+                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-emerald-400/75 rounded-xl px-2 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2 min-h-[56px] min-w-0 overflow-hidden shadow-sm"
               >
-                <div className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Building2 className="w-[18px] h-[18px] stroke-[2.2]" />
+                <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Building2 className="w-4 h-4 stroke-[2.2]" />
                 </div>
-                <h3 className="text-[12.5px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0">
+                <h3 className="text-[12px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0 flex-1 line-clamp-2 break-words">
                   Hotels &amp; Resorts
                 </h3>
               </button>
@@ -893,12 +926,12 @@ export default function MobileB2CHome({
               <button
                 type="button"
                 onClick={() => onNavigate('/tickets')}
-                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-purple-400/75 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2.5 min-h-[56px] min-w-0 shadow-sm"
+                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-purple-400/75 rounded-xl px-2 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2 min-h-[56px] min-w-0 overflow-hidden shadow-sm"
               >
-                <div className="w-9 h-9 rounded-lg bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Ticket className="w-[18px] h-[18px] stroke-[2.2]" />
+                <div className="w-8 h-8 rounded-lg bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Ticket className="w-4 h-4 stroke-[2.2]" />
                 </div>
-                <h3 className="text-[12.5px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0">
+                <h3 className="text-[12px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0 flex-1 line-clamp-2 break-words">
                   Attraction Tickets
                 </h3>
               </button>
@@ -906,12 +939,12 @@ export default function MobileB2CHome({
               <button
                 type="button"
                 onClick={() => onNavigate('/flights')}
-                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-sky-400/75 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2.5 min-h-[56px] min-w-0 shadow-sm"
+                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-sky-400/75 rounded-xl px-2 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2 min-h-[56px] min-w-0 overflow-hidden shadow-sm"
               >
-                <div className="w-9 h-9 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Plane className="w-[18px] h-[18px] stroke-[2.2]" />
+                <div className="w-8 h-8 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Plane className="w-4 h-4 stroke-[2.2]" />
                 </div>
-                <h3 className="text-[12.5px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0">
+                <h3 className="text-[12px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0 flex-1 line-clamp-2 break-words">
                   Flights
                 </h3>
               </button>
@@ -919,12 +952,12 @@ export default function MobileB2CHome({
               <button
                 type="button"
                 onClick={() => onNavigate('/transport')}
-                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-blue-400/75 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2.5 min-h-[56px] min-w-0 shadow-sm"
+                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-blue-400/75 rounded-xl px-2 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2 min-h-[56px] min-w-0 overflow-hidden shadow-sm"
               >
-                <div className="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Car className="w-[18px] h-[18px] stroke-[2.2]" />
+                <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Car className="w-4 h-4 stroke-[2.2]" />
                 </div>
-                <h3 className="text-[12.5px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0">
+                <h3 className="text-[12px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0 flex-1 line-clamp-2 break-words">
                   Private Transfers
                 </h3>
               </button>
@@ -932,12 +965,12 @@ export default function MobileB2CHome({
               <button
                 type="button"
                 onClick={() => onNavigate('/restaurants')}
-                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-rose-400/75 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2.5 min-h-[56px] min-w-0 shadow-sm"
+                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-rose-400/75 rounded-xl px-2 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2 min-h-[56px] min-w-0 overflow-hidden shadow-sm"
               >
-                <div className="w-9 h-9 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <UtensilsCrossed className="w-[18px] h-[18px] stroke-[2.2]" />
+                <div className="w-8 h-8 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <UtensilsCrossed className="w-4 h-4 stroke-[2.2]" />
                 </div>
-                <h3 className="text-[12.5px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0">
+                <h3 className="text-[12px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0 flex-1 line-clamp-2 break-words">
                   Dining &amp; Cruises
                 </h3>
               </button>
@@ -945,12 +978,12 @@ export default function MobileB2CHome({
               <button
                 type="button"
                 onClick={() => onNavigate('/cruises')}
-                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-teal-400/75 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2.5 min-h-[56px] min-w-0 shadow-sm"
+                className="bg-zinc-950/45 hover:bg-zinc-900/65 active:scale-[0.98] backdrop-blur-md border border-white/25 hover:border-teal-400/75 rounded-xl px-2 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2 min-h-[56px] min-w-0 overflow-hidden shadow-sm"
               >
-                <div className="w-9 h-9 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Waves className="w-[18px] h-[18px] stroke-[2.2]" />
+                <div className="w-8 h-8 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Waves className="w-4 h-4 stroke-[2.2]" />
                 </div>
-                <h3 className="text-[12.5px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0">
+                <h3 className="text-[12px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0 flex-1 line-clamp-2 break-words">
                   Cruises &amp; Yachts
                 </h3>
               </button>
@@ -958,12 +991,12 @@ export default function MobileB2CHome({
               <button
                 type="button"
                 onClick={() => onNavigate('/marketplaces')}
-                className="bg-emerald-950/60 hover:bg-emerald-900/75 active:scale-[0.98] backdrop-blur-md border border-emerald-400/45 hover:border-amber-400/80 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2.5 min-h-[56px] min-w-0 shadow-sm"
+                className="bg-emerald-950/60 hover:bg-emerald-900/75 active:scale-[0.98] backdrop-blur-md border border-emerald-400/45 hover:border-amber-400/80 rounded-xl px-2 py-2 text-left transition-all duration-150 cursor-pointer flex items-center gap-2 min-h-[56px] min-w-0 overflow-hidden shadow-sm"
               >
-                <div className="w-9 h-9 rounded-lg bg-emerald-500 text-zinc-950 flex items-center justify-center shrink-0 shadow-xs">
-                  <Globe className="w-[18px] h-[18px] stroke-[2.2]" />
+                <div className="w-8 h-8 rounded-lg bg-emerald-500 text-zinc-950 flex items-center justify-center shrink-0 shadow-xs">
+                  <Globe className="w-4 h-4 stroke-[2.2]" />
                 </div>
-                <h3 className="text-[12.5px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0">
+                <h3 className="text-[12px] sm:text-[13px] font-bold text-white leading-tight tracking-tight min-w-0 flex-1 line-clamp-2 break-words">
                   Marketplaces
                 </h3>
               </button>
@@ -1019,18 +1052,18 @@ export default function MobileB2CHome({
 
       {/* 5. GENEROUS SCROLL BREATHING BAND & OPTIONAL PROMO BANNER */}
       <section className="px-3.5 py-6 bg-zinc-50 border-b border-zinc-200 space-y-4">
-        <div className="bg-white border border-zinc-200/90 rounded-2xl px-3.5 py-3 text-[11px] font-bold text-zinc-700 flex items-center justify-between shadow-2xs">
-          <span className="flex items-center gap-1.5">
+        <div className="bg-white border border-zinc-200/90 rounded-2xl px-3.5 py-3 text-[10.5px] font-bold text-zinc-700 flex flex-wrap items-center justify-center sm:justify-between gap-x-2.5 gap-y-1 shadow-2xs">
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
             <Clock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
             <span>30s Gate QR</span>
           </span>
-          <span className="text-zinc-300">·</span>
-          <span className="flex items-center gap-1.5">
+          <span className="text-zinc-300 hidden sm:inline">·</span>
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
             <span>Direct Allotments</span>
           </span>
-          <span className="text-zinc-300">·</span>
-          <span className="flex items-center gap-1.5">
+          <span className="text-zinc-300 hidden sm:inline">·</span>
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
             <Shield className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
             <span>Licensed DMC</span>
           </span>
@@ -1166,38 +1199,43 @@ export default function MobileB2CHome({
             {filteredPackages.map((pkg) => (
               <div
                 key={pkg.id}
-                className="w-[242px] shrink-0 snap-start bg-zinc-50/70 hover:bg-white border border-zinc-200 hover:border-emerald-600 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors shadow-2xs"
+                className="w-[264px] shrink-0 snap-start bg-zinc-50/70 hover:bg-white border border-zinc-200 hover:border-emerald-600 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors shadow-2xs"
               >
                 <div
-                  className="relative h-32 bg-zinc-100 cursor-pointer"
+                  className="cursor-pointer"
                   onClick={() => setActivePackageModal(pkg)}
                 >
-                  <img
-                    src={resolveImage(pkg.image, 'langkawi')}
+                  <CardPhotoCarousel
+                    primaryImage={pkg.image}
+                    mediaUrls={pkg.mediaUrls}
+                    imageMap={imageMap}
+                    fallbackKey="langkawi"
                     alt={pkg.title}
-                    className="w-full h-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
-                  {pkg.trending && (
-                    <div className="absolute top-2 left-2 bg-amber-400 text-zinc-950 text-[9.5px] font-extrabold px-2 py-0.5 rounded-md inline-flex items-center gap-0.5">
-                      <Flame className="w-2.5 h-2.5 shrink-0" />
-                      Trending
+                    className="h-32 bg-zinc-100"
+                    accentColorClass="text-emerald-300"
+                    counterPositionClass="bottom-7 right-2"
+                  >
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent pointer-events-none" />
+                    {pkg.trending && (
+                      <div className="absolute top-2 left-2 bg-amber-400 text-zinc-950 text-[9.5px] font-extrabold px-2 py-0.5 rounded-md inline-flex items-center gap-0.5">
+                        <Flame className="w-2.5 h-2.5 shrink-0" />
+                        Trending
+                      </div>
+                    )}
+                    <div className="absolute top-2 right-2 bg-zinc-950/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md tabular-nums">
+                      {pkg.duration_days}D/{pkg.duration_days - 1}N
                     </div>
-                  )}
-                  <div className="absolute top-2 right-2 bg-zinc-950/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md tabular-nums">
-                    {pkg.duration_days}D/{pkg.duration_days - 1}N
-                  </div>
-                  <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[10px] text-white font-semibold">
-                    <span className="flex items-center gap-1 truncate">
-                      <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
-                      <span className="truncate">{pkg.destination}</span>
-                    </span>
-                    <span className="flex items-center gap-0.5 text-amber-300 shrink-0 ml-1 tabular-nums">
-                      <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                      {pkg.rating || 4.9}
-                    </span>
-                  </div>
+                    <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[10px] text-white font-semibold pointer-events-none">
+                      <span className="flex items-center gap-1 truncate">
+                        <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
+                        <span className="truncate">{pkg.destination}</span>
+                      </span>
+                      <span className="flex items-center gap-0.5 text-amber-300 shrink-0 ml-1 tabular-nums">
+                        <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                        {pkg.rating || 4.9}
+                      </span>
+                    </div>
+                  </CardPhotoCarousel>
                 </div>
 
                 <div className="p-3 bg-white flex-1 flex flex-col justify-between">
@@ -1213,23 +1251,33 @@ export default function MobileB2CHome({
                     </h4>
                   </div>
 
-                  <div className="pt-2.5 mt-2.5 border-t border-zinc-100 flex items-center justify-between gap-2">
-                    <div className="tabular-nums">
-                      <span className="text-[10px] text-zinc-400 block line-through leading-none">
-                        {formatPrice(Number(pkg.original_price) || Math.round((Number(pkg.base_price) || 0) * 1.25))}
-                      </span>
-                      <div className="text-sm font-extrabold text-zinc-950 leading-tight mt-0.5">
+                  <div className="pt-2.5 mt-2.5 border-t border-zinc-100 flex flex-col gap-2">
+                    <div className="tabular-nums min-w-0 flex items-baseline justify-between gap-2">
+                      <div className="text-sm font-extrabold text-zinc-950 leading-tight truncate">
                         {formatPrice(Number(pkg.base_price) || 0)}
                         <span className="text-[10px] font-normal text-zinc-500"> /pax</span>
                       </div>
+                      <span className="text-[10px] text-zinc-400 line-through leading-none shrink-0">
+                        {formatPrice(Number(pkg.original_price) || Math.round((Number(pkg.base_price) || 0) * 1.25))}
+                      </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setActivePackageModal(pkg)}
-                      className="bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer shrink-0"
-                    >
-                      Select
-                    </button>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setQuickViewPackage(pkg)}
+                        className="border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 px-2 py-1.5 rounded-lg text-[10.5px] font-bold cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                      >
+                        <Eye className="w-3 h-3 text-emerald-700 shrink-0" />
+                        <span>Quick View</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActivePackageModal(pkg)}
+                        className="bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer text-center whitespace-nowrap"
+                      >
+                        Select
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1270,28 +1318,33 @@ export default function MobileB2CHome({
                 className="bg-white border border-zinc-200 hover:border-purple-500 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors shadow-2xs"
               >
                 <div
-                  className="relative h-24 bg-zinc-100 cursor-pointer"
+                  className="cursor-pointer"
                   onClick={() => {
                     setActiveTicketModal(ticket);
                     setTicketSelectedCategoryIdx(0);
                   }}
                 >
-                  <img
-                    src={resolveImage(ticket.image, 'petronas')}
+                  <CardPhotoCarousel
+                    primaryImage={ticket.image}
+                    mediaUrls={ticket.mediaUrls}
+                    imageMap={imageMap}
+                    fallbackKey="petronas"
                     alt={ticket.name}
-                    className="w-full h-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                  {ticket.trending && (
-                    <span className="absolute top-1.5 left-1.5 bg-amber-400 text-zinc-950 text-[9px] font-extrabold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
-                      <Flame className="w-2.5 h-2.5 shrink-0" />
-                      Trending
+                    className="h-28 bg-zinc-100"
+                    accentColorClass="text-purple-300"
+                    counterPositionClass="top-1.5 right-1.5"
+                  >
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
+                    {ticket.trending && (
+                      <span className="absolute top-1.5 left-1.5 bg-amber-400 text-zinc-950 text-[9px] font-extrabold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
+                        <Flame className="w-2.5 h-2.5 shrink-0" />
+                        Trending
+                      </span>
+                    )}
+                    <span className="absolute bottom-1.5 left-2 right-2 text-white text-[10px] font-semibold truncate pointer-events-none">
+                      {ticket.location || 'Malaysia'}
                     </span>
-                  )}
-                  <span className="absolute bottom-1.5 left-2 right-2 text-white text-[10px] font-semibold truncate">
-                    {ticket.location || 'Malaysia'}
-                  </span>
+                  </CardPhotoCarousel>
                 </div>
 
                 <div className="p-2.5 flex-1 flex flex-col justify-between">
@@ -1310,10 +1363,10 @@ export default function MobileB2CHome({
                     </h4>
                   </div>
 
-                  <div className="flex items-center justify-between mt-2 pt-2 border-t border-zinc-100">
-                    <div className="tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2 pt-2 border-t border-zinc-100">
+                    <div className="tabular-nums min-w-0">
                       <span className="text-[9px] text-zinc-400 block leading-none">From</span>
-                      <span className="text-xs font-extrabold text-zinc-950">
+                      <span className="text-xs font-extrabold text-zinc-950 truncate block">
                         {formatPrice(Number(ticket.ticketCategories?.[0]?.price ?? ticket.price) || 0)}
                       </span>
                     </div>
@@ -1323,7 +1376,7 @@ export default function MobileB2CHome({
                         setActiveTicketModal(ticket);
                         setTicketSelectedCategoryIdx(0);
                       }}
-                      className="bg-zinc-900 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer"
+                      className="bg-zinc-900 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer shrink-0"
                     >
                       Select
                     </button>
@@ -1367,24 +1420,29 @@ export default function MobileB2CHome({
                 className="bg-white border border-zinc-200 hover:border-emerald-500 rounded-2xl p-2.5 flex items-center gap-3 transition-colors shadow-2xs"
               >
                 <div
-                  className="w-20 h-20 rounded-xl overflow-hidden bg-zinc-100 shrink-0 cursor-pointer relative"
+                  className="w-24 h-24 rounded-xl overflow-hidden bg-zinc-100 shrink-0 cursor-pointer relative"
                   onClick={() => {
                     setActiveHotelModal(hotel);
                     setHotelSelectedRoomIdx(0);
                   }}
                 >
-                  <img
-                    src={resolveImage(hotel.image, 'hotel')}
+                  <CardPhotoCarousel
+                    primaryImage={hotel.image}
+                    mediaUrls={hotel.mediaUrls}
+                    imageMap={imageMap}
+                    fallbackKey="hotel"
                     alt={hotel.name}
-                    className="w-full h-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                  {hotel.trending && (
-                    <span className="absolute top-1 left-1 bg-amber-400 text-zinc-950 text-[8.5px] font-extrabold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
-                      <Flame className="w-2.5 h-2.5 shrink-0" />
-                      Hot
-                    </span>
-                  )}
+                    className="w-full h-full"
+                    accentColorClass="text-emerald-300"
+                    counterPositionClass="bottom-1 right-1"
+                  >
+                    {hotel.trending && (
+                      <span className="absolute top-1 left-1 bg-amber-400 text-zinc-950 text-[8.5px] font-extrabold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
+                        <Flame className="w-2.5 h-2.5 shrink-0" />
+                        Hot
+                      </span>
+                    )}
+                  </CardPhotoCarousel>
                 </div>
 
                 <div className="flex-1 min-w-0">
@@ -1401,11 +1459,11 @@ export default function MobileB2CHome({
                     {hotel.name}
                   </h4>
                   <div className="text-[10px] text-zinc-500 truncate mt-0.5">
-                    {hotel.roomCategories?.length ? `${hotel.roomCategories.length} Room Types · Instant Confirm` : 'Direct Nett Allotment'}
+                    {hotel.roomCategories?.length ? `${hotel.roomCategories.length} Room Types · Check Availability First` : 'Availability Checked First · RM 0 Upfront'}
                   </div>
 
-                  <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-zinc-100">
-                    <span className="text-xs font-extrabold text-zinc-950 tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2 pt-1.5 border-t border-zinc-100">
+                    <span className="text-xs font-extrabold text-zinc-950 tabular-nums min-w-0 truncate">
                       {formatPrice(Number(hotel.roomCategories?.[0]?.price ?? hotel.price) || 0)}
                       <span className="text-[10px] font-normal text-zinc-500"> /night</span>
                     </span>
@@ -1415,9 +1473,9 @@ export default function MobileB2CHome({
                         setActiveHotelModal(hotel);
                         setHotelSelectedRoomIdx(0);
                       }}
-                      className="bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1 rounded-lg text-[10px] font-bold cursor-pointer"
+                      className="bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1 rounded-lg text-[10px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
                     >
-                      Rooms
+                      Check Stay
                     </button>
                   </div>
                 </div>
@@ -1560,86 +1618,6 @@ export default function MobileB2CHome({
               ))}
             </div>
           </div>
-
-          {/* Sub-part 2: Recent Packages That Went Through — Traveler Photos & Reviews */}
-          <div>
-            <div className="mb-3.5 pb-3 border-b border-zinc-200 flex items-end justify-between gap-2">
-              <div className="border-l-4 border-amber-500 pl-3">
-                <p className="text-[10.5px] font-mono font-bold uppercase tracking-widest text-amber-700 mb-0.5">
-                  Completed Groups · 4.9 / 5 Verified
-                </p>
-                <h2 className="text-xl font-black text-zinc-950 tracking-tight leading-tight">
-                  Recent Trips &amp; Guest Reviews
-                </h2>
-              </div>
-              <span className="text-[10px] font-semibold text-zinc-500 shrink-0">
-                Tap photo to view
-              </span>
-            </div>
-
-            <div className="flex gap-2.5 overflow-x-auto overscroll-x-contain snap-x snap-mandatory pb-1 no-scrollbar">
-              {customerMediaList.map((item) => (
-                <div
-                  key={item.id}
-                  onClick={() => setActiveReviewLightbox(item)}
-                  className="w-[248px] shrink-0 snap-start bg-white border border-zinc-200 rounded-2xl overflow-hidden flex flex-col justify-between cursor-pointer hover:border-emerald-500 transition-colors"
-                >
-                  <div>
-                    <div className="relative h-32 bg-zinc-900 overflow-hidden">
-                      {item.type === 'video' ? (
-                        <>
-                          <img
-                            src={item.posterUrl || resolveImage('kl')}
-                            alt={item.experienceTitle}
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                          <div className="absolute top-2 right-2 bg-black/75 text-amber-300 px-2 py-0.5 rounded-md text-[9.5px] font-bold flex items-center gap-1">
-                            <Play className="w-2.5 h-2.5 fill-amber-300" />
-                            <span>Video</span>
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <img
-                            src={item.url}
-                            alt={item.experienceTitle}
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                          <div className="absolute top-2 right-2 bg-black/75 text-emerald-300 px-2 py-0.5 rounded-md text-[9.5px] font-bold flex items-center gap-1">
-                            <Camera className="w-2.5 h-2.5" />
-                            <span>Trip Photo</span>
-                          </div>
-                        </>
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
-                      <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[10px] text-white font-semibold">
-                        <span className="truncate">{item.location}</span>
-                        <span className="text-amber-300 shrink-0 ml-1 tabular-nums">
-                          ★ {item.rating || 5}.0
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="p-3">
-                      <div className="text-[10px] font-bold text-emerald-700 truncate">
-                        {item.experienceTitle}
-                      </div>
-                      <p className="text-[11px] text-zinc-700 leading-relaxed line-clamp-2 mt-1">
-                        &ldquo;{item.caption}&rdquo;
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="px-3 pb-2.5 pt-2 border-t border-zinc-100 flex items-center justify-between text-[10px] text-zinc-500">
-                    <span className="font-bold text-zinc-900 truncate">{item.customerName}</span>
-                    <span className="shrink-0 ml-1">{item.date}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
         </section>
 
       {/* 7. RIGHT-TO-LEFT PARTNER PREVIEW TICKER */}
@@ -1747,6 +1725,45 @@ export default function MobileB2CHome({
 
             {/* Modal Body */}
             <div className="p-3.5 overflow-y-auto space-y-3.5 flex-1 text-xs">
+              {(() => {
+                const tkGallery = resolveCatalogGallery(activeTicketModal.image, activeTicketModal.mediaUrls, imageMap, 'petronas');
+                const safeIdx = Math.min(modalPhotoIdx, Math.max(0, tkGallery.length - 1));
+                return (
+                  <div className="space-y-2">
+                    <div className="relative h-36 rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800">
+                      <img
+                        src={tkGallery[safeIdx]}
+                        alt={activeTicketModal.name}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => { (e.target as HTMLImageElement).src = imageMap.petronas; }}
+                        className="w-full h-full object-cover"
+                      />
+                      {tkGallery.length > 1 && (
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
+                          <Camera className="w-3 h-3 text-purple-300" />
+                          {safeIdx + 1} / {tkGallery.length}
+                        </span>
+                      )}
+                    </div>
+                    {tkGallery.length > 1 && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                        {tkGallery.map((url, idx) => (
+                          <button
+                            key={`${url}-${idx}`}
+                            type="button"
+                            onClick={() => setModalPhotoIdx(idx)}
+                            className={`w-14 h-10 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
+                              safeIdx === idx ? 'border-emerald-500 opacity-100' : 'border-zinc-700 opacity-65 hover:opacity-100'
+                            }`}
+                          >
+                            <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {ticketTab === 'options' ? (
                 <>
                   {/* Option 1: Choose Variant (Adult, Child, MyKad, Express) */}
@@ -2061,6 +2078,45 @@ export default function MobileB2CHome({
 
             {/* Modal Body */}
             <div className="p-3.5 overflow-y-auto space-y-3.5 flex-1 text-xs">
+              {(() => {
+                const htGallery = resolveCatalogGallery(activeHotelModal.image, activeHotelModal.mediaUrls, imageMap, 'hotel');
+                const safeIdx = Math.min(modalPhotoIdx, Math.max(0, htGallery.length - 1));
+                return (
+                  <div className="space-y-2">
+                    <div className="relative h-36 rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800">
+                      <img
+                        src={htGallery[safeIdx]}
+                        alt={activeHotelModal.name}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => { (e.target as HTMLImageElement).src = imageMap.hotel; }}
+                        className="w-full h-full object-cover"
+                      />
+                      {htGallery.length > 1 && (
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
+                          <Camera className="w-3 h-3 text-emerald-300" />
+                          {safeIdx + 1} / {htGallery.length}
+                        </span>
+                      )}
+                    </div>
+                    {htGallery.length > 1 && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                        {htGallery.map((url, idx) => (
+                          <button
+                            key={`${url}-${idx}`}
+                            type="button"
+                            onClick={() => setModalPhotoIdx(idx)}
+                            className={`w-14 h-10 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
+                              safeIdx === idx ? 'border-emerald-500 opacity-100' : 'border-zinc-700 opacity-65 hover:opacity-100'
+                            }`}
+                          >
+                            <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {hotelTab === 'rooms' ? (
                 <>
                   {/* Room Categories */}
@@ -2201,7 +2257,7 @@ export default function MobileB2CHome({
                     </div>
                     <p className="text-[11px] text-zinc-300 leading-relaxed">
                       {activeHotelModal.termsAndConditions ||
-                        'Free cancellation up to 48 hours prior to check-in date. Malaysian Tourism Tax of RM10 per room per night applies to non-Malaysian passport holders payable at check-in.'}
+                        'Room availability verified BEFORE payment (RM 0 upfront inquiry). Strict No-Cancellation Policy once paid. Malaysian Tourism Tax of RM10 per room per night applies to non-Malaysian passport holders payable at check-in.'}
                     </p>
                   </div>
 
@@ -2241,21 +2297,24 @@ export default function MobileB2CHome({
               )}
             </div>
 
-            {/* Sticky Action Footer - 1-Click Instant Reserve */}
-            <div className="p-3.5 border-t border-zinc-800 bg-zinc-950 flex items-center justify-between gap-3 sticky bottom-0 z-30 shrink-0 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
-              <div>
-                <span className="text-[9px] text-zinc-400 block font-semibold">Total Price ({hotelNights} Nights)</span>
-                <div className="text-base font-black text-white">
+            {/* Sticky Action Footer - Check Room Availability First */}
+            <div className="p-3.5 border-t border-zinc-800 bg-zinc-950 flex flex-wrap items-center justify-between gap-3 sticky bottom-0 z-30 shrink-0 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
+              <div className="min-w-0">
+                <span className="text-[9px] text-zinc-400 block font-semibold">Estimated Total ({hotelNights} Nights)</span>
+                <div className="text-base font-black text-white tabular-nums">
                   {formatPrice((Number(activeHotelModal.roomCategories?.[hotelSelectedRoomIdx]?.price ?? activeHotelModal.price) || 0) * hotelNights)}
                 </div>
+                <span className="text-[9px] text-emerald-400 font-semibold block">
+                  Pay online after hotel confirms
+                </span>
               </div>
               <button
                 type="button"
                 onClick={handleInstantBookHotel}
-                className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs py-3 px-4 rounded-xl shadow-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                className="flex-1 min-w-[175px] bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs py-3 px-4 rounded-xl shadow-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <span>Reserve Room Now</span>
-                <ArrowRight className="w-4 h-4" />
+                <span>Check Room Availability</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
             </div>
           </div>
@@ -2333,6 +2392,45 @@ export default function MobileB2CHome({
 
             {/* Modal Body */}
             <div className="p-3.5 overflow-y-auto space-y-3.5 flex-1 text-xs">
+              {(() => {
+                const pkgGallery = resolveCatalogGallery(activePackageModal.image, activePackageModal.mediaUrls, imageMap, 'langkawi');
+                const safeIdx = Math.min(modalPhotoIdx, Math.max(0, pkgGallery.length - 1));
+                return (
+                  <div className="space-y-2">
+                    <div className="relative h-36 rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800">
+                      <img
+                        src={pkgGallery[safeIdx]}
+                        alt={activePackageModal.title}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => { (e.target as HTMLImageElement).src = imageMap.langkawi; }}
+                        className="w-full h-full object-cover"
+                      />
+                      {pkgGallery.length > 1 && (
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
+                          <Camera className="w-3 h-3 text-amber-300" />
+                          {safeIdx + 1} / {pkgGallery.length}
+                        </span>
+                      )}
+                    </div>
+                    {pkgGallery.length > 1 && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                        {pkgGallery.map((url, idx) => (
+                          <button
+                            key={`${url}-${idx}`}
+                            type="button"
+                            onClick={() => setModalPhotoIdx(idx)}
+                            className={`w-14 h-10 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
+                              safeIdx === idx ? 'border-emerald-500 opacity-100' : 'border-zinc-700 opacity-65 hover:opacity-100'
+                            }`}
+                          >
+                            <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {packageTab === 'itinerary' ? (
                 <>
                   {/* Date & Travelers selector */}
@@ -2413,7 +2511,7 @@ export default function MobileB2CHome({
                     </div>
                     <p className="text-[11px] text-zinc-300 leading-relaxed">
                       {activePackageModal.termsAndConditions ||
-                        'Includes twin-sharing accommodation, all stated excursions, and private airport transfers. Free cancellation up to 7 days prior to travel date.'}
+                        'Includes twin-sharing accommodation, all stated excursions, and private airport transfers. Strict No-Cancellation Policy once paid (30% package deposit or 100% full payment accepted).'}
                     </p>
                   </div>
 
@@ -2464,80 +2562,22 @@ export default function MobileB2CHome({
         </div>
       )}
 
-      {/* =====================================================================
-          INTERACTIVE LIGHTBOX SHEET 4: COMPLETED TRIP PHOTO / VIDEO & REVIEW
-      ===================================================================== */}
-      {activeReviewLightbox && (
-        <div
-          className="fixed inset-0 z-[90] flex flex-col justify-end bg-black/80 backdrop-blur-xs animate-fade-in"
-          onClick={() => setActiveReviewLightbox(null)}
-        >
-          <div
-            className="w-full bg-zinc-900 border-t border-zinc-700 rounded-t-3xl max-h-[88vh] flex flex-col overflow-hidden text-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="relative h-60 bg-black shrink-0">
-              {activeReviewLightbox.type === 'video' ? (
-                <video
-                  src={activeReviewLightbox.url}
-                  poster={activeReviewLightbox.posterUrl}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="w-full h-full object-contain"
-                />
-              ) : (
-                <img
-                  src={activeReviewLightbox.url}
-                  alt={activeReviewLightbox.experienceTitle}
-                  className="w-full h-full object-cover"
-                  referrerPolicy="no-referrer"
-                />
-              )}
-              <button
-                type="button"
-                onClick={() => setActiveReviewLightbox(null)}
-                className="absolute top-3 right-3 p-2 rounded-full bg-black/75 text-white hover:bg-black cursor-pointer"
-                aria-label="Close review"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-2.5 overflow-y-auto">
-              <div className="flex items-center justify-between text-[11px] font-bold">
-                <span className="text-emerald-400">{activeReviewLightbox.location}</span>
-                <span className="text-amber-400">
-                  {'★'.repeat(activeReviewLightbox.rating || 5)} Completed Trip
-                </span>
-              </div>
-              <h3 className="text-base font-extrabold text-white leading-snug">
-                {activeReviewLightbox.experienceTitle}
-              </h3>
-              <p className="text-xs text-zinc-300 leading-relaxed">
-                &ldquo;{activeReviewLightbox.caption}&rdquo;
-              </p>
-              <div className="text-[11px] text-zinc-400 pt-1">
-                Traveled by <strong className="text-white">{activeReviewLightbox.customerName}</strong> · {activeReviewLightbox.date}
-              </div>
-            </div>
-
-            <div className="p-3.5 border-t border-zinc-800 bg-zinc-950 flex items-center gap-2 shrink-0 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveReviewLightbox(null);
-                  onNavigate('/search');
-                }}
-                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs py-3 px-4 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <span>Book Similar Malaysia Package</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PackageQuickViewModal
+        pkg={quickViewPackage}
+        imageUrl={quickViewPackage ? resolveImage(quickViewPackage.image, 'langkawi') : ''}
+        galleryImages={
+          quickViewPackage
+            ? resolveCatalogGallery(quickViewPackage.image, quickViewPackage.mediaUrls, imageMap, 'langkawi')
+            : []
+        }
+        fallbackImageUrl={imageMap.kl}
+        displayPrice={quickViewPackage ? Number(quickViewPackage.base_price) || 0 : 0}
+        originalPrice={quickViewPackage?.original_price}
+        formatPrice={formatPrice}
+        onClose={() => setQuickViewPackage(null)}
+        onSelectBook={(p) => setActivePackageModal(p)}
+        onViewFullDetails={(p) => onNavigate('/package', { id: p.id })}
+      />
     </div>
   );
 }

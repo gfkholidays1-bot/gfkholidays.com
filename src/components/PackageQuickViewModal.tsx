@@ -1,0 +1,353 @@
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  MapPin,
+  Clock,
+  Star,
+  Calendar,
+  CheckCircle2,
+  FileText,
+  ArrowRight,
+  Flame,
+  Info,
+  Camera
+} from 'lucide-react';
+import { Package } from '../types';
+
+interface PackageQuickViewModalProps {
+  pkg: Package | null;
+  imageUrl: string;
+  galleryImages?: string[];
+  fallbackImageUrl?: string;
+  displayPrice: number;
+  originalPrice?: number;
+  formatPrice: (amount: number) => string;
+  onClose: () => void;
+  onSelectBook?: (pkg: Package) => void;
+  onViewFullDetails?: (pkg: Package) => void;
+}
+
+export default function PackageQuickViewModal({
+  pkg,
+  imageUrl,
+  galleryImages,
+  fallbackImageUrl,
+  displayPrice,
+  originalPrice,
+  formatPrice,
+  onClose,
+  onSelectBook,
+  onViewFullDetails
+}: PackageQuickViewModalProps) {
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+
+  useEffect(() => {
+    setActivePhotoIdx(0);
+  }, [pkg?.id]);
+
+  useEffect(() => {
+    if (!pkg) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pkg, onClose]);
+
+  if (!pkg) return null;
+
+  const durationDays = Math.max(1, Number(pkg.duration_days) || 1);
+  const nights = Math.max(0, durationDays - 1);
+  const safeOriginal = Number(originalPrice) || Math.round((Number(displayPrice) || 0) * 1.22);
+  const savingsPct =
+    safeOriginal > displayPrice && safeOriginal > 0
+      ? Math.max(5, Math.round(((safeOriginal - displayPrice) / safeOriginal) * 100))
+      : 0;
+
+  const itineraryPreview = Array.isArray(pkg.itinerary) ? pkg.itinerary.slice(0, 4) : [];
+  const remainingDaysCount =
+    Array.isArray(pkg.itinerary) && pkg.itinerary.length > 4 ? pkg.itinerary.length - 4 : 0;
+
+  const normalizedGallery =
+    Array.isArray(galleryImages) && galleryImages.length > 0
+      ? galleryImages
+      : [imageUrl].filter(Boolean);
+  const safePhotoIdx = Math.min(activePhotoIdx, Math.max(0, normalizedGallery.length - 1));
+  const activeHeroSrc = normalizedGallery[safePhotoIdx] || imageUrl;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="quick-view-package-title"
+      onClick={onClose}
+      className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-zinc-950/75 backdrop-blur-xs animate-fade-in"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-2xl bg-white rounded-t-3xl sm:rounded-3xl max-h-[90vh] flex flex-col overflow-hidden text-zinc-900 shadow-2xl border border-zinc-200/80"
+      >
+        {/* Top Hero Image Header */}
+        <div className="relative h-48 sm:h-56 bg-zinc-900 shrink-0 overflow-hidden">
+          <img
+            src={activeHeroSrc}
+            alt={pkg.title}
+            referrerPolicy="no-referrer"
+            onError={(e) => {
+              if (fallbackImageUrl) {
+                (e.target as HTMLImageElement).src = fallbackImageUrl;
+              }
+            }}
+            className="w-full h-full object-cover"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/35 to-zinc-950/20" />
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Quick View"
+            className="absolute top-3 right-3 min-w-[44px] min-h-[44px] rounded-full bg-zinc-950/65 hover:bg-zinc-950 text-white backdrop-blur-md border border-white/20 flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+
+          {pkg.trending && (
+            <span className="absolute top-3.5 left-3.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 text-zinc-950 text-[11px] font-extrabold shadow-xs">
+              <Flame className="w-3 h-3 shrink-0" />
+              Trending
+            </span>
+          )}
+
+          {normalizedGallery.length > 1 && (
+            <span className="absolute top-3.5 right-16 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-950/70 text-white text-[11px] font-bold backdrop-blur-md border border-white/15 tabular-nums">
+              <Camera className="w-3 h-3 text-emerald-300" />
+              {safePhotoIdx + 1} / {normalizedGallery.length}
+            </span>
+          )}
+
+          <div className="absolute bottom-3.5 left-4 right-4 sm:left-6 sm:right-6">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-200 font-semibold mb-1.5">
+              <span className="inline-flex items-center gap-1 text-emerald-300">
+                <MapPin className="w-3.5 h-3.5 shrink-0" />
+                {pkg.destination}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">
+                {durationDays}D / {nights}N
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 text-amber-300 tabular-nums">
+                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400 shrink-0" />
+                {pkg.rating || 4.9}
+              </span>
+            </div>
+            <h2
+              id="quick-view-package-title"
+              className="text-lg sm:text-xl font-black text-white leading-snug tracking-tight line-clamp-2"
+            >
+              {pkg.title}
+            </h2>
+          </div>
+        </div>
+
+        {/* Gallery Thumbnail Strip (when package has multiple photos) */}
+        {normalizedGallery.length > 1 && (
+          <div className="px-4 sm:px-6 py-2.5 bg-zinc-50 border-b border-zinc-200 flex items-center gap-2 overflow-x-auto shrink-0">
+            {normalizedGallery.map((url, idx) => (
+              <button
+                key={`${url}-${idx}`}
+                type="button"
+                onClick={() => setActivePhotoIdx(idx)}
+                className={`w-16 h-11 rounded-lg overflow-hidden shrink-0 border-2 transition-all cursor-pointer bg-zinc-200 ${
+                  safePhotoIdx === idx
+                    ? 'border-emerald-600 opacity-100'
+                    : 'border-zinc-200 opacity-70 hover:opacity-100'
+                }`}
+              >
+                <img
+                  src={url}
+                  alt={`${pkg.title} photo ${idx + 1}`}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    if (fallbackImageUrl) {
+                      (e.target as HTMLImageElement).src = fallbackImageUrl;
+                    }
+                  }}
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Scrollable Summary Content */}
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-5 flex-1">
+          {/* Overview Description */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                Package Summary
+              </span>
+              {savingsPct > 0 && (
+                <span className="text-[11px] font-extrabold text-amber-700 tabular-nums">
+                  Save {savingsPct}% Direct Operator Rate
+                </span>
+              )}
+            </div>
+            <p className="text-xs sm:text-sm text-zinc-600 leading-relaxed">
+              {pkg.description ||
+                'Curated private tour with vetted Malaysian hotel accommodations, airport transfers, and guided sightseeing.'}
+            </p>
+          </div>
+
+          {/* Key Specs Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-zinc-50 border border-zinc-200/80 rounded-2xl p-3.5 text-xs">
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                Duration
+              </span>
+              <span className="font-bold text-zinc-900 inline-flex items-center gap-1 mt-0.5 tabular-nums">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                {durationDays} {durationDays === 1 ? 'Day' : 'Days'} / {nights}N
+              </span>
+            </div>
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                Destination
+              </span>
+              <span className="font-bold text-zinc-900 inline-flex items-center gap-1 mt-0.5 truncate max-w-full">
+                <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="truncate">{pkg.destination}</span>
+              </span>
+            </div>
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                Category
+              </span>
+              <span className="font-bold text-zinc-900 block mt-0.5 truncate">
+                {pkg.category || 'Packages'}
+              </span>
+            </div>
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                Schedule
+              </span>
+              <span className="font-bold text-zinc-900 inline-flex items-center gap-1 mt-0.5 truncate max-w-full">
+                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="truncate">{pkg.timings || 'Daily Departures'}</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Itinerary Snapshot */}
+          {itineraryPreview.length > 0 && (
+            <div>
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-zinc-800 mb-2.5">
+                Itinerary Highlights
+              </h3>
+              <div className="space-y-2">
+                {itineraryPreview.map((day, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200/75"
+                  >
+                    <span className="w-6 h-6 rounded-full bg-zinc-900 text-white text-[11px] font-extrabold flex items-center justify-center shrink-0 tabular-nums mt-0.5">
+                      {day.day || idx + 1}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h4 className="text-xs font-bold text-zinc-900 leading-snug">{day.title}</h4>
+                      <p className="text-[11px] text-zinc-600 mt-0.5 line-clamp-2 leading-relaxed">
+                        {day.activities}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+                {remainingDaysCount > 0 && (
+                  <p className="text-[11px] font-semibold text-zinc-500 pl-1">
+                    + {remainingDaysCount} more {remainingDaysCount === 1 ? 'day' : 'days'} covered in full itinerary
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Inclusions & Notes */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200/80">
+              <h4 className="font-extrabold text-emerald-950 flex items-center gap-1.5 mb-1">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                Key Inclusions
+              </h4>
+              <p className="text-[11px] text-emerald-900/90 leading-relaxed line-clamp-3">
+                {pkg.instructions ||
+                  'Includes airport transfers, hotel accommodations, daily breakfast, licensed English-speaking guide, and sightseeing entry.'}
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200/80">
+              <h4 className="font-extrabold text-zinc-900 flex items-center gap-1.5 mb-1">
+                {pkg.childPolicy ? (
+                  <Info className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
+                )}
+                {pkg.childPolicy ? 'Child & Travel Policy' : 'Booking Terms'}
+              </h4>
+              <p className="text-[11px] text-zinc-600 leading-relaxed line-clamp-3">
+                {pkg.childPolicy ||
+                  pkg.importantInfo ||
+                  pkg.termsAndConditions ||
+                  'Instant booking confirmation. Free rescheduling or cancellation up to 7 days prior to departure.'}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Sticky Footer Actions */}
+        <div className="bg-zinc-50 border-t border-zinc-200 px-4 sm:px-6 py-3.5 pb-[calc(0.9rem+env(safe-area-inset-bottom,0px))] flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="tabular-nums">
+            {safeOriginal > displayPrice && (
+              <span className="text-[11px] text-zinc-400 line-through block leading-none">
+                {formatPrice(safeOriginal)}
+              </span>
+            )}
+            <div className="text-lg sm:text-xl font-black text-zinc-950 leading-tight mt-0.5">
+              {formatPrice(Number(displayPrice) || 0)}
+              <span className="text-xs font-medium text-zinc-500"> / pax</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 ml-auto">
+            {onViewFullDetails && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onViewFullDetails(pkg);
+                }}
+                className="px-3.5 py-2.5 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold cursor-pointer transition-colors whitespace-nowrap"
+              >
+                Full Details
+              </button>
+            )}
+            {onSelectBook && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSelectBook(pkg);
+                }}
+                className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm cursor-pointer inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <span>Select &amp; Book</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

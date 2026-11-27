@@ -15,6 +15,7 @@ import {
   DEFAULT_SCENIC_HERO_VIDEO
 } from '../lib/videoStorage';
 import { HOME_SECTIONS, HOME_SECTION_EVENT, scrollToHomeSection } from '../lib/homeSections';
+import { evaluateCatalogSearch } from '../lib/smartSearchEngine';
 import {
   Package,
   Ticket,
@@ -45,7 +46,6 @@ import {
   Building,
   Building2,
   Ticket as TicketIcon,
-  Wrench,
   Play,
   ChevronLeft,
   ChevronRight,
@@ -62,12 +62,18 @@ import {
   Waves,
   Plane,
   Flame,
-  Globe
+  Globe,
+  Eye,
+  Users,
+  Sparkles
 } from 'lucide-react';
 import MobileB2CHome from './MobileB2CHome';
 import PartnerAllianceSection from './PartnerAllianceSection';
 import FlightFinderSection from './FlightFinderSection';
+import PackageQuickViewModal from './PackageQuickViewModal';
+import CardPhotoCarousel from './CardPhotoCarousel';
 import { useCurrencyRate } from '../lib/currency';
+import { resolveCatalogGallery } from '../lib/photoStorage';
 
 interface MalaysiaHomeProps {
   packages: Package[];
@@ -98,7 +104,7 @@ export default function MalaysiaHome({
   onRequestLogin,
   onSubmitFlightInquiry
 }: MalaysiaHomeProps) {
-  const { formatPrice } = useCurrencyRate();
+  const { formatPrice, geoInfo } = useCurrencyRate();
   const settings: GlobalSettings = {
     ...DEFAULT_GLOBAL_SETTINGS,
     ...globalSettings,
@@ -123,9 +129,17 @@ export default function MalaysiaHome({
         : DEFAULT_AVAILABLE_FLIGHTS
   };
 
-  // Hero state
+  // Hero state (Discover step: Origin Country, Destination/Query, Duration, Travellers)
   const [heroSearch, setHeroSearch] = useState('');
   const [heroCategory, setHeroCategory] = useState<'all' | 'packages' | 'tickets' | 'hotels' | 'transport'>('all');
+  const [heroOrigin, setHeroOrigin] = useState<string>(() => {
+    const code = (geoInfo?.countryCode || 'IN').toUpperCase();
+    if (code === 'MY') return 'Malaysia';
+    if (code === 'SG') return 'Singapore';
+    return 'India';
+  });
+  const [heroDuration, setHeroDuration] = useState<string>('ALL');
+  const [heroPax, setHeroPax] = useState<number>(2);
   const heroVideoRef = useRef<HTMLVideoElement>(null);
 
   const isExpressHost = (): boolean =>
@@ -447,14 +461,28 @@ export default function MalaysiaHome({
 
   const handleHeroSearchSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    const searchPayload = {
+      query: heroSearch,
+      duration: heroDuration,
+      originCountry: heroOrigin,
+      pax: heroPax,
+      fromExplore: true
+    };
     if (heroCategory === 'tickets') {
-      onNavigate('/tickets', { query: heroSearch });
+      onNavigate('/tickets', searchPayload);
     } else if (heroCategory === 'hotels') {
-      onNavigate('/hotels', { query: heroSearch });
+      onNavigate('/hotels', searchPayload);
     } else if (heroCategory === 'transport') {
-      onNavigate('/transport', { query: heroSearch });
+      onNavigate('/transport', searchPayload);
+    } else if (heroSearch.trim()) {
+      const smartEval = evaluateCatalogSearch(
+        heroSearch,
+        { packages, tickets, hotels, transport },
+        'packages'
+      );
+      onNavigate(smartEval.bestRoute, searchPayload);
     } else {
-      onNavigate('/search', { query: heroSearch });
+      onNavigate('/search', searchPayload);
     }
   };
 
@@ -512,6 +540,7 @@ export default function MalaysiaHome({
     matchesQuickCategory(`${h.name} ${h.cat} ${h.location || ''} ${h.instructions || ''}`)
   );
   const filteredHotels = categoryMatchedHotels.length > 0 ? categoryMatchedHotels : baseHotels;
+  const [quickViewPackage, setQuickViewPackage] = useState<Package | null>(null);
 
   // Marquee class computation based on Admin Portal settings
   const speed = settings.mediaAnimationSpeed || 'normal';
@@ -730,59 +759,126 @@ export default function MalaysiaHome({
           {/* Interactive Malaysia Experience & Package Search Bar */}
           <form
             onSubmit={handleHeroSearchSubmit}
-            className="bg-white p-2.5 rounded-2xl shadow-2xl max-w-4xl w-full grid grid-cols-1 md:grid-cols-12 gap-2 border border-zinc-200/80"
+            className="bg-white p-2.5 rounded-2xl shadow-2xl max-w-5xl w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 border border-zinc-200/80"
           >
-            <div className="md:col-span-6 flex items-center px-4 py-3 bg-zinc-50 rounded-xl border border-zinc-200/60">
-              <Search className="text-emerald-700 w-5 h-5 mr-3 shrink-0" />
-              <div className="w-full">
+            <div className="sm:col-span-2 lg:col-span-4 flex items-center px-3.5 py-2.5 bg-zinc-50 rounded-xl border border-zinc-200/60 min-w-0">
+              <Search className="text-emerald-700 w-4 h-4 mr-2.5 shrink-0" />
+              <div className="w-full min-w-0">
                 <label className="block text-[11px] font-bold text-zinc-500">
-                  Destination or Activity in Malaysia
+                  Destination or Activity
                 </label>
                 <input
                   type="text"
                   value={heroSearch}
                   onChange={(e) => setHeroSearch(e.target.value)}
-                  placeholder="Langkawi yacht, Petronas Twin Towers, Sabah, Genting..."
+                  placeholder="Kuala Lumpur, Genting, Langkawi..."
                   className="w-full focus:outline-none text-zinc-900 bg-transparent text-sm font-bold placeholder-zinc-400"
                 />
               </div>
             </div>
 
-            <div className="md:col-span-3 flex items-center px-4 py-3 bg-zinc-50 rounded-xl border border-zinc-200/60">
-              <Compass className="text-emerald-700 w-5 h-5 mr-3 shrink-0" />
-              <div className="w-full">
+            <div className="lg:col-span-2 flex items-center px-3 py-2.5 bg-zinc-50 rounded-xl border border-zinc-200/60 min-w-0">
+              <Globe className="text-emerald-700 w-4 h-4 mr-2 shrink-0" />
+              <div className="w-full min-w-0">
                 <label className="block text-[11px] font-bold text-zinc-500">
-                  Experience Category
+                  Travelling From
                 </label>
                 <select
-                  value={heroCategory}
-                  onChange={(e) => setHeroCategory(e.target.value as any)}
-                  className="w-full focus:outline-none text-zinc-900 bg-transparent text-sm font-bold cursor-pointer"
+                  value={heroOrigin}
+                  onChange={(e) => setHeroOrigin(e.target.value)}
+                  className="w-full focus:outline-none text-zinc-900 bg-transparent text-xs font-bold cursor-pointer truncate"
                 >
-                  <option value="all">All Malaysia</option>
-                  <option value="packages">Tour Packages</option>
-                  <option value="tickets">Attraction Passes</option>
-                  <option value="hotels">Contracted Hotels</option>
-                  <option value="transport">Private Transfers</option>
+                  <option value="India">India (DEL/BOM)</option>
+                  <option value="Singapore">Singapore</option>
+                  <option value="Malaysia">Malaysia</option>
+                  <option value="UAE">UAE / Dubai</option>
+                  <option value="United Kingdom">United Kingdom</option>
+                  <option value="Australia">Australia</option>
                 </select>
               </div>
             </div>
 
-            <div className="md:col-span-3 flex">
+            <div className="lg:col-span-2 flex items-center px-3 py-2.5 bg-zinc-50 rounded-xl border border-zinc-200/60 min-w-0">
+              <Compass className="text-emerald-700 w-4 h-4 mr-2 shrink-0" />
+              <div className="w-full min-w-0">
+                <label className="block text-[11px] font-bold text-zinc-500">
+                  Duration
+                </label>
+                <select
+                  value={heroDuration}
+                  onChange={(e) => setHeroDuration(e.target.value)}
+                  className="w-full focus:outline-none text-zinc-900 bg-transparent text-xs font-bold cursor-pointer"
+                >
+                  <option value="ALL">Any Duration</option>
+                  <option value="1-3">1–3 Days</option>
+                  <option value="4-5">4–5 Days</option>
+                  <option value="6+">6+ Days</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-2 flex items-center px-3 py-2.5 bg-zinc-50 rounded-xl border border-zinc-200/60 min-w-0">
+              <Users className="text-emerald-700 w-4 h-4 mr-2 shrink-0" />
+              <div className="w-full min-w-0">
+                <label className="block text-[11px] font-bold text-zinc-500">
+                  Type &amp; Pax
+                </label>
+                <div className="flex items-center gap-1 min-w-0">
+                  <select
+                    value={heroCategory}
+                    onChange={(e) => setHeroCategory(e.target.value as any)}
+                    className="w-full min-w-0 focus:outline-none text-zinc-900 bg-transparent text-xs font-bold cursor-pointer truncate"
+                  >
+                    <option value="all">Packages</option>
+                    <option value="tickets">Tickets</option>
+                    <option value="hotels">Hotels</option>
+                    <option value="transport">Transfers</option>
+                  </select>
+                  <select
+                    value={heroPax}
+                    onChange={(e) => setHeroPax(Number(e.target.value))}
+                    aria-label="Travelers count"
+                    className="focus:outline-none text-emerald-800 bg-emerald-100/70 rounded px-1 py-0.5 text-xs font-extrabold cursor-pointer tabular-nums shrink-0"
+                  >
+                    {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => (
+                      <option key={n} value={n}>{n}P</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-2 flex">
               <button
                 type="submit"
-                className="w-full bg-emerald-700 hover:bg-emerald-800 text-white px-6 py-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="w-full bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-2.5 rounded-xl font-sans font-bold text-xs leading-tight text-center flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
-                <span>{settings.heroPrimaryCta || 'Search Malaysia'}</span>
-                <ArrowRight className="w-4 h-4" />
+                <span className="text-center">{settings.heroPrimaryCta || 'Search'}</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
               </button>
             </div>
           </form>
 
-          {/* Quick Malaysia Destination Filter Buttons */}
-          <div className="mt-6 flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-zinc-300 mr-1">
-              Trending Locations:
+          {/* Popular 5-Day India -> Malaysia Holiday Preset + Trending Destinations */}
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                onNavigate('/search', {
+                  query: '',
+                  duration: '4-5',
+                  originCountry: 'India',
+                  pax: 2,
+                  presetLabel: '5-Day Malaysia Holiday from India'
+                })
+              }
+              className="px-3.5 py-1.5 rounded-lg text-xs font-extrabold bg-amber-400 hover:bg-amber-300 text-zinc-950 transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>5-Day Malaysia Holiday from India</span>
+            </button>
+            <span className="text-xs font-semibold text-zinc-300 ml-1">
+              Locations:
             </span>
             {malaysiaLocations.slice(1).map((loc) => (
               <button
@@ -889,13 +985,13 @@ export default function MalaysiaHome({
             <button
               type="button"
               onClick={() => onNavigate('/search', { category: 'Packages' })}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-amber-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px]"
+              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-amber-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
             >
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
                 <Palmtree className="w-5 h-5 stroke-[2.2]" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-amber-800 transition-colors leading-snug">
+                <h3 className="text-sm font-black text-zinc-950 group-hover:text-amber-800 transition-colors leading-snug truncate">
                   Day Out &amp; Packages
                 </h3>
                 <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
@@ -909,13 +1005,13 @@ export default function MalaysiaHome({
             <button
               type="button"
               onClick={() => onNavigate('/hotels')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-emerald-500/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px]"
+              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-emerald-500/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
             >
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
                 <Building2 className="w-5 h-5 stroke-[2.2]" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-emerald-800 transition-colors leading-snug">
+                <h3 className="text-sm font-black text-zinc-950 group-hover:text-emerald-800 transition-colors leading-snug truncate">
                   Hotels &amp; Stays
                 </h3>
                 <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
@@ -929,13 +1025,13 @@ export default function MalaysiaHome({
             <button
               type="button"
               onClick={() => onNavigate('/search', { query: 'Dining' })}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-rose-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px]"
+              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-rose-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
             >
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-rose-500 to-pink-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
                 <UtensilsCrossed className="w-5 h-5 stroke-[2.2]" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-rose-800 transition-colors leading-snug">
+                <h3 className="text-sm font-black text-zinc-950 group-hover:text-rose-800 transition-colors leading-snug truncate">
                   Restaurants
                 </h3>
                 <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
@@ -949,13 +1045,13 @@ export default function MalaysiaHome({
             <button
               type="button"
               onClick={() => onNavigate('/tickets')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-purple-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px]"
+              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-purple-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
             >
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-purple-600 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
                 <TicketIcon className="w-5 h-5 stroke-[2.2]" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-purple-800 transition-colors leading-snug">
+                <h3 className="text-sm font-black text-zinc-950 group-hover:text-purple-800 transition-colors leading-snug truncate">
                   Sightseeing &amp; Attractions
                 </h3>
                 <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
@@ -969,13 +1065,13 @@ export default function MalaysiaHome({
             <button
               type="button"
               onClick={() => onNavigate('/transport')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-blue-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px]"
+              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-blue-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
             >
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-cyan-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
                 <Car className="w-5 h-5 stroke-[2.2]" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-blue-800 transition-colors leading-snug">
+                <h3 className="text-sm font-black text-zinc-950 group-hover:text-blue-800 transition-colors leading-snug truncate">
                   Transport Services
                 </h3>
                 <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
@@ -989,13 +1085,13 @@ export default function MalaysiaHome({
             <button
               type="button"
               onClick={() => onNavigate('/cruises')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-teal-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px]"
+              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-teal-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
             >
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-teal-500 to-cyan-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
                 <Waves className="w-5 h-5 stroke-[2.2]" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-teal-800 transition-colors leading-snug">
+                <h3 className="text-sm font-black text-zinc-950 group-hover:text-teal-800 transition-colors leading-snug truncate">
                   Cruises
                 </h3>
                 <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
@@ -1009,13 +1105,13 @@ export default function MalaysiaHome({
             <button
               type="button"
               onClick={() => onNavigate('/flights')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-sky-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px]"
+              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-sky-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
             >
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-600 to-blue-700 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
                 <Plane className="w-5 h-5 stroke-[2.2]" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-sky-800 transition-colors leading-snug">
+                <h3 className="text-sm font-black text-zinc-950 group-hover:text-sky-800 transition-colors leading-snug truncate">
                   Flights
                 </h3>
                 <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
@@ -1029,13 +1125,13 @@ export default function MalaysiaHome({
             <button
               type="button"
               onClick={() => onNavigate('/marketplaces')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-emerald-500/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px]"
+              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-emerald-500/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
             >
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
                 <Globe className="w-5 h-5 stroke-[2.2]" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-emerald-800 transition-colors leading-snug">
+                <h3 className="text-sm font-black text-zinc-950 group-hover:text-emerald-800 transition-colors leading-snug truncate">
                   Marketplace Booking
                 </h3>
                 <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
@@ -1296,25 +1392,24 @@ export default function MalaysiaHome({
                     className="bg-white rounded-2xl border border-zinc-200/90 overflow-hidden hover:border-emerald-600/60 transition-all cursor-pointer group flex flex-col justify-between"
                   >
                     <div>
-                      <div className="relative h-52 overflow-hidden bg-zinc-900">
-                        <img
-                          src={img}
-                          alt={pkg.title}
-                          referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            const target = e.target as HTMLImageElement;
-                            target.src = imageMap.kl;
-                          }}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
+                      <CardPhotoCarousel
+                        primaryImage={pkg.image}
+                        mediaUrls={pkg.mediaUrls}
+                        imageMap={imageMap}
+                        fallbackKey="langkawi"
+                        alt={pkg.title}
+                        className="h-52 bg-zinc-900"
+                        imgClassName="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        accentColorClass="text-emerald-300"
+                      >
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent pointer-events-none" />
                         {pkg.trending && (
                           <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 text-zinc-950 text-[11px] font-extrabold">
                             <Flame className="w-3 h-3 shrink-0" />
                             Trending
                           </span>
                         )}
-                        <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-white font-semibold">
+                        <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-white font-semibold pointer-events-none">
                           <span className="flex items-center truncate">
                             <MapPin className="w-3.5 h-3.5 mr-1 text-emerald-400 shrink-0" />
                             <span className="truncate">{pkg.destination}</span>
@@ -1323,14 +1418,14 @@ export default function MalaysiaHome({
                             {pkg.duration_days} {pkg.duration_days === 1 ? 'Day' : 'Days'}
                           </span>
                         </div>
-                      </div>
+                      </CardPhotoCarousel>
 
                       <div className="p-5">
                         {/* Unboxed clean metadata */}
                         <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-500 mb-1.5 tabular-nums">
                           <span className="font-bold text-amber-700">Tour Package</span>
                           <span aria-hidden="true">·</span>
-                          <span>★ {pkg.rating || 4.9} ({pkg.reviews || 210})</span>
+                          <span>★ {pkg.rating || 4.9}</span>
                           <span aria-hidden="true">·</span>
                           <span className="text-emerald-700 font-bold">Save {savingsPct}%</span>
                         </div>
@@ -1345,19 +1440,32 @@ export default function MalaysiaHome({
                       </div>
                     </div>
 
-                    <div className="px-5 pb-5 pt-3 border-t border-zinc-100 flex items-end justify-between">
-                      <div>
-                        <span className="text-[11px] text-zinc-400 line-through block tabular-nums">
+                    <div className="px-5 pb-5 pt-3 border-t border-zinc-100 flex flex-col gap-3">
+                      <div className="min-w-0">
+                        <span className="text-[11px] text-zinc-400 line-through block tabular-nums truncate">
                           {formatPrice(origPrice || 0)}
                         </span>
-                        <div className="text-lg font-extrabold text-zinc-950 tabular-nums leading-none">
+                        <div className="text-lg font-extrabold text-zinc-950 tabular-nums leading-tight truncate">
                           {formatPrice(displayPrice || 0)}
                           <span className="text-xs font-normal text-zinc-500"> / pax</span>
                         </div>
                       </div>
-                      <span className="text-xs font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform inline-flex items-center whitespace-nowrap">
-                        Book Now <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                      </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setQuickViewPackage(pkg);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 hover:border-emerald-600/50 text-zinc-800 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                          <span>Quick View</span>
+                        </button>
+                        <span className="text-xs font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform inline-flex items-center whitespace-nowrap">
+                          Book Now <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                        </span>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1408,38 +1516,37 @@ export default function MalaysiaHome({
                   className="bg-zinc-50/70 hover:bg-white rounded-2xl border border-zinc-200/90 overflow-hidden hover:border-purple-600/60 transition-all cursor-pointer group flex flex-col justify-between"
                 >
                   <div>
-                    <div className="relative h-52 overflow-hidden bg-zinc-900">
-                      <img
-                        src={img}
-                        alt={tk.name}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          const target = e.target as HTMLImageElement;
-                          target.src = imageMap.petronas;
-                        }}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
+                    <CardPhotoCarousel
+                      primaryImage={tk.image}
+                      mediaUrls={tk.mediaUrls}
+                      imageMap={imageMap}
+                      fallbackKey="petronas"
+                      alt={tk.name}
+                      className="h-52 bg-zinc-900"
+                      imgClassName="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      accentColorClass="text-purple-300"
+                    >
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent pointer-events-none" />
                       {tk.trending && (
                         <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 text-zinc-950 text-[11px] font-extrabold">
                           <Flame className="w-3 h-3 shrink-0" />
                           Trending
                         </span>
                       )}
-                      <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-white font-semibold">
+                      <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-white font-semibold pointer-events-none">
                         <span className="flex items-center truncate">
                           <MapPin className="w-3.5 h-3.5 mr-1 text-amber-400 shrink-0" />
                           <span className="truncate">{tk.location || 'Kuala Lumpur, Malaysia'}</span>
                         </span>
                         <span className="shrink-0 ml-2 text-emerald-300">Instant E-Ticket</span>
                       </div>
-                    </div>
+                    </CardPhotoCarousel>
 
                     <div className="p-5 bg-white">
                       <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-500 mb-1.5 tabular-nums">
                         <span className="font-bold text-purple-700">Attraction Pass</span>
                         <span aria-hidden="true">·</span>
-                        <span>★ {tk.rating || 4.8} ({tk.reviews || 340})</span>
+                        <span>★ {tk.rating || 4.8}</span>
                       </div>
 
                       <h3 className="text-[15px] font-bold text-zinc-900 group-hover:text-emerald-700 transition-colors line-clamp-2 leading-snug">
@@ -1452,17 +1559,17 @@ export default function MalaysiaHome({
                     </div>
                   </div>
 
-                  <div className="px-5 pb-5 pt-3 bg-white border-t border-zinc-100 flex items-end justify-between">
-                    <div>
+                  <div className="px-5 pb-5 pt-3 bg-white border-t border-zinc-100 flex flex-wrap items-end justify-between gap-2">
+                    <div className="min-w-0">
                       <span className="text-[11px] text-zinc-400 line-through block tabular-nums">
                         {formatPrice(origPrice || 0)}
                       </span>
-                      <div className="text-lg font-extrabold text-zinc-950 tabular-nums leading-none">
+                      <div className="text-lg font-extrabold text-zinc-950 tabular-nums leading-tight">
                         {formatPrice(displayPrice || 0)}
                         <span className="text-xs font-normal text-zinc-500"> / ticket</span>
                       </div>
                     </div>
-                    <span className="text-xs font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform inline-flex items-center whitespace-nowrap">
+                    <span className="text-xs font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform inline-flex items-center whitespace-nowrap shrink-0">
                       Get Pass <ArrowRight className="w-3.5 h-3.5 ml-1" />
                     </span>
                   </div>
@@ -1527,32 +1634,31 @@ export default function MalaysiaHome({
                 className="bg-white rounded-2xl border border-zinc-200/90 overflow-hidden hover:border-emerald-600/60 transition-all cursor-pointer group flex flex-col justify-between"
               >
                 <div>
-                  <div className="relative h-44 bg-zinc-900 overflow-hidden">
-                    <img
-                      src={img}
-                      alt={ht.name}
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        const target = e.target as HTMLImageElement;
-                        target.src = imageMap.hotel;
-                      }}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                  <CardPhotoCarousel
+                    primaryImage={ht.image}
+                    mediaUrls={ht.mediaUrls}
+                    imageMap={imageMap}
+                    fallbackKey="hotel"
+                    alt={ht.name}
+                    className="h-44 bg-zinc-900"
+                    imgClassName="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                    accentColorClass="text-emerald-300"
+                  >
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
                     {ht.trending && (
                       <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 text-zinc-950 text-[11px] font-extrabold">
                         <Flame className="w-3 h-3 shrink-0" />
                         Trending
                       </span>
                     )}
-                    <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-white font-semibold">
+                    <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-white font-semibold pointer-events-none">
                       <span className="flex items-center truncate">
                         <Building className="w-3.5 h-3.5 mr-1 text-amber-400 shrink-0" />
                         <span className="truncate">{ht.location || 'Kuala Lumpur'}</span>
                       </span>
                       <span className="text-amber-300 shrink-0 ml-2">{ht.cat}</span>
                     </div>
-                  </div>
+                  </CardPhotoCarousel>
 
                   <div className="p-5">
                     <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-500 mb-1.5 tabular-nums">
@@ -1573,18 +1679,18 @@ export default function MalaysiaHome({
                   </div>
                 </div>
 
-                <div className="px-5 pb-5 pt-3 border-t border-zinc-100 flex items-end justify-between">
-                  <div>
+                <div className="px-5 pb-5 pt-3 border-t border-zinc-100 flex flex-wrap items-end justify-between gap-2">
+                  <div className="min-w-0">
                     <span className="text-[11px] text-zinc-400 line-through block tabular-nums">
                       {formatPrice(origPrice)}
                     </span>
-                    <div className="text-lg font-extrabold text-zinc-950 tabular-nums leading-none">
+                    <div className="text-lg font-extrabold text-zinc-950 tabular-nums leading-tight">
                       {formatPrice(displayPrice)}
                       <span className="text-xs font-normal text-zinc-500"> / night</span>
                     </div>
                   </div>
-                  <span className="text-xs font-bold text-emerald-700 inline-flex items-center whitespace-nowrap">
-                    Book Stay <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                  <span className="text-xs font-bold text-emerald-700 inline-flex items-center whitespace-nowrap shrink-0">
+                    Check Availability <ArrowRight className="w-3.5 h-3.5 ml-1" />
                   </span>
                 </div>
               </div>
@@ -1599,12 +1705,6 @@ export default function MalaysiaHome({
               className="hover:text-emerald-700 flex items-center gap-1.5 cursor-pointer"
             >
               <Car className="w-4 h-4 text-indigo-600" /> View All {transport.length} Private Transfer Routes
-            </button>
-            <button
-              onClick={() => onNavigate('/ctfu-builder')}
-              className="hover:text-emerald-700 flex items-center gap-1.5 cursor-pointer"
-            >
-              <Wrench className="w-4 h-4 text-amber-600" /> Custom Malaysia Itinerary Builder
             </button>
           </div>
 
@@ -1626,7 +1726,7 @@ export default function MalaysiaHome({
             <p className="text-xs font-mono font-bold uppercase tracking-widest text-emerald-700 mb-1">
               Destination Directory Across Peninsular &amp; East Malaysia
             </p>
-            <h2 className="text-2xl sm:text-4xl font-black text-zinc-950 tracking-tight leading-tight">
+            <h2 className="text-2xl sm:text-4xl font-sans font-extrabold text-zinc-950 tracking-tight leading-tight">
               Explore Malaysia by Destination &amp; Starting Price
             </h2>
           </div>
@@ -1640,46 +1740,46 @@ export default function MalaysiaHome({
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {destinationSpotlights.map((dest, idx) => (
-            <div
-              key={dest.name}
-              onClick={() => {
-                setSelectedLocation(dest.filterKey);
-                scrollToDesktopSection('packages', HOME_SECTIONS.packages);
-              }}
-              className={`group relative rounded-2xl overflow-hidden cursor-pointer border border-zinc-200 bg-zinc-900 ${
-                idx === 0 || idx === 3 ? 'md:col-span-2 h-72' : 'col-span-1 h-72'
-              }`}
-            >
-              <img
-                src={dest.image}
-                alt={dest.name}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-85"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/35 to-transparent" />
-              <div className="absolute inset-0 p-6 flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-zinc-200 font-semibold">
-                  <span>{dest.region}</span>
-                  <span className="tabular-nums">{dest.countLabel}</span>
-                </div>
-                <div>
-                  <h3 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
-                    {dest.name}
-                  </h3>
-                  <p className="text-xs sm:text-sm text-zinc-300 mt-1 max-w-lg">
-                    {dest.tagline}
-                  </p>
-                  <div className="mt-4 pt-3 border-t border-white/15 flex items-center justify-between">
-                    <span className="text-xs text-emerald-300 font-bold tabular-nums">
-                      Activities &amp; Packages from {formatPrice(dest.fromPrice)}
-                    </span>
-                    <span className="text-xs font-bold text-white inline-flex items-center group-hover:translate-x-1 transition-transform">
-                      View Experiences <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                    </span>
+              <div
+                key={dest.name}
+                onClick={() => {
+                  setSelectedLocation(dest.filterKey);
+                  scrollToDesktopSection('packages', HOME_SECTIONS.packages);
+                }}
+                className={`group relative rounded-2xl overflow-hidden cursor-pointer border border-zinc-200 bg-zinc-900 min-h-[18rem] sm:h-72 ${
+                  idx === 0 || idx === 3 ? 'md:col-span-2' : 'col-span-1'
+                }`}
+              >
+                <img
+                  src={dest.image}
+                  alt={dest.name}
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-85"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/40 to-transparent" />
+                <div className="relative z-10 h-full min-h-[18rem] sm:min-h-0 p-5 sm:p-6 flex flex-col justify-between gap-4">
+                  <div className="flex items-center justify-between gap-2 text-xs text-zinc-200 font-semibold min-w-0">
+                    <span className="truncate">{dest.region}</span>
+                    <span className="tabular-nums shrink-0">{dest.countLabel}</span>
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight break-words">
+                      {dest.name}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-zinc-300 mt-1 max-w-lg line-clamp-2">
+                      {dest.tagline}
+                    </p>
+                    <div className="mt-4 pt-3 border-t border-white/15 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-emerald-300 font-bold tabular-nums">
+                        Activities &amp; Packages from {formatPrice(dest.fromPrice)}
+                      </span>
+                      <span className="text-xs font-bold text-white inline-flex items-center group-hover:translate-x-1 transition-transform shrink-0">
+                        View Experiences <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
           ))}
         </div>
       </section>
@@ -1761,13 +1861,10 @@ export default function MalaysiaHome({
                       </>
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-transparent to-transparent" />
-                    <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-zinc-200 font-semibold">
+                    <div className="bottom-3 left-4 right-4 absolute flex items-center justify-between text-xs text-zinc-200 font-semibold">
                       <span className="flex items-center truncate">
                         <MapPin className="w-3.5 h-3.5 mr-1 text-emerald-400 shrink-0" />
                         <span className="truncate">{item.location}</span>
-                      </span>
-                      <span className="text-amber-400 tabular-nums shrink-0 ml-2">
-                        {'★'.repeat(item.rating || 5)}
                       </span>
                     </div>
                   </div>
@@ -1833,8 +1930,6 @@ export default function MalaysiaHome({
                     <div>
                       <div className="flex items-center gap-2 text-xs text-emerald-400 font-bold mb-3">
                         <span>{currentItem.type === 'video' ? 'Featured Guest Video' : 'Featured Guest Photo'}</span>
-                        <span>·</span>
-                        <span className="text-amber-400">{'★'.repeat(currentItem.rating || 5)}</span>
                       </div>
                       <h3 className="text-2xl font-extrabold text-white mb-4">
                         {currentItem.experienceTitle}
@@ -2021,28 +2116,28 @@ export default function MalaysiaHome({
                 href={soc.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="group bg-white hover:bg-zinc-50 rounded-2xl p-6 border border-zinc-200/90 hover:border-emerald-600/60 transition-all flex flex-col justify-between"
+                className="group bg-white hover:bg-zinc-50 rounded-2xl p-5 border border-zinc-200/90 hover:border-emerald-600/60 transition-all flex flex-col justify-between min-w-0 overflow-hidden"
               >
-                <div>
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-sm font-extrabold text-zinc-950">
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <span className="text-sm font-extrabold text-zinc-950 truncate">
                       {soc.platform}
                     </span>
-                    <ExternalLink className="w-4 h-4 text-zinc-400 group-hover:text-emerald-700 transition-colors" />
+                    <ExternalLink className="w-4 h-4 text-zinc-400 group-hover:text-emerald-700 transition-colors shrink-0" />
                   </div>
                   <div className="text-xs font-bold text-emerald-700 mb-2 truncate">
                     {soc.handle}
                   </div>
-                  <p className="text-xs text-zinc-500 leading-relaxed">
+                  <p className="text-xs text-zinc-500 leading-relaxed line-clamp-3 break-words">
                     {soc.highlightText}
                   </p>
                 </div>
 
-                <div className="mt-5 pt-3 border-t border-zinc-100 flex items-center justify-between text-xs">
-                  <span className="font-extrabold text-zinc-900 tabular-nums">
+                <div className="mt-5 pt-3 border-t border-zinc-100 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-extrabold text-zinc-900 tabular-nums truncate min-w-0">
                     {soc.followers}
                   </span>
-                  <span className="font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform">
+                  <span className="font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform shrink-0 whitespace-nowrap">
                     Connect →
                   </span>
                 </div>
@@ -2097,8 +2192,8 @@ export default function MalaysiaHome({
             <div className="p-6 sm:p-8 text-white">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-400 font-bold mb-2">
                 <span>{activeLightboxMedia.location}</span>
-                <span className="text-amber-400">
-                  {'★'.repeat(activeLightboxMedia.rating || 5)} Verified Traveler Moment
+                <span className="text-zinc-400">
+                  Verified Traveler Moment
                 </span>
               </div>
               <h3 className="text-xl font-extrabold text-white mb-2">
@@ -2134,6 +2229,29 @@ export default function MalaysiaHome({
         settings={settings}
         onNavigate={onNavigate}
         variant="desktop"
+      />
+
+      <PackageQuickViewModal
+        pkg={quickViewPackage}
+        imageUrl={quickViewPackage ? resolveImage(quickViewPackage.image, 'langkawi') : ''}
+        galleryImages={
+          quickViewPackage
+            ? resolveCatalogGallery(quickViewPackage.image, quickViewPackage.mediaUrls, imageMap, 'langkawi')
+            : []
+        }
+        fallbackImageUrl={imageMap.kl}
+        displayPrice={
+          quickViewPackage
+            ? currentAgent
+              ? Math.round((Number(quickViewPackage.base_price) || 0) * (1 - (Number(currentAgent.commission) || 0) / 100))
+              : Number(quickViewPackage.base_price) || 0
+            : 0
+        }
+        originalPrice={quickViewPackage?.original_price}
+        formatPrice={formatPrice}
+        onClose={() => setQuickViewPackage(null)}
+        onSelectBook={(p) => onNavigate('/package', { id: p.id })}
+        onViewFullDetails={(p) => onNavigate('/package', { id: p.id })}
       />
       </div>
     </div>

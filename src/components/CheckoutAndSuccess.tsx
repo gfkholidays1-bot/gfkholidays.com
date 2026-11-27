@@ -1,22 +1,40 @@
-import React, { useState, useEffect } from 'react';
-import { Agent, Booking } from '../types';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Agent,
+  Booking,
+  BookingCustomisations,
+  GlobalSettings,
+  PaymentPlan,
+  PricingBreakdown
+} from '../types';
 import {
   useCurrencyRate,
   SupportedCurrency,
   CURRENCY_ORDER,
-  SUPPORTED_CURRENCIES,
-  formatCurrencyValue
+  SUPPORTED_CURRENCIES
 } from '../lib/currency';
 import {
+  calculateTripPricing,
+  getTicketPolicyBadge,
+  isCompletePackageProduct,
+  isHotelProduct,
+  isInstantVoucherProduct,
+  requiresAvailabilityCheckFirst,
+  validatePromoCode
+} from '../lib/pricing';
+import { getGfkUniversalTermsSections } from '../lib/legalTerms';
+import { downloadInvoicePdf, formatMyr, resolveInvoiceModel } from '../lib/invoicePdf';
+import { OfficialVoucherCard } from './TripVoucherCenter';
+import {
   ShieldCheck,
-  Users,
   CheckCircle,
   ArrowLeft,
-  Calendar,
-  Clock,
   CreditCard,
-  Lock,
-  Globe
+  Tag,
+  FileText,
+  X,
+  ExternalLink,
+  ChevronDown
 } from 'lucide-react';
 
 export interface StripeCheckoutMeta {
@@ -24,31 +42,56 @@ export interface StripeCheckoutMeta {
   xeRate: number;
   chargedAmount: number;
   chargedAmountInr: number;
+  paymentPlan: PaymentPlan;
+  pricingBreakdown: PricingBreakdown;
+  arrangementNote?: string;
+  customisations?: BookingCustomisations;
+  adults?: number;
+  children?: number;
+  infants?: number;
+  originCountry?: string;
+  durationDays?: number;
+  optionName?: string;
+  isHotelAvailabilityRequest?: boolean;
+  isAvailabilityInquiry?: boolean;
 }
 
 interface CheckoutFormProps {
   product: any;
   pax: number;
+  adults?: number;
+  children?: number;
+  infants?: number;
+  originCountry?: string;
+  durationDays?: number;
   date: string;
   timeSlot?: string;
   optionName?: string;
   displayPrice: number;
   total: number;
   commission: number;
+  customisations?: BookingCustomisations;
+  pricingBreakdown?: PricingBreakdown;
   userRole: 'guest' | 'customer' | 'agent' | 'admin';
   currentUser: Agent | null;
   bookingEmail?: string;
   flightsEmail?: string;
   assignedDeskEmail?: string;
   serviceHierarchyLabel?: string;
+  bankAccountName?: string;
+  bankPartner?: string;
+  bankAccountNumber?: string;
+  stripeFeePercent?: number;
+  stripeGrossUpEnabled?: boolean;
   onConfirm: (
     clientName: string,
     email: string,
     phone: string,
-    paymentMethod: 'stripe' | 'credit',
+    paymentMethod: 'stripe' | 'credit' | 'bank_transfer',
     stripeMeta: StripeCheckoutMeta
   ) => void | Promise<void>;
   onCancel: () => void;
+  onOpenFullTerms?: () => void;
   backLabel?: string;
   showToast: (msg: string) => void;
 }
@@ -56,26 +99,34 @@ interface CheckoutFormProps {
 export function CheckoutForm({
   product,
   pax,
+  adults = Math.max(1, pax || 1),
+  children = 0,
+  infants = 0,
+  originCountry = 'India',
+  durationDays,
   date,
   timeSlot = 'Standard Admission Hour',
   optionName,
   displayPrice,
   total,
   commission,
+  customisations,
+  pricingBreakdown: initialBreakdown,
   userRole,
   currentUser,
-  bookingEmail = 'booking@gfkholidays.com',
-  flightsEmail = 'flights@gfkholidays.com',
-  assignedDeskEmail,
-  serviceHierarchyLabel,
+  bankAccountName = 'GFK HOLIDAYS SDN BHD',
+  bankPartner = 'Maybank',
+  bankAccountNumber = '5141 2345 6789',
+  stripeFeePercent = 8,
+  stripeGrossUpEnabled = true,
   onConfirm,
   onCancel,
+  onOpenFullTerms,
   backLabel = 'Back',
   showToast
 }: CheckoutFormProps) {
   const {
     currency: detectedCurrency,
-    geoInfo,
     getEffectiveRateFor,
     convertToCurrencyExact,
     formatExact,
@@ -86,12 +137,24 @@ export function CheckoutForm({
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'stripe' | 'credit'>('stripe');
+
+  // Payment Method & Plan
+  const [paymentMethod, setPaymentMethod] = useState<'stripe' | 'credit' | 'bank_transfer'>('stripe');
+  const [paymentPlan, setPaymentPlan] = useState<PaymentPlan>('full');
+  const [arrangementNote, setArrangementNote] = useState('');
+
+  // Promo Code state (collapsed by default to keep summary compact)
+  const [showPromo, setShowPromo] = useState(false);
+  const [promoInput, setPromoInput] = useState('');
+  const [appliedPromoCode, setAppliedPromoCode] = useState('');
+  const [promoFeedback, setPromoFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
   const [paymentCurrency, setPaymentCurrency] = useState<SupportedCurrency>(detectedCurrency || 'INR');
   const [hasCustomCurrencyChoice, setHasCustomCurrencyChoice] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [showTermsModal, setShowTermsModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Sync payment currency to resolved visitor region unless customer manually picked another currency (e.g. USD)
   useEffect(() => {
     if (!hasCustomCurrencyChoice && detectedCurrency) {
       setPaymentCurrency(detectedCurrency);
@@ -99,16 +162,146 @@ export function CheckoutForm({
   }, [detectedCurrency, hasCustomCurrencyChoice]);
 
   const productTitle = product?.title || product?.name || 'Selected Travel Service';
-  const safeTotalMyr = Number(total) || 0;
-  const safeUnitMyr = Number(displayPrice || product?.base_price || product?.price || 0);
+  const effectiveNights =
+    customisations?.nights ??
+    (Number(product?.duration_days) > 1 ? Number(product.duration_days) - 1 : 0);
+  const effectiveRooms = customisations?.rooms ?? Math.max(1, Math.ceil((adults + children * 0.5) / 2));
+
+  const isCompletePackage = isCompletePackageProduct(product);
+  const isHotelInquiry = isHotelProduct(product);
+  const isAvailabilityInquiry = requiresAvailabilityCheckFirst(product);
+  const isInstantVoucher = isInstantVoucherProduct(product);
+  const ticketPolicy = getTicketPolicyBadge(product);
+  const activityTermsText = (product?.termsAndConditions || '').trim();
+
+  // Enforce: 30% Deposit is strictly allowed ONLY on Complete Holiday Packages
+  useEffect(() => {
+    if (!isCompletePackage && paymentPlan === 'deposit_30') {
+      setPaymentPlan('full');
+    }
+  }, [isCompletePackage, paymentPlan]);
+
+  const baseFareForCalc =
+    initialBreakdown?.baseAmountMyr !== undefined
+      ? initialBreakdown.baseAmountMyr
+      : Number(total) || 0;
+
+  const stripeQuoteBreakdown = useMemo(
+    () =>
+      calculateTripPricing({
+        baseAmountMyr: baseFareForCalc,
+        hotelUpgradeMyr: initialBreakdown?.hotelUpgradeMyr || 0,
+        addonsTotalMyr: initialBreakdown?.addonsTotalMyr || 0,
+        transportTotalMyr: initialBreakdown?.transportTotalMyr || 0,
+        nights: effectiveNights,
+        rooms: effectiveRooms,
+        originCountry: customisations?.originCountry || originCountry,
+        isHotelStay: isHotelInquiry,
+        promoCode: appliedPromoCode || undefined,
+        paymentPlan: isCompletePackage && paymentPlan === 'deposit_30' ? 'deposit_30' : 'full',
+        paymentMethod: 'stripe',
+        includeTaxes: initialBreakdown ? true : isHotelInquiry,
+        stripeFeePercent,
+        stripeGrossUpEnabled
+      }),
+    [
+      baseFareForCalc,
+      initialBreakdown,
+      effectiveNights,
+      effectiveRooms,
+      customisations?.originCountry,
+      originCountry,
+      isHotelInquiry,
+      isCompletePackage,
+      appliedPromoCode,
+      paymentPlan,
+      stripeFeePercent,
+      stripeGrossUpEnabled
+    ]
+  );
+
+  const computedBreakdown = useMemo(() => {
+    const resolvedPlan: PaymentPlan = isAvailabilityInquiry
+      ? 'full'
+      : paymentMethod === 'bank_transfer'
+      ? 'approved_arrangement'
+      : isCompletePackage && paymentMethod === 'stripe' && paymentPlan === 'deposit_30'
+      ? 'deposit_30'
+      : 'full';
+
+    return calculateTripPricing({
+      baseAmountMyr: baseFareForCalc,
+      hotelUpgradeMyr: initialBreakdown?.hotelUpgradeMyr || 0,
+      addonsTotalMyr: initialBreakdown?.addonsTotalMyr || 0,
+      transportTotalMyr: initialBreakdown?.transportTotalMyr || 0,
+      nights: effectiveNights,
+      rooms: effectiveRooms,
+      originCountry: customisations?.originCountry || originCountry,
+      isHotelStay: isHotelInquiry,
+      promoCode: appliedPromoCode || undefined,
+      paymentPlan: resolvedPlan,
+      paymentMethod: isAvailabilityInquiry ? 'stripe' : paymentMethod,
+      includeTaxes: initialBreakdown ? true : isHotelInquiry,
+      stripeFeePercent,
+      stripeGrossUpEnabled
+    });
+  }, [
+    baseFareForCalc,
+    initialBreakdown,
+    isAvailabilityInquiry,
+    isHotelInquiry,
+    isCompletePackage,
+    paymentMethod,
+    paymentPlan,
+    effectiveNights,
+    effectiveRooms,
+    customisations?.originCountry,
+    originCountry,
+    appliedPromoCode,
+    stripeFeePercent,
+    stripeGrossUpEnabled
+  ]);
+
+  const safeGrandTotalMyr = computedBreakdown.grandTotalMyr;
+  const payableNowMyr = isAvailabilityInquiry
+    ? 0
+    : paymentMethod === 'bank_transfer'
+    ? safeGrandTotalMyr
+    : computedBreakdown.payableNowMyr;
 
   const activeCurrencyMeta = SUPPORTED_CURRENCIES[paymentCurrency] || SUPPORTED_CURRENCIES.INR;
   const effectivePayRate = getEffectiveRateFor(paymentCurrency);
-  const exactPayableAmount = convertToCurrencyExact(safeTotalMyr, paymentCurrency);
-  const exactUnitAmount = convertToCurrencyExact(safeUnitMyr, paymentCurrency);
-  const exactInrEquivalent = toInrExact(safeTotalMyr);
-  const formattedPayable = formatExact(exactPayableAmount, paymentCurrency);
+  const exactGrandAmount = convertToCurrencyExact(safeGrandTotalMyr, paymentCurrency);
+  const exactPayableAmount = convertToCurrencyExact(payableNowMyr, paymentCurrency);
+  const exactUnitAmount = convertToCurrencyExact(
+    Number(displayPrice || product?.base_price || product?.price || 0),
+    paymentCurrency
+  );
+  const exactInrEquivalent = toInrExact(payableNowMyr);
+
+  const formattedGrandTotal = formatExact(exactGrandAmount, paymentCurrency);
+  const formattedPayableNow = formatExact(exactPayableAmount, paymentCurrency);
   const formattedUnit = formatExact(exactUnitAmount, paymentCurrency);
+
+  const conciseClauses = useMemo(
+    () => getGfkUniversalTermsSections({ stripeFeePercent }),
+    [stripeFeePercent]
+  );
+
+  const handleApplyPromo = () => {
+    const res = validatePromoCode(promoInput);
+    if (!res.valid) {
+      setAppliedPromoCode('');
+      setPromoFeedback({
+        ok: false,
+        text: 'Invalid code. Try MYTRULYASIA or DIRECTHOTEL.'
+      });
+      return;
+    }
+    setAppliedPromoCode(res.normalizedCode);
+    setPromoFeedback({ ok: true, text: `${res.normalizedCode}: ${res.label}` });
+    showToast(`Promo ${res.normalizedCode} applied!`);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,11 +309,15 @@ export function CheckoutForm({
       showToast('Please fill out all mandatory traveler fields');
       return;
     }
+    if (!acceptedTerms) {
+      showToast('Please tick the Terms & Conditions checkbox to proceed.');
+      return;
+    }
 
     if (userRole === 'agent' && currentUser && paymentMethod === 'credit') {
-      if (currentUser.wallet.credit < safeTotalMyr) {
+      if (currentUser.wallet.credit < safeGrandTotalMyr) {
         showToast(
-          `Insufficient credit balance. You need RM ${safeTotalMyr} but have RM ${currentUser.wallet.credit}`
+          `Insufficient credit balance. You need RM ${safeGrandTotalMyr} but have RM ${currentUser.wallet.credit}`
         );
         return;
       }
@@ -129,143 +326,250 @@ export function CheckoutForm({
     setSubmitting(true);
     try {
       const leadName = `${firstName.trim()} ${lastName.trim()}`;
-      await onConfirm(leadName, email.trim(), phone.trim(), paymentMethod, {
-        currency: paymentCurrency,
-        xeRate: effectivePayRate,
-        chargedAmount: exactPayableAmount,
-        chargedAmountInr: exactInrEquivalent
-      });
+      const chosenPlan: PaymentPlan =
+        paymentMethod === 'bank_transfer'
+          ? 'approved_arrangement'
+          : isCompletePackage && paymentMethod === 'stripe' && paymentPlan === 'deposit_30'
+          ? 'deposit_30'
+          : 'full';
+
+      await onConfirm(
+        leadName,
+        email.trim(),
+        phone.trim(),
+        isAvailabilityInquiry ? 'stripe' : paymentMethod,
+        {
+          currency: paymentCurrency,
+          xeRate: effectivePayRate,
+          chargedAmount: isAvailabilityInquiry || paymentMethod === 'bank_transfer' ? 0 : exactPayableAmount,
+          chargedAmountInr: isAvailabilityInquiry || paymentMethod === 'bank_transfer' ? 0 : exactInrEquivalent,
+          paymentPlan: isAvailabilityInquiry ? 'full' : chosenPlan,
+          pricingBreakdown: computedBreakdown,
+          arrangementNote: arrangementNote.trim() || undefined,
+          customisations,
+          adults,
+          children,
+          infants,
+          originCountry: customisations?.originCountry || originCountry,
+          durationDays,
+          optionName,
+          isHotelAvailabilityRequest: isAvailabilityInquiry,
+          isAvailabilityInquiry
+        }
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-8 pb-16 animate-fade-in w-full font-sans text-zinc-900">
-      {/* Top Back Bar & Header */}
-      <div className="mb-6">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-600 hover:text-zinc-950 bg-white hover:bg-zinc-100 border border-zinc-200 px-3.5 py-2 rounded-xl transition-colors cursor-pointer mb-3"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>{backLabel}</span>
-        </button>
-
-        <h1 className="text-xl sm:text-2xl font-extrabold text-zinc-950 tracking-tight">
-          Stripe Checkout &amp; Booking Confirmation
-        </h1>
-        <p className="text-sm text-zinc-500 mt-1">
-          Localized for {geoInfo.countryName || geoInfo.countryCode || 'your region'} ({detectedCurrency}). Switch payment currency below if you prefer to settle in USD or another currency.
-        </p>
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-3 sm:pt-5 pb-10 animate-fade-in w-full font-sans text-zinc-900">
+      {/* Compact Header Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex items-center gap-1 text-xs font-bold text-zinc-600 hover:text-zinc-950 bg-white hover:bg-zinc-100 border border-zinc-200 px-3 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>{backLabel}</span>
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-extrabold text-zinc-950 tracking-tight truncate">
+              {isAvailabilityInquiry
+                ? 'Inquiry Submission · Payment Bypassed'
+                : isInstantVoucher
+                ? 'Instant E-Voucher Checkout'
+                : 'Complete Booking & Payment'}
+            </h1>
+          </div>
+        </div>
+        <span className="text-xs font-medium text-zinc-500 hidden sm:inline">
+          {isAvailabilityInquiry
+            ? 'Availability check required first — RM 0 is charged today'
+            : `Settled in MYR via Stripe Malaysia (${paymentCurrency} view)`}
+        </span>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Trip Summary Column (Top on Mobile, Right Sticky on Desktop) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Summary Column */}
         <div className="lg:col-span-5 order-first lg:order-last">
-          <div className="bg-white p-5 sm:p-6 rounded-2xl border border-zinc-200 lg:sticky lg:top-24 shadow-xs space-y-4">
-            <div className="flex items-start justify-between gap-3 border-b border-zinc-100 pb-3.5">
-              <div>
-                <span className="text-xs font-bold text-emerald-700 uppercase tracking-wide block">
-                  {serviceHierarchyLabel || product?.category || 'Malaysia Experience'}
-                </span>
-                <h2 className="text-base font-extrabold text-zinc-950 leading-snug mt-0.5">
-                  {productTitle}
-                </h2>
-                {optionName && (
-                  <p className="text-xs font-semibold text-zinc-500 mt-1">{optionName}</p>
-                )}
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 lg:sticky lg:top-20 shadow-xs space-y-3">
+            <div className="border-b border-zinc-100 pb-3 space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide text-emerald-700">
+                <span>{product?.category || 'Malaysia Experience'}</span>
+                {isInstantVoucher && <span>Instant E-Voucher</span>}
               </div>
+              <h2 className="text-sm sm:text-base font-extrabold text-zinc-950 leading-snug">
+                {productTitle}
+              </h2>
+              <p className="text-xs text-zinc-500">
+                {date} · {timeSlot} · {pax} Pax · From {customisations?.originCountry || originCountry}
+                {optionName ? ` · ${optionName}` : ''}
+                {customisations?.hotelTierLabel
+                  ? ` · ${customisations.hotelName || customisations.hotelTierLabel}`
+                  : ''}
+              </p>
             </div>
 
-            <div className="space-y-2.5 text-sm text-zinc-600">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 text-zinc-500">
-                  <Calendar className="w-4 h-4 text-emerald-700 shrink-0" />
-                  <span>Travel Date</span>
-                </span>
-                <span className="font-bold text-zinc-900">{date}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 text-zinc-500">
-                  <Clock className="w-4 h-4 text-emerald-700 shrink-0" />
-                  <span>Schedule</span>
-                </span>
-                <span className="font-bold text-zinc-900">{timeSlot}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 text-zinc-500">
-                  <Users className="w-4 h-4 text-emerald-700 shrink-0" />
-                  <span>Travelers</span>
-                </span>
-                <span className="font-bold text-zinc-900">
-                  {pax} {pax === 1 ? 'Traveler' : 'Travelers'}
-                </span>
-              </div>
+            {/* Collapsible Promo Code */}
+            <div>
+              {!showPromo && !appliedPromoCode ? (
+                <button
+                  type="button"
+                  onClick={() => setShowPromo(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                  <span>Have a promo code?</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={promoInput}
+                      onChange={(e) => setPromoInput(e.target.value)}
+                      placeholder="Promo code (e.g. MYTRULYASIA)"
+                      className="flex-1 px-2.5 py-1.5 bg-zinc-50 border border-zinc-200 rounded-lg text-xs font-bold uppercase text-zinc-900 outline-none focus:border-emerald-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyPromo}
+                      className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white rounded-lg text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                  {promoFeedback && (
+                    <p className={`text-[11px] font-semibold ${promoFeedback.ok ? 'text-emerald-700' : 'text-rose-600'}`}>
+                      {promoFeedback.text}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* Clean Itemized Settlement Summary */}
-            <div className="border-t border-zinc-100 pt-3.5 space-y-2 text-sm">
-              <div className="flex justify-between text-zinc-500">
-                <span>
-                  Base Rate ({pax} &times; {formattedUnit})
-                </span>
-                <span className="font-semibold text-zinc-900 tabular-nums">
-                  {formattedPayable}
+            {/* Compact Price Breakdown */}
+            <div className="border-t border-zinc-100 pt-3 space-y-1.5 text-xs">
+              <div className="flex justify-between text-zinc-600">
+                <span>Base Fare ({pax} pax · {formattedUnit}/adult)</span>
+                <span className="font-bold text-zinc-900 tabular-nums">
+                  {formatExact(convertToCurrencyExact(computedBreakdown.baseAmountMyr, paymentCurrency), paymentCurrency)}
                 </span>
               </div>
-
+              {computedBreakdown.hotelUpgradeMyr > 0 && (
+                <div className="flex justify-between text-zinc-600">
+                  <span>Hotel Upgrade ({customisations?.rooms || 1}R &times; {customisations?.nights || 1}N)</span>
+                  <span className="font-bold text-zinc-900 tabular-nums">
+                    +{formatExact(convertToCurrencyExact(computedBreakdown.hotelUpgradeMyr, paymentCurrency), paymentCurrency)}
+                  </span>
+                </div>
+              )}
+              {computedBreakdown.addonsTotalMyr > 0 && (
+                <div className="flex justify-between text-zinc-600">
+                  <span>Add-Ons ({customisations?.activities?.length || 0})</span>
+                  <span className="font-bold text-zinc-900 tabular-nums">
+                    +{formatExact(convertToCurrencyExact(computedBreakdown.addonsTotalMyr, paymentCurrency), paymentCurrency)}
+                  </span>
+                </div>
+              )}
+              {computedBreakdown.transportTotalMyr > 0 && (
+                <div className="flex justify-between text-zinc-600">
+                  <span>Private Transfer</span>
+                  <span className="font-bold text-zinc-900 tabular-nums">
+                    +{formatExact(convertToCurrencyExact(computedBreakdown.transportTotalMyr, paymentCurrency), paymentCurrency)}
+                  </span>
+                </div>
+              )}
+              {computedBreakdown.discountAmountMyr > 0 && (
+                <div className="flex justify-between text-emerald-700 font-bold">
+                  <span>Promo ({computedBreakdown.promoCode})</span>
+                  <span className="tabular-nums">
+                    -{formatExact(convertToCurrencyExact(computedBreakdown.discountAmountMyr, paymentCurrency), paymentCurrency)}
+                  </span>
+                </div>
+              )}
+              {computedBreakdown.tourismTaxMyr > 0 && (
+                <div className="flex justify-between text-zinc-500">
+                  <span>Malaysia Tourism Tax</span>
+                  <span className="font-semibold text-zinc-800 tabular-nums">
+                    {formatExact(convertToCurrencyExact(computedBreakdown.tourismTaxMyr, paymentCurrency), paymentCurrency)}
+                  </span>
+                </div>
+              )}
+              {computedBreakdown.sstAndFeesMyr > 0 && (
+                <div className="flex justify-between text-zinc-500">
+                  <span>SST &amp; Handling (6%)</span>
+                  <span className="font-semibold text-zinc-800 tabular-nums">
+                    {formatExact(convertToCurrencyExact(computedBreakdown.sstAndFeesMyr, paymentCurrency), paymentCurrency)}
+                  </span>
+                </div>
+              )}
+              {(computedBreakdown.stripeFeeMyr || 0) > 0 ? (
+                <div className="flex justify-between text-zinc-500">
+                  <span>Stripe Card &amp; FX ({computedBreakdown.stripeFeePercent ?? stripeFeePercent}%)</span>
+                  <span className="font-semibold text-zinc-800 tabular-nums">
+                    +{formatExact(convertToCurrencyExact(computedBreakdown.stripeFeeMyr || 0, paymentCurrency), paymentCurrency)}
+                  </span>
+                </div>
+              ) : (
+                !isAvailabilityInquiry && (
+                  <div className="flex justify-between text-emerald-700 font-semibold">
+                    <span>Stripe Fee (Bank Transfer)</span>
+                    <span>Waived</span>
+                  </div>
+                )
+              )}
               {userRole === 'agent' && commission > 0 && (
                 <div className="flex justify-between text-emerald-700 font-semibold">
-                  <span>B2B Net Discount Included</span>
+                  <span>B2B Net Margin</span>
                   <span>Applied</span>
                 </div>
               )}
 
-              <div className="pt-3 border-t border-zinc-200 flex justify-between items-baseline">
-                <div>
-                  <span className="text-sm font-bold text-zinc-900 block">
-                    Amount to Pay via Stripe
+              <div className="pt-2.5 border-t border-zinc-200 flex justify-between items-baseline gap-2">
+                <div className="min-w-0">
+                  <span className="text-xs font-extrabold text-zinc-950 block">
+                    {isAvailabilityInquiry
+                      ? 'Due Today'
+                      : paymentMethod === 'bank_transfer'
+                      ? 'Total Agreed'
+                      : isCompletePackage && paymentMethod === 'stripe' && paymentPlan === 'deposit_30'
+                      ? 'Pay Today (30% Deposit)'
+                      : 'Total Payable Now'}
                   </span>
-                  <span className="text-[11px] text-zinc-500">
-                    Settled in {activeCurrencyMeta.label}
+                  <span className="text-[11px] text-zinc-500 block">
+                    {isAvailabilityInquiry ? `Est. ${formattedGrandTotal} · ` : ''}
+                    {activeCurrencyMeta.label}
                   </span>
+                  {!isAvailabilityInquiry && isCompletePackage && paymentMethod === 'stripe' && paymentPlan === 'deposit_30' && (
+                    <span className="text-[11px] font-bold text-indigo-700 block tabular-nums">
+                      Balance {formatExact(convertToCurrencyExact(computedBreakdown.balanceDueMyr, paymentCurrency), paymentCurrency)} due 7d prior
+                    </span>
+                  )}
                 </div>
-                <span className="text-2xl font-black text-zinc-950 tracking-tight tabular-nums">
-                  {formattedPayable}
+                <span className="text-2xl font-black text-zinc-950 tracking-tight tabular-nums shrink-0">
+                  {isAvailabilityInquiry
+                    ? formatExact(0, paymentCurrency)
+                    : formattedPayableNow}
                 </span>
               </div>
             </div>
-
-            {userRole === 'agent' && currentUser && (
-              <div className="bg-zinc-50 border border-zinc-200 rounded-xl px-3.5 py-2.5 text-xs text-zinc-600 flex items-center justify-between">
-                <span className="font-semibold">
-                  {paymentMethod === 'credit' ? 'Wallet Balance After:' : 'Payment Gateway:'}
-                </span>
-                <span className="font-bold text-indigo-700">
-                  {paymentMethod === 'credit'
-                    ? `RM ${((Number(currentUser?.wallet?.credit) || 0) - safeTotalMyr).toLocaleString()}`
-                    : `Stripe (${paymentCurrency})`}
-                </span>
-              </div>
-            )}
           </div>
         </div>
 
         {/* Left Form Column */}
         <div className="lg:col-span-7 order-last lg:order-first">
-          <form onSubmit={handleSubmit} className="space-y-5">
-            {/* Traveler Contact Details */}
-            <div className="bg-white p-5 sm:p-6 rounded-2xl border border-zinc-200 shadow-xs space-y-4">
-              <h3 className="text-base font-extrabold text-zinc-950 flex items-center gap-2">
-                <Users className="w-4 h-4 text-emerald-700" />
-                <span>Lead Traveler Details</span>
-              </h3>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {/* Compact 2x2 Traveler Details */}
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+              <h3 className="text-sm font-extrabold text-zinc-950">Lead Traveler Details</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-zinc-700 mb-1.5">
+                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">
                     First Name *
                   </label>
                   <input
@@ -273,12 +577,12 @@ export function CheckoutForm({
                     type="text"
                     value={firstName}
                     onChange={(e) => setFirstName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 transition-colors"
-                    placeholder="e.g. Isveen"
+                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
+                    placeholder="First name"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-zinc-700 mb-1.5">
+                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">
                     Last Name *
                   </label>
                   <input
@@ -286,186 +590,415 @@ export function CheckoutForm({
                     type="text"
                     value={lastName}
                     onChange={(e) => setLastName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 transition-colors"
-                    placeholder="e.g. Kaur"
+                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
+                    placeholder="Last name"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-zinc-700 mb-1.5">
-                    Email Address (for Voucher &amp; Stripe Receipt) *
+                <div>
+                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">
+                    Email (E-Voucher &amp; Receipt) *
                   </label>
                   <input
                     required
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 transition-colors"
+                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
                     placeholder="name@example.com"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-zinc-700 mb-1.5">
-                    Mobile / WhatsApp Number *
+                <div>
+                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">
+                    Mobile / WhatsApp *
                   </label>
                   <input
                     required
                     type="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 transition-colors"
+                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
                     placeholder="+91 98765 43210"
                   />
                 </div>
               </div>
             </div>
 
-            {/* Stripe-Only Settlement Card with Final Checkout Currency Conversion */}
-            <div className="bg-white p-5 sm:p-6 rounded-2xl border border-zinc-200 shadow-xs space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-base font-extrabold text-zinc-950 flex items-center gap-2">
-                  <CreditCard className="w-4 h-4 text-indigo-600" />
-                  <span>Payment Method &amp; Checkout Currency</span>
-                </h3>
-                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
-                  <Lock className="w-3 h-3" />
-                  <span>Stripe Secured</span>
-                </span>
-              </div>
-
-              {/* Optional Final Payment Currency Selector (USD, INR, MYR, SGD, GBP, EUR, AED, AUD) */}
-              {paymentMethod === 'stripe' && (
-                <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3.5 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-extrabold text-zinc-800 flex items-center gap-1.5">
-                      <Globe className="w-3.5 h-3.5 text-emerald-700" />
-                      <span>Select Payment Currency (Stripe Checkout)</span>
-                    </label>
-                    <span className="text-[11px] font-semibold text-zinc-500">
-                      Auto-detected: {detectedCurrency}
+            {/* Payment Method OR Payment Bypassed (Availability Verification First) */}
+            {isAvailabilityInquiry ? (
+              <div className="bg-emerald-50/70 p-4 sm:p-5 rounded-2xl border border-emerald-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-emerald-950 flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>
+                      {isHotelInquiry
+                        ? 'Payment Step Bypassed · Hotel Availability Check First'
+                        : 'Payment Step Bypassed · Availability Check Required'}
                     </span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {CURRENCY_ORDER.map((code) => {
-                      const meta = SUPPORTED_CURRENCIES[code];
-                      const active = paymentCurrency === code;
-                      return (
-                        <button
-                          key={code}
-                          type="button"
-                          onClick={() => {
-                            setPaymentCurrency(code);
-                            setHasCustomCurrencyChoice(true);
-                          }}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                              : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-400'
-                          }`}
-                        >
-                          {meta.symbol.trim()} {code}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="text-[11px] text-zinc-500">
-                    Your booking total is automatically converted to <strong>{activeCurrencyMeta.label}</strong> ({formattedPayable}) for settlement on Stripe.
-                  </p>
+                  </h3>
+                  <span className="text-xs font-extrabold text-emerald-800">RM 0 Charged Now</span>
                 </div>
-              )}
-
-              <div className={userRole === 'agent' ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : 'grid grid-cols-1 gap-3'}>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('stripe')}
-                  className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex items-start justify-between gap-3 ${
-                    paymentMethod === 'stripe'
-                      ? 'border-indigo-600 bg-indigo-50/50 text-zinc-950'
-                      : 'border-zinc-200 hover:bg-zinc-50 bg-white text-zinc-600'
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <CreditCard
-                      className={`w-4 h-4 mt-0.5 shrink-0 ${
-                        paymentMethod === 'stripe' ? 'text-indigo-700' : 'text-zinc-400'
-                      }`}
-                    />
-                    <div>
-                      <p className="text-xs font-extrabold text-zinc-950">
-                        Pay Online via Stripe ({paymentCurrency})
-                      </p>
-                      <p className="text-xs text-zinc-600 mt-0.5">
-                        Cards, International Visa / Mastercard, &amp; Stripe Checkout ({formattedPayable})
-                      </p>
-                    </div>
+                <p className="text-xs text-emerald-900 leading-relaxed">
+                  No payment is taken at checkout. Submitting creates an <strong>Inquiry Submitted</strong> record for{' '}
+                  <strong>{productTitle}</strong>. Once our operations team confirms availability, they trigger a direct payment link for your Booking ID.
+                </p>
+                <input
+                  type="text"
+                  value={arrangementNote}
+                  onChange={(e) => setArrangementNote(e.target.value)}
+                  placeholder={
+                    isHotelInquiry
+                      ? 'Optional: bed type, connecting room, or late check-in note'
+                      : 'Optional: preferred entry slot or special timing request'
+                  }
+                  className="w-full px-3 py-2 bg-white border border-emerald-200 rounded-xl text-xs font-medium text-zinc-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+            ) : (
+              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-zinc-950">Payment Method</h3>
+                    <p className="text-[11px] text-zinc-500">
+                      {isCompletePackage
+                        ? '30% deposit or full settlement'
+                        : isInstantVoucher
+                        ? `Instant E-Voucher · ${ticketPolicy.validityLabel} · ${ticketPolicy.resaleLabel}`
+                        : '100% online settlement or bank transfer'}
+                    </p>
                   </div>
-                  <span className="text-xs font-black text-indigo-700 tabular-nums shrink-0">
-                    {formattedPayable}
-                  </span>
-                </button>
 
-                {userRole === 'agent' && (
+                  {/* Inline Segmented Currency Control */}
+                  {paymentMethod === 'stripe' && (
+                    <div className="inline-flex items-center bg-zinc-100 p-0.5 rounded-lg border border-zinc-200">
+                      {CURRENCY_ORDER.map((code) => {
+                        const active = paymentCurrency === code;
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            onClick={() => {
+                              setPaymentCurrency(code);
+                              setHasCustomCurrencyChoice(true);
+                            }}
+                            className={`px-2 py-1 rounded-md text-[11px] font-extrabold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-white text-indigo-700 shadow-xs'
+                                : 'text-zinc-600 hover:text-zinc-900'
+                            }`}
+                          >
+                            {code}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-2">
+                  {/* Option 1: Pay 100% Online via Stripe */}
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod('credit')}
-                    className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
-                      paymentMethod === 'credit'
-                        ? 'border-emerald-600 bg-emerald-50/60 text-zinc-950'
-                        : 'border-zinc-200 hover:bg-zinc-50 bg-white text-zinc-600'
+                    onClick={() => {
+                      setPaymentMethod('stripe');
+                      setPaymentPlan('full');
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                      paymentMethod === 'stripe' && paymentPlan === 'full'
+                        ? 'border-indigo-600 bg-indigo-50/50 text-zinc-950'
+                        : 'border-zinc-200 hover:bg-zinc-50 bg-white text-zinc-700'
                     }`}
                   >
-                    <ShieldCheck
-                      className={`w-4 h-4 mt-0.5 shrink-0 ${
-                        paymentMethod === 'credit' ? 'text-emerald-700' : 'text-zinc-400'
-                      }`}
-                    />
-                    <div>
-                      <p className="text-xs font-bold text-zinc-900">Agent Wallet</p>
-                      <p className="text-xs text-zinc-500 mt-0.5">
-                        Balance: RM {(Number(currentUser?.wallet?.credit) || 0).toLocaleString()}
-                      </p>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <CreditCard className="w-4 h-4 shrink-0 text-indigo-700" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-zinc-950">
+                          Pay 100% via Stripe ({paymentCurrency})
+                        </p>
+                        <p className="text-[11px] text-zinc-500 truncate">
+                          {isInstantVoucher
+                            ? 'Card payment — Instant E-Voucher issued immediately'
+                            : 'Instant card settlement (Visa / Mastercard)'}
+                        </p>
+                      </div>
                     </div>
+                    <span className="text-xs font-black text-indigo-700 tabular-nums shrink-0">
+                      {formatExact(
+                        convertToCurrencyExact(stripeQuoteBreakdown.grandTotalMyr, paymentCurrency),
+                        paymentCurrency
+                      )}
+                    </span>
                   </button>
-                )}
-              </div>
-            </div>
 
-            {/* Concise Stripe & Desk Routing Notice */}
-            <div className="bg-amber-50/80 border border-amber-200 px-4 py-3 rounded-xl text-xs text-amber-900 leading-relaxed space-y-1">
-              <div className="font-bold flex items-center gap-1.5 text-amber-950">
-                <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span>Stripe Settlement &amp; Allotment Notice</span>
+                  {/* Option 2: 30% Deposit Online via Stripe (STRICTLY COMPLETE PACKAGES ONLY) */}
+                  {isCompletePackage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaymentMethod('stripe');
+                        setPaymentPlan('deposit_30');
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                        paymentMethod === 'stripe' && paymentPlan === 'deposit_30'
+                          ? 'border-indigo-600 bg-indigo-50/50 text-zinc-950'
+                          : 'border-zinc-200 hover:bg-zinc-50 bg-white text-zinc-700'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-700" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-zinc-950">
+                            Pay 30% Package Deposit ({paymentCurrency})
+                          </p>
+                          <p className="text-[11px] text-zinc-500 truncate">
+                            Remaining 70% balance due 7 days before travel
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-xs font-black text-emerald-700 tabular-nums shrink-0">
+                        {formatExact(
+                          convertToCurrencyExact(
+                            Math.max(1, Math.round(stripeQuoteBreakdown.grandTotalMyr * 0.3)),
+                            paymentCurrency
+                          ),
+                          paymentCurrency
+                        )}
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Option 3: Bank Transfer */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod('bank_transfer');
+                      setPaymentPlan('approved_arrangement');
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                      paymentMethod === 'bank_transfer'
+                        ? 'border-amber-600 bg-amber-50/60 text-zinc-950'
+                        : 'border-zinc-200 hover:bg-zinc-50 bg-white text-zinc-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <FileText className="w-4 h-4 shrink-0 text-amber-700" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-zinc-950">
+                          Bank Transfer (NEFT / IMPS / Wire)
+                        </p>
+                        <p className="text-[11px] text-zinc-500 truncate">
+                          Proforma invoice · Waives {stripeFeePercent}% Stripe card/FX fee
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-bold text-amber-800 shrink-0">
+                      0% Fee
+                    </span>
+                  </button>
+
+                  {paymentMethod === 'bank_transfer' && (
+                    <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2 text-xs">
+                      <div className="flex flex-wrap gap-x-5 gap-y-1 text-amber-950">
+                        <span><strong>Beneficiary:</strong> {bankAccountName}</span>
+                        <span><strong>Bank:</strong> {bankPartner}</span>
+                        <span><strong>Acc:</strong> <span className="font-mono">{bankAccountNumber}</span></span>
+                      </div>
+                      <input
+                        type="text"
+                        value={arrangementNote}
+                        onChange={(e) => setArrangementNote(e.target.value)}
+                        placeholder="Optional: UTR / remittance note"
+                        className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs text-zinc-900 outline-none focus:border-amber-600"
+                      />
+                    </div>
+                  )}
+
+                  {userRole === 'agent' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaymentMethod('credit');
+                        setPaymentPlan('full');
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                        paymentMethod === 'credit'
+                          ? 'border-emerald-600 bg-emerald-50/60 text-zinc-950'
+                          : 'border-zinc-200 hover:bg-zinc-50 bg-white text-zinc-700'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-700" />
+                        <div>
+                          <p className="text-xs font-bold text-zinc-900">Agent B2B Wallet Credit</p>
+                          <p className="text-[11px] text-zinc-500 tabular-nums">
+                            Balance: RM {(Number(currentUser?.wallet?.credit) || 0).toLocaleString()}
+                          </p>
+                        </div>
+                      </div>
+                    </button>
+                  )}
+                </div>
               </div>
-              <p>
-                Bookings must be placed at least 24 hours in advance and are settled directly on our platform in your selected currency ({paymentCurrency}). Service desk:{' '}
-                <strong className="text-amber-950">{assignedDeskEmail || bookingEmail}</strong> · Stripe billing &amp; receipts:{' '}
-                <strong className="text-amber-950">{bookingEmail}</strong>.
-              </p>
-              {(product?.category === 'Flight' || product?.isFlight) && (
-                <p className="text-sky-900 pt-1">
-                  For non-banking flight inquiries (baggage, schedule, or airline fare codes), contact{' '}
-                  <strong>{flightsEmail}</strong>.
-                </p>
-              )}
+            )}
+
+            {/* Compact Single-Line Tick Box with Activity Terms & Conditions Link */}
+            <div className="bg-zinc-50 border border-zinc-200 rounded-xl px-3.5 py-3 flex items-start gap-2.5 text-xs text-zinc-700">
+              <input
+                id="checkout-terms-checkbox"
+                type="checkbox"
+                checked={acceptedTerms}
+                onChange={(e) => setAcceptedTerms(e.target.checked)}
+                className="w-4 h-4 accent-emerald-700 mt-0.5 shrink-0 cursor-pointer"
+              />
+              <label htmlFor="checkout-terms-checkbox" className="cursor-pointer leading-snug">
+                I agree to the{' '}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setShowTermsModal(true);
+                  }}
+                  className="font-extrabold text-emerald-700 hover:text-emerald-900 underline underline-offset-2 cursor-pointer"
+                >
+                  Terms &amp; Conditions
+                </button>{' '}
+                and Strict No-Cancellation Policy.
+                {isInstantVoucher && product?.allowResale && (
+                  <span className="text-zinc-500"> ({ticketPolicy.validityLabel} · Transferable unused)</span>
+                )}
+              </label>
             </div>
 
             {/* Confirm Action */}
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-zinc-400 text-white py-3.5 px-6 rounded-xl font-bold text-sm shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer"
+              disabled={submitting || !acceptedTerms}
+              className={`w-full ${
+                isAvailabilityInquiry
+                  ? 'bg-emerald-700 hover:bg-emerald-800'
+                  : 'bg-indigo-600 hover:bg-indigo-700'
+              } disabled:bg-zinc-400 text-white py-3 px-5 rounded-xl font-bold text-sm shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer`}
             >
-              <ShieldCheck className="w-4 h-4" />
+              <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>
                 {submitting
-                  ? 'Preparing Stripe Checkout...'
+                  ? isAvailabilityInquiry
+                    ? 'Submitting Inquiry...'
+                    : 'Processing...'
+                  : isAvailabilityInquiry
+                  ? 'Submit Inquiry (Payment Bypassed · RM 0 Now)'
                   : paymentMethod === 'credit'
-                  ? `Confirm with Agent Wallet · RM ${safeTotalMyr.toLocaleString()}`
-                  : `Proceed to Pay with Stripe · ${formattedPayable}`}
+                  ? `Confirm with Agent Wallet · RM ${safeGrandTotalMyr.toLocaleString()}`
+                  : paymentMethod === 'bank_transfer'
+                  ? `Submit Bank Transfer Request · ${formattedGrandTotal}`
+                  : isCompletePackage && paymentPlan === 'deposit_30'
+                  ? `Pay 30% Deposit via Stripe · ${formattedPayableNow}`
+                  : `Pay 100% via Stripe · ${formattedPayableNow}`}
               </span>
             </button>
           </form>
         </div>
       </div>
+
+      {/* Activity-Specific & Company Terms Modal */}
+      {showTermsModal && (
+        <div
+          className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowTermsModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-lg w-full max-h-[85vh] flex flex-col border border-zinc-200 shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-zinc-200">
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold text-zinc-950 truncate">
+                  Terms &amp; Conditions — {productTitle}
+                </h3>
+                <p className="text-[11px] text-zinc-500">
+                  GFK Holidays Sdn Bhd · Activity &amp; Settlement Rules
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTermsModal(false)}
+                className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs text-zinc-700 leading-relaxed">
+              {/* Editable Per-Activity Policy */}
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 space-y-1.5">
+                <div className="font-extrabold text-emerald-950 text-xs">
+                  Activity Policy
+                </div>
+                <p className="text-emerald-950 whitespace-pre-line">
+                  {activityTermsText ||
+                    (isCompletePackage
+                      ? 'Strict No-Cancellation Policy once paid. Complete Holiday Packages qualify for a 30% online deposit (remaining 70% due 7 days before travel).'
+                      : isAvailabilityInquiry
+                      ? 'Availability is verified directly before payment (RM 0 charged upfront). Strict No-Cancellation applies once confirmed and paid.'
+                      : 'Strict No-Cancellation Policy once paid (100% full settlement or Bank Transfer only).')}
+                </p>
+                {isInstantVoucher && (
+                  <p className="text-[11px] font-bold text-emerald-800 pt-1">
+                    {ticketPolicy.validityLabel} · {ticketPolicy.resaleLabel}
+                  </p>
+                )}
+              </div>
+
+              {/* Concise Universal Rules */}
+              <div className="space-y-2.5 divide-y divide-zinc-100">
+                {conciseClauses.map((clause) => (
+                  <div key={clause.id} className="pt-2.5 first:pt-0 space-y-1">
+                    <div className="font-extrabold text-zinc-900">{clause.title}</div>
+                    {clause.points.map((pt, i) => (
+                      <p key={i} className="text-zinc-600 text-[11.5px]">
+                        • {pt}
+                      </p>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-2">
+              {onOpenFullTerms ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTermsModal(false);
+                    onOpenFullTerms();
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-zinc-600 hover:text-zinc-950 cursor-pointer"
+                >
+                  <span>Full Policy Page</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              ) : (
+                <a
+                  href="/terms"
+                  className="inline-flex items-center gap-1 text-xs font-bold text-zinc-600 hover:text-zinc-950"
+                >
+                  <span>Full Policy Page</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setAcceptedTerms(true);
+                  setShowTermsModal(false);
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Accept &amp; Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -474,10 +1007,14 @@ interface BookingSuccessProps {
   booking: Booking;
   product: any;
   userRole: 'guest' | 'customer' | 'agent' | 'admin';
+  globalSettings?: Partial<GlobalSettings>;
   bookingEmail?: string;
   flightsEmail?: string;
   assignedDeskEmail?: string;
   serviceHierarchyLabel?: string;
+  bankAccountName?: string;
+  bankPartner?: string;
+  bankAccountNumber?: string;
   onNavigate: (path: string, params?: any) => void;
 }
 
@@ -485,131 +1022,253 @@ export function BookingSuccess({
   booking,
   product,
   userRole,
+  globalSettings,
   bookingEmail = 'booking@gfkholidays.com',
   flightsEmail = 'flights@gfkholidays.com',
   assignedDeskEmail,
   serviceHierarchyLabel,
+  bankAccountName,
+  bankPartner,
+  bankAccountNumber,
   onNavigate
 }: BookingSuccessProps) {
-  const settledCurrency = (booking.currency as SupportedCurrency) || 'INR';
-  const settledAmount =
-    booking.chargedAmount ??
-    (settledCurrency === 'INR' ? booking.chargedAmountInr : undefined);
-  const formattedSettled =
-    settledAmount !== undefined
-      ? formatCurrencyValue(settledAmount, settledCurrency, true)
-      : `RM ${booking.total.toLocaleString()}`;
+  const isInquirySubmitted = booking.status === 'PENDING' && booking.paymentStatus === 'UNPAID';
+  const isPaidAndSettled =
+    booking.paymentStatus === 'PAID' ||
+    booking.paymentStatus === 'CREDIT_CHARGED' ||
+    booking.status === 'PAID';
+  const isDepositConfirmed = booking.paymentStatus === 'PARTIAL_DEPOSIT';
+
+  const invoiceModel = useMemo(
+    () =>
+      resolveInvoiceModel(booking, product, {
+        ...globalSettings,
+        bookingEmail,
+        flightsEmail,
+        bankAccountName,
+        bankPartner,
+        bankAccountNumber
+      }),
+    [
+      booking,
+      product,
+      globalSettings,
+      bookingEmail,
+      flightsEmail,
+      bankAccountName,
+      bankPartner,
+      bankAccountNumber
+    ]
+  );
 
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-16 animate-fade-in w-full font-sans">
-      {/* Top Banner Success */}
-      <div className="text-center max-w-xl mx-auto mb-8">
-        <div className="w-14 h-14 bg-emerald-50 rounded-2xl flex items-center justify-center mx-auto mb-4 border border-emerald-200 shadow-xs">
-          <CheckCircle className="w-7 h-7 text-emerald-700" />
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-16 animate-fade-in w-full font-sans space-y-6">
+      <div className="text-center max-w-2xl mx-auto">
+        <div
+          className={`w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-4 border shadow-xs ${
+            isPaidAndSettled || isDepositConfirmed
+              ? 'bg-emerald-50 border-emerald-200'
+              : 'bg-amber-50 border-amber-200'
+          }`}
+        >
+          <CheckCircle
+            className={`w-7 h-7 ${
+              isPaidAndSettled || isDepositConfirmed ? 'text-emerald-700' : 'text-amber-700'
+            }`}
+          />
         </div>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-zinc-950 mb-2 tracking-tight">
-          Booking &amp; Stripe Request Confirmed
+          {isInquirySubmitted
+            ? 'Inquiry Submitted — Checking Availability'
+            : isPaidAndSettled
+            ? 'Booking Confirmed — Invoice Paid & Settled'
+            : isDepositConfirmed
+            ? 'Booking Confirmed — 30% Deposit Paid'
+            : booking.paymentMethod === 'bank_transfer'
+            ? 'Invoice Issued — Pending Bank Remittance (Unpaid)'
+            : 'Availability Confirmed — Awaiting Stripe Payment'}
         </h1>
-        <p className="text-zinc-600 font-medium text-sm leading-relaxed mb-3">
-          {serviceHierarchyLabel ? (
+        <p className="text-zinc-600 font-medium text-sm leading-relaxed">
+          {isInquirySubmitted ? (
             <>
-              Routed to <strong>{serviceHierarchyLabel}</strong> (<span className="font-bold text-zinc-800">{assignedDeskEmail || bookingEmail}</span>).{' '}
+              Payment was bypassed because this item requires an availability check. Booking Reference{' '}
+              <strong className="font-mono text-zinc-950">{booking.id}</strong> is logged at{' '}
+              <strong>RM 0 charged today</strong> — once confirmed, our team will email your invoice and Stripe payment link for{' '}
+              <strong className="font-mono text-zinc-950">{booking.id}</strong> to{' '}
+              <strong>{booking.email || 'your email'}</strong>.
             </>
-          ) : null}
-          All Stripe payment links, receipts &amp; billing confirmations come from{' '}
-          <span className="font-bold text-zinc-800">{bookingEmail}</span>
-          {(product?.category === 'Flight' || product?.isFlight) && (
+          ) : isPaidAndSettled ? (
             <>
-              {' '}· Flight desk queries via <span className="font-bold text-sky-800">{flightsEmail}</span>
+              Your Stripe payment of <strong>{formatMyr(invoiceModel.grandTotalMyr)}</strong> has been verified. Booking{' '}
+              <strong className="font-mono text-zinc-950">#{booking.id}</strong> is now{' '}
+              <strong className="text-emerald-700">BOOKING CONFIRMED</strong> and Invoice{' '}
+              <strong className="font-mono text-zinc-950">#{invoiceModel.invoiceNumber}</strong> is stamped{' '}
+              <strong className="text-emerald-700">PAID &amp; SETTLED</strong>.
+            </>
+          ) : isDepositConfirmed ? (
+            <>
+              Your 30% deposit of <strong>{formatMyr(invoiceModel.paidMyr)}</strong> is confirmed for Booking{' '}
+              <strong className="font-mono text-zinc-950">#{booking.id}</strong>. Remaining balance due:{' '}
+              <strong>{formatMyr(invoiceModel.balanceDueMyr)}</strong>.
+            </>
+          ) : (
+            <>
+              Booking reference <strong className="font-mono text-zinc-950">#{booking.id}</strong> is saved, but payment is{' '}
+              <strong className="text-amber-800">not yet paid and settled</strong>. Complete payment of{' '}
+              <strong>{formatMyr(invoiceModel.balanceDueMyr || invoiceModel.grandTotalMyr)}</strong> via your Stripe invoice payment link to confirm the booking.
             </>
           )}
-          .
-        </p>
-        <p className="text-xs text-indigo-900 bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 rounded-xl">
-          Settlement Method: <strong>Stripe ({settledCurrency})</strong> · Need billing assistance? Email{' '}
-          <strong>{bookingEmail}</strong>.
         </p>
       </div>
 
-      {/* Voucher Display */}
-      <div className="bg-white p-6 sm:p-8 rounded-2xl border border-zinc-200 shadow-xs text-left max-w-2xl mx-auto space-y-5 animate-fade-in">
-        <div className="flex justify-between items-center pb-4 border-b border-zinc-150">
-          <div>
-            <span className="text-[0.6rem] font-bold text-zinc-400 uppercase tracking-wider block">
-              Reference Voucher ID
-            </span>
-            <span className="text-lg font-bold text-zinc-900 mt-1 block font-mono">{booking.id}</span>
-          </div>
-          <span
-            className={`border font-bold px-3 py-1 rounded-full text-xs uppercase tracking-wider ${
-              booking.status === 'CONFIRMED'
-                ? 'bg-emerald-50 border-emerald-150 text-emerald-700'
-                : booking.status === 'REQUEST_RECEIVED'
-                ? 'bg-blue-50 border-blue-150 text-blue-700'
-                : booking.status === 'CANCELLED'
-                ? 'bg-red-50 border-red-150 text-red-700'
-                : 'bg-amber-50 border-amber-150 text-amber-700'
-            }`}
-          >
-            {booking.status === 'REQUEST_RECEIVED' ? 'STRIPE PENDING' : booking.status}
-          </span>
-        </div>
+      {/* Paid & Settled Official Invoice Card (or Unpaid Payment Link Banner) */}
+      {!isInquirySubmitted && (
+        <div
+          className={`rounded-3xl border-2 p-5 sm:p-6 shadow-sm ${
+            isPaidAndSettled
+              ? 'bg-emerald-50/70 border-emerald-600'
+              : 'bg-amber-50/70 border-amber-500'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`px-3 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border ${
+                    isPaidAndSettled
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-amber-100 text-amber-950 border-amber-300'
+                  }`}
+                >
+                  {isPaidAndSettled
+                    ? 'INVOICE PAID & SETTLED'
+                    : isDepositConfirmed
+                    ? '30% DEPOSIT PAID'
+                    : 'UNPAID · AWAITING STRIPE SETTLEMENT'}
+                </span>
+                <span className="text-xs font-extrabold font-mono text-zinc-700">
+                  Invoice #{invoiceModel.invoiceNumber}
+                </span>
+              </div>
+              <h2 className="text-lg font-extrabold text-zinc-950 pt-1">
+                {isPaidAndSettled
+                  ? `Official Tax Invoice & Paid Receipt (#${invoiceModel.invoiceNumber})`
+                  : `Invoice #${invoiceModel.invoiceNumber} — Payment Required to Confirm Booking`}
+              </h2>
+              <p className="text-xs text-zinc-600">
+                Billed to <strong>{invoiceModel.clientName}</strong> ({invoiceModel.clientEmail}) &middot; Issue Date: {invoiceModel.issueDate}
+              </p>
+            </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs font-semibold text-zinc-500">
-          <div>
-            <span className="block mb-1 text-zinc-400">Lead Passenger</span>
-            <p className="text-zinc-900 font-bold text-sm">{booking.client}</p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!isPaidAndSettled && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigate('/my-bookings', {
+                      bookingId: booking.id,
+                      autoOpenStripe: true
+                    })
+                  }
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <CreditCard className="w-4 h-4" />
+                  <span>
+                    Open Stripe Payment Link ({formatMyr(invoiceModel.balanceDueMyr || invoiceModel.grandTotalMyr)})
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  downloadInvoicePdf(booking, product, {
+                    ...globalSettings,
+                    bookingEmail,
+                    flightsEmail,
+                    bankAccountName,
+                    bankPartner,
+                    bankAccountNumber
+                  })
+                }
+                className="px-4 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <FileText className="w-4 h-4" />
+                <span>
+                  {isPaidAndSettled
+                    ? 'Download Paid & Settled Invoice (PDF)'
+                    : 'Download Invoice (PDF)'}
+                </span>
+              </button>
+            </div>
           </div>
-          <div>
-            <span className="block mb-1 text-zinc-400">Travel Date</span>
-            <p className="text-zinc-900 font-bold text-sm">{booking.date}</p>
-          </div>
-          <div>
-            <span className="block mb-1 text-zinc-400">Selected Time Slot</span>
-            <p className="text-zinc-900 font-bold text-sm flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-zinc-400" />
-              {booking.timeSlot || 'Standard Hours'}
-            </p>
-          </div>
-          <div>
-            <span className="block mb-1 text-zinc-400">Created Timestamp</span>
-            <p className="text-zinc-900 font-bold text-sm">{booking.createdAt}</p>
-          </div>
-          <div className="sm:col-span-2">
-            <span className="block mb-1 text-zinc-400">Reserved Product</span>
-            <p className="text-zinc-900 font-bold text-sm leading-snug">
-              {product ? product.title : 'Selected Listing'}
-            </p>
-          </div>
-          <div className="border-t border-zinc-150 pt-4 sm:col-span-2 flex flex-wrap justify-between items-center gap-2 text-zinc-900">
-            <div>
-              <span className="font-bold block">Total Stripe Payable ({settledCurrency})</span>
-              <span className="text-[11px] text-zinc-500 font-medium">
-                All-inclusive Stripe {settledCurrency} settlement
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4 pt-4 border-t border-zinc-200/80 text-xs">
+            <div className="bg-white border border-zinc-200 rounded-2xl p-3">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                Invoice Grand Total
+              </span>
+              <span className="text-base font-black text-zinc-950 tabular-nums mt-0.5 block">
+                {formatMyr(invoiceModel.grandTotalMyr)}
               </span>
             </div>
-            <div className="text-right">
-              <span className="text-xl font-extrabold text-indigo-700 block tabular-nums">
-                {formattedSettled}
+            <div className="bg-white border border-zinc-200 rounded-2xl p-3">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                Amount Paid &amp; Settled
+              </span>
+              <span className="text-base font-black text-emerald-700 tabular-nums mt-0.5 block">
+                {formatMyr(isPaidAndSettled ? invoiceModel.grandTotalMyr : invoiceModel.paidMyr)}
+              </span>
+            </div>
+            <div className="bg-white border border-zinc-200 rounded-2xl p-3">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                Balance Due
+              </span>
+              <span
+                className={`text-base font-black tabular-nums mt-0.5 block ${
+                  isPaidAndSettled ? 'text-emerald-700' : 'text-rose-700'
+                }`}
+              >
+                {formatMyr(isPaidAndSettled ? 0 : invoiceModel.balanceDueMyr)}
               </span>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Navigation Triggers */}
-      <div className="flex flex-col sm:flex-row gap-4 justify-center mt-12">
+      <OfficialVoucherCard
+        booking={booking}
+        product={product}
+        globalSettings={globalSettings}
+        bookingEmail={bookingEmail}
+        flightsEmail={flightsEmail}
+        assignedDeskEmail={assignedDeskEmail}
+        serviceHierarchyLabel={serviceHierarchyLabel}
+        bankAccountName={bankAccountName}
+        bankPartner={bankPartner}
+        bankAccountNumber={bankAccountNumber}
+      />
+
+      <div className="flex flex-wrap gap-3 justify-center mt-8 print:hidden">
         <button
+          type="button"
+          onClick={() => onNavigate('/my-bookings', { bookingId: booking.id })}
+          className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-3.5 px-6 rounded-xl text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer"
+        >
+          Open My Trips &amp; All Vouchers
+        </button>
+        <button
+          type="button"
           onClick={() => onNavigate(userRole === 'agent' ? '/agent' : '/')}
-          className="bg-zinc-950 hover:bg-zinc-850 text-white font-bold py-4 px-8 rounded-full text-xs uppercase tracking-wider transition-all shadow-md cursor-pointer border-none"
+          className="bg-zinc-950 hover:bg-zinc-800 text-white font-bold py-3.5 px-6 rounded-xl text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer"
         >
           {userRole === 'agent' ? 'Return to Agent Hub' : 'Go to Homepage'}
         </button>
         <button
+          type="button"
           onClick={() => onNavigate('/search')}
-          className="bg-zinc-100 hover:bg-zinc-200 text-zinc-850 font-bold py-4 px-8 rounded-full text-xs uppercase tracking-wider transition-all cursor-pointer border-none"
+          className="bg-zinc-100 hover:bg-zinc-200 text-zinc-900 font-bold py-3.5 px-6 rounded-xl text-xs uppercase tracking-wider transition-all cursor-pointer"
         >
-          Browse other services
+          Browse More Packages
         </button>
       </div>
     </div>

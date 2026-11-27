@@ -31,31 +31,125 @@ export interface Agent {
   wallet: Wallet;
 }
 
+export type PaymentPlan = 'full' | 'deposit_30' | 'approved_arrangement';
+export type OperationsStatus =
+  | 'AWAITING_OPS'
+  | 'SUPPLIER_REQUESTED'
+  | 'SUPPLIER_CONFIRMED'
+  | 'VOUCHER_ISSUED';
+
+export interface BookingAddonSelection {
+  id: string;
+  name: string;
+  unitPriceMyr: number;
+  pax: number;
+  totalMyr: number;
+}
+
+export interface BookingCustomisations {
+  originCountry?: string;
+  hotelTierId?: string;
+  hotelTierLabel?: string;
+  hotelName?: string;
+  nights?: number;
+  rooms?: number;
+  activities?: BookingAddonSelection[];
+  transportTierId?: string;
+  transportName?: string;
+  transportPriceMyr?: number;
+  specialRequests?: string;
+}
+
+export interface PricingBreakdown {
+  baseAmountMyr: number;
+  hotelUpgradeMyr: number;
+  addonsTotalMyr: number;
+  transportTotalMyr: number;
+  subtotalMyr: number;
+  promoCode?: string;
+  discountAmountMyr: number;
+  tourismTaxMyr: number;
+  sstAndFeesMyr: number;
+  preGatewayTotalMyr?: number;
+  stripeFeePercent?: number;
+  stripeFeeMyr?: number;
+  grandTotalMyr: number;
+  payableNowMyr: number;
+  balanceDueMyr: number;
+  depositPercent: number;
+}
+
 export interface Booking {
   id: string;
   pkgId: string; // references any item (pkg, tr, ht, tk)
+  allotmentId?: string;
   client: string;
   email?: string;
   phone?: string;
   date: string;
   timeSlot?: string; // e.g. "09:00 AM", "02:00 PM"
+  pax?: number;
+  adults?: number;
+  children?: number;
+  infants?: number;
+  originCountry?: string;
+  durationDays?: number;
+  optionName?: string;
+  customisations?: BookingCustomisations;
+  pricingBreakdown?: PricingBreakdown;
   total: number;
   commission: number;
-  status: 'CONFIRMED' | 'PENDING' | 'REQUEST_RECEIVED' | 'CANCELLED' | 'INVOICE_SENT' | 'PAID' | 'REJECTED';
-  paymentStatus?: 'PAID' | 'PENDING_STRIPE' | 'PENDING_BANK_TRANSFER' | 'CREDIT_CHARGED';
+  paymentPlan?: PaymentPlan;
+  depositPercent?: number;
+  depositAmountMyr?: number;
+  balanceDueMyr?: number;
+  arrangementNote?: string;
+  status: 'CONFIRMED' | 'PENDING' | 'REQUEST_RECEIVED' | 'CONFIRMED_AWAITING_PAYMENT' | 'COMPLETED' | 'CANCELLED' | 'INVOICE_SENT' | 'PAID' | 'REJECTED';
+  operationsStatus?: OperationsStatus;
+  supplierName?: string;
+  supplierRef?: string;
+  operationsNotes?: string;
+  confirmedAt?: string;
+  unlockedAt?: string;
+  unavailableReason?: string;
+  voucherIssuedAt?: string;
+  paymentStatus?: 'UNPAID' | 'PAID' | 'PARTIAL_DEPOSIT' | 'PENDING_STRIPE' | 'PENDING_BANK_TRANSFER' | 'CREDIT_CHARGED';
   paymentMethod?: 'stripe' | 'credit' | 'bank_transfer';
   currency?: 'INR' | 'MYR' | 'USD' | 'SGD' | 'GBP' | 'EUR' | 'AED' | 'AUD';
   xeRate?: number;
   chargedAmount?: number;
   chargedAmountInr?: number;
   stripeSessionId?: string;
+  paymentLinkUrl?: string;
+  stripeCheckoutUrl?: string;
   agentId: string | null; // null for direct customers
   createdAt: string;
   invoiceSentAt?: string;
+  invoicePdfSentAt?: string;
+  invoiceNumber?: string;
+  invoiceTitle?: string;
+  invoiceIssueDate?: string;
+  invoiceDueDate?: string;
+  invoiceDiscountMyr?: number;
+  invoiceTaxMyr?: number;
+  invoiceShowBankDetails?: boolean;
   paidAt?: string;
   paymentNotes?: string;
   invoiceMessage?: string;
-  invoiceItems?: { desc: string; amount: number }[];
+  invoiceItems?: { desc: string; qty?: number; unitPrice?: number; amount: number }[];
+  // Ticket validity & transferability
+  instantVoucherIssued?: boolean;
+  voucherValidUntil?: string;
+  allowResale?: boolean;
+  // Stripe 30-day payout safeguard & exception refund workflow
+  paymentVerifiedBy?: 'stripe_api' | 'stripe_redirect' | 'admin_manual' | 'agent_credit';
+  stripeSettledAt?: string;
+  refundStatus?: 'NONE' | 'CREDIT_ISSUED' | 'PENDING_STRIPE_SETTLEMENT' | 'REFUNDED';
+  stripeSettlementEta?: string;
+  refundRequestedAt?: string;
+  travelCreditCode?: string;
+  travelCreditAmountMyr?: number;
+  refundNote?: string;
 }
 
 export interface Package {
@@ -83,6 +177,9 @@ export interface Package {
   childPrice?: number;
   featured?: boolean;
   trending?: boolean;
+  requiresAvailabilityCheck?: boolean;
+  validityDays?: number;
+  allowResale?: boolean;
   viatorUrl?: string;
   tripadvisorUrl?: string;
 }
@@ -105,6 +202,10 @@ export interface TransportRoute {
   timings?: string;
   childPolicy?: string;
   trending?: boolean;
+  requiresAvailabilityCheck?: boolean;
+  instantVoucher?: boolean;
+  validityDays?: number;
+  allowResale?: boolean;
   viatorUrl?: string;
   tripadvisorUrl?: string;
 }
@@ -156,6 +257,10 @@ export interface Ticket {
   childPolicy?: string;
   featured?: boolean;
   trending?: boolean;
+  instantVoucher?: boolean;
+  requiresAvailabilityCheck?: boolean;
+  validityDays?: number; // 0 = fixed travel date/slot; 15 / 30 / 90 = open days from payment
+  allowResale?: boolean;
   marketplaceEnabled?: boolean;
   getyourguideUrl?: string;
   klookUrl?: string;
@@ -186,6 +291,7 @@ export interface EmailHierarchyRule {
 
 export type TransactionalEmailTemplateId =
   | 'booking_confirmation'
+  | 'voucher_confirmation'
   | 'invoice_dispatch'
   | 'flight_inquiry'
   | 'booking_cancelled';
@@ -409,4 +515,32 @@ export interface GlobalSettings {
   fxRefreshSeconds?: number;
   fxUseManualRate?: boolean;
   fxManualRateOverride?: number;
+  stripeFeePercent?: number;
+  stripeGrossUpEnabled?: boolean;
+  stripePayoutWaitDays?: number;
+  cancellationPolicyHeadline?: string;
+  invoiceConfig?: InvoiceTemplateConfig;
 }
+
+export interface InvoiceTemplateConfig {
+  companyLegalName?: string;
+  companyRegNo?: string;
+  companyTaxId?: string;
+  companyAddress?: string;
+  companyPhone?: string;
+  companyEmail?: string;
+  companyWebsite?: string;
+  accentHex?: string;
+  proformaLabel?: string;
+  taxInvoiceLabel?: string;
+  paidReceiptLabel?: string;
+  signatoryName?: string;
+  signatoryTitle?: string;
+  footerLegalText?: string;
+  showLogo?: boolean;
+  showTaxBreakdown?: boolean;
+  showBankDetails?: boolean;
+  showPaymentLink?: boolean;
+  showPaidStamp?: boolean;
+}
+

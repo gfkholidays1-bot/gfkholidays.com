@@ -131,14 +131,6 @@ export default function Footer({
                   KLIA &amp; Intercity Chauffeur Transfers
                 </button>
               </li>
-              <li>
-                <button
-                  onClick={() => onNavigate('/ctfu-builder')}
-                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
-                >
-                  Custom Malaysia Trip Architect
-                </button>
-              </li>
             </ul>
           </div>
 
@@ -187,6 +179,24 @@ export default function Footer({
                   <span>⛵</span> Cruises &amp; Yacht Charters
                 </button>
               </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/my-bookings')}
+                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer flex items-center gap-1.5 font-semibold text-zinc-200"
+                >
+                  <span>🎫</span> My Trips &amp; E-Vouchers
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/terms')}
+                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer flex items-center gap-1.5 font-semibold text-amber-300"
+                >
+                  <span>⚖️</span> Terms, No-Cancellation &amp; Payout Policy
+                </button>
+              </li>
             </ul>
           </div>
 
@@ -223,8 +233,15 @@ export default function Footer({
 
         {/* Copyright */}
         <div className="pt-8 flex flex-col sm:flex-row items-center justify-between text-zinc-500 text-xs font-medium gap-4">
-          <div>
-            © {new Date().getFullYear()} GFK Holidays Sdn Bhd (Co. No. 1290384-H). Licensed Malaysian Inbound &amp; Outbound Tour Operator.
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>© {new Date().getFullYear()} GFK Holidays Sdn Bhd (Co. No. 1290384-H). Licensed Malaysian Inbound &amp; Outbound Tour Operator.</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('/terms')}
+              className="text-emerald-400 hover:text-emerald-300 underline cursor-pointer font-semibold"
+            >
+              Terms &amp; Payout Policy
+            </button>
           </div>
           <div className="text-zinc-400">
             Kuala Lumpur · Langkawi · Penang · Sabah · Genting Highlands · Semporna

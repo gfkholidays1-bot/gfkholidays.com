@@ -24,7 +24,7 @@ export default function MobileBottomNav({
   if (currentPath === '/admin') return null;
 
   const isHome = currentPath === '/';
-  const isPackages = currentPath === '/search' || currentPath === '/ctfu-builder';
+  const isPackages = currentPath === '/search';
   const isTickets = currentPath === '/tickets';
   const isHotels = currentPath === '/hotels';
   const isOther =
@@ -33,6 +33,7 @@ export default function MobileBottomNav({
     currentPath === '/restaurants' ||
     currentPath === '/cruises' ||
     currentPath === '/marketplaces' ||
+    currentPath === '/my-bookings' ||
     otherMenuOpen;
 
   const handleSelectService = (path: string, params?: any) => {
@@ -154,6 +155,23 @@ export default function MobileBottomNav({
                   </div>
                 </div>
                 <ChevronRight className="w-4 h-4 text-zinc-400 group-hover:text-emerald-700" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSelectService('/my-bookings')}
+                className="w-full flex items-center justify-between p-3.5 rounded-2xl bg-zinc-900 hover:bg-emerald-800 text-white border border-zinc-800 transition-all cursor-pointer group"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center font-bold text-lg">
+                    🎫
+                  </div>
+                  <div className="text-left">
+                    <h4 className="text-xs font-black text-white">My Trips &amp; Official E-Vouchers</h4>
+                    <p className="text-[11px] text-zinc-300">Track status, print vouchers &amp; view support</p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-emerald-400" />
               </button>
             </div>
           </div>

@@ -1,6 +1,6 @@
 import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Agent, Booking, Package, TransportRoute, Hotel, Ticket, Allotment, Review, GlobalSettings } from './types';
+import { Agent, Booking, Package, TransportRoute, Hotel, Ticket, Allotment, GlobalSettings } from './types';
 import { useFirestoreCollection } from './hooks/useFirestore';
 import {
   INITIAL_PACKAGES,
@@ -24,7 +24,6 @@ function AdminApp() {
   const [agents, setAgents] = useFirestoreCollection<Agent>('agents', INITIAL_AGENTS);
   const [bookings, setBookings] = useFirestoreCollection<Booking>('bookings', INITIAL_BOOKINGS);
   const [allotments, setAllotments] = useFirestoreCollection<Allotment>('allotments', INITIAL_ALLOTMENTS);
-  const [reviews, setReviews] = useFirestoreCollection<Review>('reviews', []);
   const [settings, setSettings] = useFirestoreCollection<GlobalSettings>('settings', [DEFAULT_GLOBAL_SETTINGS]);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -84,9 +83,6 @@ function AdminApp() {
           allotments={allotments}
           setAllotments={setAllotments}
           onUpdateAllotments={setAllotments}
-          reviews={reviews}
-          setReviews={setReviews}
-          onUpdateReviews={setReviews}
           settings={settings}
           setSettings={setSettings}
           onUpdateSettings={setSettings}

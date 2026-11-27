@@ -1,0 +1,20 @@
+User-agent: *
+Allow: /
+Allow: /search
+Allow: /tickets
+Allow: /hotels
+Allow: /transport
+Allow: /flights
+Allow: /cruises
+Allow: /restaurants
+Allow: /marketplaces
+Allow: /package
+
+Disallow: /admin
+Disallow: /admin.html
+Disallow: /checkout
+Disallow: /booking-success
+Disallow: /agent
+Disallow: /api/
+
+Sitemap: https://gfkholidays.com/sitemap.xml

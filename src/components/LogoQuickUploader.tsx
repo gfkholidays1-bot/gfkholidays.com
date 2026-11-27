@@ -177,12 +177,8 @@ export default function LogoQuickUploader({
 
           outCtx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
 
-          const result = outCanvas.toDataURL('image/webp', 0.92);
-          if (result && result.startsWith('data:image/webp')) {
-            resolve(result);
-          } else {
-            resolve(outCanvas.toDataURL('image/png'));
-          }
+          const result = outCanvas.toDataURL('image/png');
+          resolve(result || imageSrc);
         } catch (_err) {
           resolve(imageSrc);
         }

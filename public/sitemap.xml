@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset
+  xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+  xmlns:xhtml="http://www.w3.org/1999/xhtml"
+>
+  <url>
+    <loc>https://gfkholidays.com/</loc>
+    <lastmod>2026-11-26</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="https://gfkholidays.com/?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="https://gfkholidays.com/?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="https://gfkholidays.com/?region=SG" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://gfkholidays.com/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://gfkholidays.com/" />
+  </url>
+  <url>
+    <loc>https://gfkholidays.com/search</loc>
+    <lastmod>2026-11-26</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="https://gfkholidays.com/search?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="https://gfkholidays.com/search?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="https://gfkholidays.com/search?region=SG" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://gfkholidays.com/search" />
+  </url>
+  <url>
+    <loc>https://gfkholidays.com/tickets</loc>
+    <lastmod>2026-11-26</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="https://gfkholidays.com/tickets?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="https://gfkholidays.com/tickets?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="https://gfkholidays.com/tickets?region=SG" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://gfkholidays.com/tickets" />
+  </url>
+  <url>
+    <loc>https://gfkholidays.com/hotels</loc>
+    <lastmod>2026-11-26</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.85</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="https://gfkholidays.com/hotels?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="https://gfkholidays.com/hotels?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="https://gfkholidays.com/hotels?region=SG" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://gfkholidays.com/hotels" />
+  </url>
+  <url>
+    <loc>https://gfkholidays.com/transport</loc>
+    <lastmod>2026-11-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="https://gfkholidays.com/transport?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="https://gfkholidays.com/transport?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="https://gfkholidays.com/transport?region=SG" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://gfkholidays.com/transport" />
+  </url>
+  <url>
+    <loc>https://gfkholidays.com/flights</loc>
+    <lastmod>2026-11-26</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="https://gfkholidays.com/flights?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="https://gfkholidays.com/flights?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="https://gfkholidays.com/flights?region=SG" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://gfkholidays.com/flights" />
+  </url>
+  <url>
+    <loc>https://gfkholidays.com/cruises</loc>
+    <lastmod>2026-11-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="https://gfkholidays.com/cruises?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="https://gfkholidays.com/cruises?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="https://gfkholidays.com/cruises?region=SG" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://gfkholidays.com/cruises" />
+  </url>
+  <url>
+    <loc>https://gfkholidays.com/restaurants</loc>
+    <lastmod>2026-11-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.75</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="https://gfkholidays.com/restaurants?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="https://gfkholidays.com/restaurants?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="https://gfkholidays.com/restaurants?region=SG" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://gfkholidays.com/restaurants" />
+  </url>
+  <url>
+    <loc>https://gfkholidays.com/marketplaces</loc>
+    <lastmod>2026-11-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="https://gfkholidays.com/marketplaces?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="https://gfkholidays.com/marketplaces?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="https://gfkholidays.com/marketplaces?region=SG" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://gfkholidays.com/marketplaces" />
+  </url>
+</urlset>

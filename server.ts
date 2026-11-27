@@ -815,6 +815,108 @@ async function startServer() {
     }
   });
 
+  // Persistent Catalog Photo Upload & Stream (/api/cms-photo/:key)
+  const PHOTOS_DIR = path.join(DATA_DIR, 'photos');
+  const PUBLIC_PHOTOS_DIR = path.join(PUBLIC_UPLOADS_DIR, 'photos');
+
+  app.post('/api/cms-photo/:key', async (req, res) => {
+    try {
+      const key = String(req.params.key || `photo_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
+      const dataUrl = String(req.body?.dataUrl || '').trim();
+      const fileName = String(req.body?.fileName || `${key}.webp`);
+      const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+      if (!match) {
+        return res.status(400).json({ ok: false, error: 'Invalid image dataUrl payload' });
+      }
+      const contentType = String(req.body?.contentType || match[1] || 'image/webp');
+      const buffer = Buffer.from(match[2], 'base64');
+      if (buffer.length === 0 || buffer.length > 900 * 1024) {
+        return res.status(400).json({ ok: false, error: 'Image too large after compression (max 900KB)' });
+      }
+
+      const version = Date.now();
+      try {
+        if (!fs.existsSync(PHOTOS_DIR)) fs.mkdirSync(PHOTOS_DIR, { recursive: true });
+        fs.writeFileSync(path.join(PHOTOS_DIR, `${key}.bin`), buffer);
+        fs.writeFileSync(
+          path.join(PHOTOS_DIR, `${key}.meta.json`),
+          JSON.stringify({ contentType, fileName, updatedAt: version }),
+          'utf-8'
+        );
+        if (!fs.existsSync(PUBLIC_PHOTOS_DIR)) fs.mkdirSync(PUBLIC_PHOTOS_DIR, { recursive: true });
+        fs.writeFileSync(path.join(PUBLIC_PHOTOS_DIR, `${key}.webp`), buffer);
+      } catch (diskErr) {
+        console.warn('[CMS Photo] Non-fatal disk write warning:', diskErr);
+      }
+
+      // Persist in Firestore cms_photos so image survives container redeploys
+      await saveFirestoreDocOnServer('cms_photos', key, {
+        id: key,
+        dataUrl,
+        contentType,
+        fileName,
+        updatedAt: version
+      }).catch(() => {});
+
+      return res.json({
+        ok: true,
+        photoUrl: `/api/cms-photo/${key}?v=${version}`,
+        staticUrl: `/uploads/photos/${key}.webp?v=${version}`,
+        key
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Failed to save photo' });
+    }
+  });
+
+  app.get('/api/cms-photo/:key', async (req, res) => {
+    try {
+      const key = String(req.params.key || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!key) return res.status(400).send('Invalid photo key');
+
+      const binPath = path.join(PHOTOS_DIR, `${key}.bin`);
+      const metaPath = path.join(PHOTOS_DIR, `${key}.meta.json`);
+      if (fs.existsSync(binPath)) {
+        let contentType = 'image/webp';
+        if (fs.existsSync(metaPath)) {
+          try {
+            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+            if (meta?.contentType) contentType = meta.contentType;
+          } catch (_e) {}
+        }
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return fs.createReadStream(binPath).pipe(res);
+      }
+
+      const firestoreDoc = await fetchFirestoreDocOnServer('cms_photos', key);
+      if (firestoreDoc?.fields?.dataUrl?.stringValue) {
+        const parsed = parseFirestoreDoc(firestoreDoc);
+        const match = String(parsed.dataUrl || '').match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+        if (match) {
+          const contentType = parsed.contentType || match[1] || 'image/webp';
+          const buf = Buffer.from(match[2], 'base64');
+          try {
+            if (!fs.existsSync(PHOTOS_DIR)) fs.mkdirSync(PHOTOS_DIR, { recursive: true });
+            fs.writeFileSync(binPath, buf);
+            fs.writeFileSync(
+              metaPath,
+              JSON.stringify({ contentType, fileName: parsed.fileName || `${key}.webp`, updatedAt: parsed.updatedAt || Date.now() }),
+              'utf-8'
+            );
+          } catch (_e) {}
+          res.setHeader('Content-Type', contentType);
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          return res.send(buf);
+        }
+      }
+
+      return res.status(404).send('Photo not found');
+    } catch (err: any) {
+      return res.status(500).send('Failed to load photo');
+    }
+  });
+
   interface ServerSmtpConfig {
     smtpHost: string;
     smtpPort: string;
@@ -837,6 +939,7 @@ async function startServer() {
     status: 'SENT' | 'FAILED';
     provider: 'smtp' | 'resend' | 'none';
     messageId?: string;
+    attachments?: string[];
     error?: string;
   }
 
@@ -1114,6 +1217,41 @@ async function startServer() {
     const categoryLabel = body.categoryLabel ? String(body.categoryLabel) : undefined;
     const bookingId = body.bookingId ? String(body.bookingId) : undefined;
 
+    const ALLOWED_ATTACHMENT_TYPES = new Set([
+      'application/pdf',
+      'text/plain',
+      'text/html'
+    ]);
+    const validatedAttachments: Array<{
+      filename: string;
+      contentBuffer: Buffer;
+      contentBase64: string;
+      contentType: string;
+    }> = [];
+
+    if (Array.isArray(body.attachments)) {
+      for (const rawAtt of body.attachments.slice(0, 3)) {
+        if (!rawAtt || typeof rawAtt !== 'object') continue;
+        const safeName = String(rawAtt.filename || 'GFK-Invoice.pdf')
+          .replace(/[^a-zA-Z0-9._-]/g, '_')
+          .slice(0, 120) || 'GFK-Invoice.pdf';
+        const rawType = String(rawAtt.contentType || 'application/pdf').split(';')[0].trim().toLowerCase();
+        const contentType = ALLOWED_ATTACHMENT_TYPES.has(rawType) ? rawType : 'application/pdf';
+        const rawB64 = String(rawAtt.contentBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+        if (!rawB64) continue;
+        const buf = Buffer.from(rawB64, 'base64');
+        if (buf.length > 0 && buf.length <= 5 * 1024 * 1024) {
+          validatedAttachments.push({
+            filename: safeName,
+            contentBuffer: buf,
+            contentBase64: buf.toString('base64'),
+            contentType
+          });
+        }
+      }
+    }
+    const attachmentNames = validatedAttachments.map((a) => a.filename);
+
     if (!rawTo) {
       return res.status(400).json({
         ok: false,
@@ -1134,6 +1272,173 @@ async function startServer() {
     const logId = `MAIL-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const nowIso = new Date().toISOString();
 
+    const prepareSmtpEmailImages = (rawHtml: string) => {
+      if (!rawHtml) {
+        return {
+          html: rawHtml,
+          inlineAttachments: [] as Array<{
+            filename: string;
+            content: Buffer;
+            cid: string;
+            contentType: string;
+            contentDisposition: 'inline';
+          }>
+        };
+      }
+      const inlineAttachments: Array<{
+        filename: string;
+        content: Buffer;
+        cid: string;
+        contentType: string;
+        contentDisposition: 'inline';
+      }> = [];
+      const cidBySource = new Map<string, string>();
+      let imgSeq = 0;
+
+      const parseDataUrlLogo = (candidateSrc: string): { buf: Buffer; mime: string; ext: string } | null => {
+        const match = candidateSrc.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([\s\S]+)$/i);
+        if (!match) return null;
+        const extRaw = match[1].toLowerCase();
+        const ext = extRaw === 'jpeg' ? 'jpg' : extRaw;
+        const mime = ext === 'jpg' ? 'image/jpeg' : `image/${extRaw}`;
+        try {
+          const cleanBase64 = match[2].replace(/\s+/g, '');
+          const buf = Buffer.from(cleanBase64, 'base64');
+          if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
+            return { buf, mime, ext };
+          }
+        } catch {
+          // Ignore malformed data URL
+        }
+        return null;
+      };
+
+      const loadSavedGlobalLogoBuffer = (): { buf: Buffer; mime: string; ext: string } | null => {
+        try {
+          const settingsList = store.collections['settings']?.data;
+          if (Array.isArray(settingsList)) {
+            const globalDoc = settingsList.find((d: any) => d && d.id === 'global');
+            const candidates = [globalDoc?.invoiceLogoUrl, globalDoc?.logoUrl];
+            for (const c of candidates) {
+              if (typeof c === 'string' && c.trim().startsWith('data:image/')) {
+                const parsed = parseDataUrlLogo(c.trim());
+                if (parsed) return parsed;
+              }
+            }
+          }
+        } catch {
+          // Ignore store lookup error
+        }
+        return null;
+      };
+
+      const loadLocalLogoBuffer = (srcPath: string): { buf: Buffer; mime: string; ext: string } | null => {
+        const savedGlobal = loadSavedGlobalLogoBuffer();
+        if (savedGlobal) return savedGlobal;
+
+        const publicDir = path.join(__dirname, 'public');
+        const cleaned = srcPath.replace(/^https?:\/\/[^/]+/i, '').split('?')[0].split('#')[0];
+        const candidates: string[] = [];
+        if (cleaned.endsWith('.svg') || cleaned.includes('logo-transparent') || cleaned.includes('gfk-custom-logo')) {
+          candidates.push(path.join(publicDir, 'gfk-custom-logo.webp'));
+          candidates.push(path.join(publicDir, 'android-chrome-192x192.png'));
+        } else if (cleaned.startsWith('/')) {
+          const rel = cleaned.replace(/^\/+/, '');
+          const resolved = path.resolve(publicDir, rel);
+          if (resolved.startsWith(publicDir)) {
+            candidates.push(resolved);
+          }
+        }
+        for (const cand of candidates) {
+          try {
+            if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+              const ext = path.extname(cand).toLowerCase().replace('.', '') || 'png';
+              const mime =
+                ext === 'png'
+                  ? 'image/png'
+                  : ext === 'webp'
+                  ? 'image/webp'
+                  : ext === 'jpg' || ext === 'jpeg'
+                  ? 'image/jpeg'
+                  : 'image/png';
+              return { buf: fs.readFileSync(cand), mime, ext };
+            }
+          } catch {
+            // Try next candidate
+          }
+        }
+        return null;
+      };
+
+      const rewrittenHtml = rawHtml.replace(
+        /<img\b([^>]*?)src=(["'])([^"']+)\2([^>]*?)>/gi,
+        (fullMatch, before, quote, rawSrc, after) => {
+          const src = String(rawSrc || '').trim();
+          if (!src || src.startsWith('cid:')) return fullMatch;
+
+          if (cidBySource.has(src)) {
+            const existingCid = cidBySource.get(src)!;
+            return `<img${before}src=${quote}cid:${existingCid}${quote}${after}>`;
+          }
+
+          const parsedData = parseDataUrlLogo(src);
+          if (parsedData) {
+            const cid = `company-logo-${++imgSeq}@gfkholidays.com`;
+            cidBySource.set(src, cid);
+            inlineAttachments.push({
+              filename: `company-logo-${imgSeq}.${parsedData.ext}`,
+              content: parsedData.buf,
+              cid,
+              contentType: parsedData.mime,
+              contentDisposition: 'inline'
+            });
+            return `<img${before}src=${quote}cid:${cid}${quote}${after}>`;
+          }
+
+          const isLocalOrBrandAsset =
+            src.startsWith('/') ||
+            /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?\//i.test(src) ||
+            /logo-transparent\.svg|gfk-custom-logo\.webp|android-chrome-/i.test(src);
+
+          if (isLocalOrBrandAsset) {
+            const loaded = loadLocalLogoBuffer(src);
+            if (loaded) {
+              const cid = `company-logo-${++imgSeq}@gfkholidays.com`;
+              cidBySource.set(src, cid);
+              inlineAttachments.push({
+                filename: `company-logo-${imgSeq}.${loaded.ext}`,
+                content: loaded.buf,
+                cid,
+                contentType: loaded.mime,
+                contentDisposition: 'inline'
+              });
+              return `<img${before}src=${quote}cid:${cid}${quote}${after}>`;
+            }
+          }
+
+          return fullMatch;
+        }
+      );
+
+      return { html: rewrittenHtml, inlineAttachments };
+    };
+
+    const { html: emailHtmlWithCids, inlineAttachments } = prepareSmtpEmailImages(html);
+    const allSmtpAttachments = [
+      ...inlineAttachments.map((img) => ({
+        filename: img.filename,
+        content: img.content,
+        cid: img.cid,
+        contentType: img.contentType,
+        contentDisposition: img.contentDisposition
+      })),
+      ...validatedAttachments.map((a) => ({
+        filename: a.filename,
+        content: a.contentBuffer,
+        contentType: a.contentType
+      }))
+    ];
+
     if (smtpUser && smtpPass) {
       try {
         const transporter = buildSmtpTransporter({
@@ -1149,8 +1454,9 @@ async function startServer() {
           cc: rawCc || undefined,
           replyTo: replyTo || fromEmail || smtpUser,
           subject,
-          html: html || undefined,
-          text: text || undefined
+          html: emailHtmlWithCids || undefined,
+          text: text || undefined,
+          ...(allSmtpAttachments.length > 0 ? { attachments: allSmtpAttachments } : {})
         });
 
         appendMailLog({
@@ -1164,7 +1470,8 @@ async function startServer() {
           subject,
           status: 'SENT',
           provider: 'smtp',
-          messageId: info.messageId
+          messageId: info.messageId,
+          ...(attachmentNames.length > 0 ? { attachments: attachmentNames } : {})
         });
 
         return res.json({
@@ -1173,7 +1480,8 @@ async function startServer() {
           messageId: info.messageId,
           accepted: info.accepted,
           deliveredTo: rawTo,
-          cc: rawCc || undefined
+          cc: rawCc || undefined,
+          attachments: attachmentNames
         });
       } catch (err: any) {
         const errMsg = err?.message || 'SMTP transport failed';
@@ -1188,7 +1496,8 @@ async function startServer() {
           subject,
           status: 'FAILED',
           provider: 'smtp',
-          error: errMsg
+          error: errMsg,
+          ...(attachmentNames.length > 0 ? { attachments: attachmentNames } : {})
         });
         return res.status(502).json({
           ok: false,
@@ -1200,15 +1509,29 @@ async function startServer() {
 
     if (resendKey) {
       try {
+        const resendAttachments: Array<{ filename: string; content: string; content_id?: string }> = [
+          ...inlineAttachments.map((img) => ({
+            filename: img.filename,
+            content: img.content.toString('base64'),
+            content_id: img.cid
+          })),
+          ...validatedAttachments.map((a) => ({
+            filename: a.filename,
+            content: a.contentBase64
+          }))
+        ];
         const resendPayload: Record<string, any> = {
           from: `${fromName} <${fromEmail}>`,
           to: rawTo.split(',').map((s) => s.trim()).filter(Boolean),
           subject,
-          html: html || `<p>${text}</p>`,
+          html: emailHtmlWithCids || `<p>${text}</p>`,
           reply_to: replyTo || fromEmail
         };
         if (rawCc) {
           resendPayload.cc = rawCc.split(',').map((s) => s.trim()).filter(Boolean);
+        }
+        if (resendAttachments.length > 0) {
+          resendPayload.attachments = resendAttachments;
         }
 
         const rRes = await fetch('https://api.resend.com/emails', {
@@ -1235,14 +1558,16 @@ async function startServer() {
           subject,
           status: 'SENT',
           provider: 'resend',
-          messageId: rData?.id
+          messageId: rData?.id,
+          ...(attachmentNames.length > 0 ? { attachments: attachmentNames } : {})
         });
         return res.json({
           ok: true,
           provider: 'resend',
           messageId: rData?.id,
           deliveredTo: rawTo,
-          cc: rawCc || undefined
+          cc: rawCc || undefined,
+          attachments: attachmentNames
         });
       } catch (err: any) {
         const errMsg = err?.message || 'Resend dispatch failed';
@@ -1257,7 +1582,8 @@ async function startServer() {
           subject,
           status: 'FAILED',
           provider: 'resend',
-          error: errMsg
+          error: errMsg,
+          ...(attachmentNames.length > 0 ? { attachments: attachmentNames } : {})
         });
         return res.status(502).json({
           ok: false,
@@ -1628,6 +1954,9 @@ async function startServer() {
         amountPayable,
         amountInr,
         amountMyr,
+        totalTripMyr,
+        balanceDueMyr,
+        paymentPlan,
         xeRate,
         customerEmail,
         customerName,
@@ -1635,8 +1964,12 @@ async function startServer() {
         date
       } = req.body || {};
 
-      const stripeCurrency = String(currency || 'INR').toUpperCase();
-      const chargeAmount = Number(amountPayable ?? amountInr) || 0;
+      const hasExplicitPayable = amountPayable !== undefined || amountInr !== undefined;
+      const stripeCurrency = String(
+        currency || (hasExplicitPayable ? 'INR' : 'MYR')
+      ).toUpperCase();
+      const chargeAmount =
+        Number(amountPayable ?? amountInr ?? amountMyr ?? totalTripMyr) || 0;
       if (!bookingId || chargeAmount <= 0) {
         return res.status(400).json({ ok: false, error: 'Invalid bookingId or payment amount' });
       }
@@ -1651,6 +1984,9 @@ async function startServer() {
           amountPayable: Number(chargeAmount.toFixed(2)),
           amountInr: stripeCurrency === 'INR' ? Number(chargeAmount.toFixed(2)) : Number(amountInr) || 0,
           amountMyr: Number(amountMyr) || 0,
+          totalTripMyr: Number(totalTripMyr) || Number(amountMyr) || 0,
+          balanceDueMyr: Number(balanceDueMyr) || 0,
+          paymentPlan: String(paymentPlan || 'full'),
           xeRate: Number(xeRate) || 19.65,
           message:
             'Stripe payment request registered; secure Stripe link dispatched via booking@gfkholidays.com.'
@@ -1662,6 +1998,9 @@ async function startServer() {
         process.env.APP_URL ||
         `http://localhost:${PORT}`;
 
+      const planDesc =
+        paymentPlan === 'deposit_30' ? '30% Booking Deposit' : 'Full Settlement';
+
       const form = new URLSearchParams();
       form.append('mode', 'payment');
       form.append('payment_method_types[0]', 'card');
@@ -1670,7 +2009,7 @@ async function startServer() {
       form.append('line_items[0][price_data][product_data][name]', String(title || 'GFK Holidays Malaysia Booking'));
       form.append(
         'line_items[0][price_data][product_data][description]',
-        `Ref ${bookingId} · ${pax || 1} Pax · ${date || ''}`
+        `Ref ${bookingId} · ${planDesc} · ${pax || 1} Pax · ${date || ''}`
       );
       form.append('line_items[0][quantity]', '1');
       if (customerEmail) form.append('customer_email', String(customerEmail));
@@ -1680,7 +2019,13 @@ async function startServer() {
       form.append('metadata[settlementCurrency]', stripeCurrency);
       form.append('metadata[appliedRate]', String(xeRate || ''));
       form.append('metadata[amountMyr]', String(amountMyr || ''));
-      form.append('success_url', `${originHeader}/?stripe_status=success&booking_id=${encodeURIComponent(String(bookingId))}`);
+      form.append('metadata[totalTripMyr]', String(totalTripMyr || amountMyr || ''));
+      form.append('metadata[balanceDueMyr]', String(balanceDueMyr || 0));
+      form.append('metadata[paymentPlan]', String(paymentPlan || 'full'));
+      form.append(
+        'success_url',
+        `${originHeader}/?stripe_status=success&booking_id=${encodeURIComponent(String(bookingId))}&session_id={CHECKOUT_SESSION_ID}`
+      );
       form.append('cancel_url', `${originHeader}/?stripe_status=cancelled&booking_id=${encodeURIComponent(String(bookingId))}`);
 
       const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
@@ -1722,6 +2067,168 @@ async function startServer() {
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || 'Stripe error' });
     }
+  });
+
+  // Verify live Stripe Checkout Session settlement status
+  app.post('/api/verify-stripe-session', express.json(), async (req, res) => {
+    try {
+      const { sessionId } = req.body || {};
+      const cleanSessionId = String(sessionId || '').trim();
+      if (!cleanSessionId) {
+        return res.status(400).json({ ok: false, error: 'Missing Stripe sessionId' });
+      }
+
+      const stripeKey = process.env.STRIPE_SECRET_KEY;
+      if (!stripeKey) {
+        return res.json({
+          ok: true,
+          verified: false,
+          paid: false,
+          mode: 'no_stripe_key',
+          message:
+            'STRIPE_SECRET_KEY is not configured on this server; verify payment in your Stripe Dashboard or mark paid manually in Reservations.'
+        });
+      }
+
+      const stripeRes = await fetch(
+        `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(cleanSessionId)}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${stripeKey}`
+          }
+        }
+      );
+      const stripeData: any = await stripeRes.json();
+      if (!stripeRes.ok || !stripeData?.id) {
+        return res.status(stripeRes.status || 400).json({
+          ok: false,
+          verified: false,
+          paid: false,
+          error: stripeData?.error?.message || 'Unable to retrieve Stripe session'
+        });
+      }
+
+      const paymentStatus = String(stripeData.payment_status || 'unpaid');
+      const isPaid = paymentStatus === 'paid' || paymentStatus === 'no_payment_required';
+
+      return res.json({
+        ok: true,
+        verified: true,
+        paid: isPaid,
+        paymentStatus,
+        sessionStatus: stripeData.status,
+        paymentIntent: stripeData.payment_intent || null,
+        amountTotal:
+          typeof stripeData.amount_total === 'number' ? stripeData.amount_total / 100 : undefined,
+        currency: stripeData.currency ? String(stripeData.currency).toUpperCase() : undefined,
+        customerEmail: stripeData.customer_details?.email || stripeData.customer_email || undefined
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Stripe verification failed' });
+    }
+  });
+
+  const resolveRequestOrigin = (req: express.Request) => {
+    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim();
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+      .split(',')[0]
+      .trim();
+    if (hostHeader) {
+      return `${protoHeader}://${hostHeader}`;
+    }
+    return process.env.APP_URL || 'https://gfkholidays.com';
+  };
+
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolveRequestOrigin(req);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Allow: /search',
+        'Allow: /tickets',
+        'Allow: /hotels',
+        'Allow: /transport',
+        'Allow: /flights',
+        'Allow: /cruises',
+        'Allow: /restaurants',
+        'Allow: /marketplaces',
+        'Allow: /terms',
+        'Allow: /package',
+        '',
+        'Disallow: /admin',
+        'Disallow: /admin.html',
+        'Disallow: /checkout',
+        'Disallow: /booking-success',
+        'Disallow: /agent',
+        'Disallow: /api/',
+        '',
+        `Sitemap: ${origin}/sitemap.xml`
+      ].join('\n')
+    );
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const origin = resolveRequestOrigin(req);
+    const today = new Date().toISOString().split('T')[0];
+    const staticPages = [
+      { path: '/', changefreq: 'daily', priority: '1.0' },
+      { path: '/search', changefreq: 'daily', priority: '0.9' },
+      { path: '/tickets', changefreq: 'daily', priority: '0.9' },
+      { path: '/hotels', changefreq: 'daily', priority: '0.85' },
+      { path: '/transport', changefreq: 'weekly', priority: '0.85' },
+      { path: '/flights', changefreq: 'daily', priority: '0.8' },
+      { path: '/cruises', changefreq: 'weekly', priority: '0.8' },
+      { path: '/restaurants', changefreq: 'weekly', priority: '0.75' },
+      { path: '/marketplaces', changefreq: 'weekly', priority: '0.8' },
+      { path: '/terms', changefreq: 'monthly', priority: '0.6' }
+    ];
+
+    const catalogIds: string[] = [];
+    for (const col of ['packages', 'tickets', 'hotels', 'transport']) {
+      const items = store.collections?.[col]?.data;
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (item?.id) catalogIds.push(String(item.id));
+        }
+      }
+    }
+
+    const urlBlocks = [
+      ...staticPages.map(
+        (p) => `  <url>
+    <loc>${origin}${p.path}</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>${p.changefreq}</changefreq>
+    <priority>${p.priority}</priority>
+    <xhtml:link rel="alternate" hreflang="en-in" href="${origin}${p.path}?region=IN" />
+    <xhtml:link rel="alternate" hreflang="en-my" href="${origin}${p.path}?region=MY" />
+    <xhtml:link rel="alternate" hreflang="en-sg" href="${origin}${p.path}?region=SG" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="${origin}${p.path}" />
+  </url>`
+      ),
+      ...catalogIds.slice(0, 100).map(
+        (id) => `  <url>
+    <loc>${origin}/package?id=${encodeURIComponent(id)}</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.75</priority>
+  </url>`
+      )
+    ];
+
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.send(`<?xml version="1.0" encoding="UTF-8"?>
+<urlset
+  xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+  xmlns:xhtml="http://www.w3.org/1999/xhtml"
+>
+${urlBlocks.join('\n')}
+</urlset>`);
   });
 
   if (process.env.NODE_ENV !== 'production') {
