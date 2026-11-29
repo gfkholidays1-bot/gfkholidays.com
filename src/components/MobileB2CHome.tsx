@@ -57,16 +57,13 @@ import {
   TransportRoute,
   Agent,
   GlobalSettings,
-  AvailableFlight,
   PackagePoster,
   FlightInquiry
 } from '../types';
 import {
-  DEFAULT_AVAILABLE_FLIGHTS,
   DEFAULT_PACKAGE_POSTERS
 } from '../data';
 import PartnerAllianceSection from './PartnerAllianceSection';
-import FlightFinderSection from './FlightFinderSection';
 import PackageQuickViewModal from './PackageQuickViewModal';
 import CardPhotoCarousel from './CardPhotoCarousel';
 import { useCurrencyRate } from '../lib/currency';
@@ -99,14 +96,14 @@ export default function MobileB2CHome({
   imageMap,
   onNavigate,
   onRequestLogin: _onRequestLogin,
-  onSubmitFlightInquiry
+  onSubmitFlightInquiry: _onSubmitFlightInquiry
 }: MobileB2CHomeProps) {
   const { formatPrice, geoInfo } = useCurrencyRate();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeBannerIdx, setActiveBannerIdx] = useState(0);
   const [selectedLocation, setSelectedLocation] = useState('ALL');
   const [selectedQuickCategory, setSelectedQuickCategory] = useState('ALL');
-  const [activeTab, setActiveTab] = useState<'all' | 'packages' | 'tickets' | 'hotels' | 'flights'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'tickets' | 'hotels' | 'packages'>('all');
   const defaultOriginCountry =
     geoInfo?.countryCode === 'MY' ? 'Malaysia' : geoInfo?.countryCode === 'SG' ? 'Singapore' : 'India';
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -116,7 +113,7 @@ export default function MobileB2CHome({
     const handleSectionFocus = (e: Event) => {
       const detail = (e as CustomEvent<{ sectionId?: string }>).detail;
       const id = detail?.sectionId;
-      if (id === HOME_SECTIONS.flights || id === HOME_SECTIONS.packages || id === HOME_SECTIONS.tickets || id === HOME_SECTIONS.hotels) {
+      if (id === HOME_SECTIONS.tickets || id === HOME_SECTIONS.hotels || id === HOME_SECTIONS.packages) {
         setActiveTab(id);
       }
     };
@@ -126,11 +123,10 @@ export default function MobileB2CHome({
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('IntersectionObserver' in window)) return;
-    const sectionIds: Array<'flights' | 'packages' | 'tickets' | 'hotels'> = [
-      HOME_SECTIONS.flights,
-      HOME_SECTIONS.packages,
+    const sectionIds: Array<'tickets' | 'hotels' | 'packages'> = [
       HOME_SECTIONS.tickets,
-      HOME_SECTIONS.hotels
+      HOME_SECTIONS.hotels,
+      HOME_SECTIONS.packages
     ];
 
     const observer = new IntersectionObserver(
@@ -139,7 +135,7 @@ export default function MobileB2CHome({
           .filter((entry) => entry.isIntersecting)
           .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
         if (visible.length > 0) {
-          const id = visible[0].target.id as 'flights' | 'packages' | 'tickets' | 'hotels';
+          const id = visible[0].target.id as 'tickets' | 'hotels' | 'packages';
           if (sectionIds.includes(id)) {
             setActiveTab(id);
           }
@@ -618,55 +614,10 @@ export default function MobileB2CHome({
     setActivePackageModal(null);
   };
 
-  // GFK Fixed-Allotment Flight Seat Request / Booking Dispatcher (payments go to booking@gfkholidays.com)
-  const handleBookAvailableFlight = (flight: AvailableFlight) => {
-    onNavigate('/checkout', {
-      product: {
-        id: flight.id,
-        title: `${flight.airline} ${flight.flightNumber} (${flight.originCode} → ${flight.destinationCode})`,
-        name: `${flight.airline} ${flight.flightNumber}`,
-        destination: flight.destinationCity,
-        image: 'kl',
-        base_price: flight.farePerPax,
-        category: 'Flight',
-        isFlight: true
-      },
-      pax: 1,
-      date: flight.departureDate,
-      timeSlot: `${flight.departureTime} – ${flight.arrivalTime}`,
-      optionName: `${flight.cabinClass || 'Economy'} · ${flight.baggage || '20kg Baggage'}`,
-      displayPrice: flight.farePerPax,
-      total: flight.farePerPax,
-      commission: 0
-    });
-  };
-
-  const availableFlightsList: AvailableFlight[] =
-    Array.isArray(globalSettings.availableFlights) && globalSettings.availableFlights.length > 0
-      ? globalSettings.availableFlights
-      : DEFAULT_AVAILABLE_FLIGHTS;
-
   const packagePostersList: PackagePoster[] =
     Array.isArray(globalSettings.packagePosters) && globalSettings.packagePosters.length > 0
       ? globalSettings.packagePosters
       : DEFAULT_PACKAGE_POSTERS;
-
-  const getFlightStatusClass = (status: AvailableFlight['status']) => {
-    switch (status) {
-      case 'ON TIME':
-        return 'bg-emerald-50 text-emerald-800 border-emerald-200';
-      case 'BOARDING':
-        return 'bg-sky-50 text-sky-800 border-sky-200';
-      case 'LIMITED SEATS':
-        return 'bg-amber-50 text-amber-800 border-amber-200';
-      case 'DELAYED':
-        return 'bg-rose-50 text-rose-800 border-rose-200';
-      case 'DEPARTED':
-        return 'bg-zinc-100 text-zinc-600 border-zinc-200';
-      default:
-        return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-    }
-  };
 
   return (
     <div className="flex flex-col w-full max-w-full overflow-x-clip bg-zinc-50 pb-20 text-zinc-900 font-sans">
@@ -807,7 +758,7 @@ export default function MobileB2CHome({
                 {globalSettings.heroBadgeText || 'Licensed Malaysia Destination Operator'}
               </p>
               <h1 className="text-white text-[18px] sm:text-xl font-extrabold tracking-tight leading-[1.15] mt-0.5 drop-shadow-[0_2px_8px_rgba(0,0,0,0.75)]">
-                <span className="font-serif italic font-semibold text-amber-300 block">
+                <span className="font-extrabold text-amber-300 block">
                   {globalSettings.heroTitleLine1 || 'Experience Truly Asia:'}
                 </span>
                 {globalSettings.heroTitleLine2 || "Malaysia's Finest Tours, Activities & Stays."}
@@ -1009,13 +960,12 @@ export default function MobileB2CHome({
           4. QUICK CATEGORY JUMP BAR (AUTO-SCROLLS TO SELECTED SECTION)
       ===================================================================== */}
       <div className="bg-zinc-50 border-b border-zinc-200 px-3.5 py-2.5">
-        <div className="grid grid-cols-5 gap-1 bg-zinc-200/75 p-1 rounded-xl">
+        <div className="grid grid-cols-4 gap-1 bg-zinc-200/75 p-1 rounded-xl">
           {[
-            { id: 'all', label: 'All', targetId: HOME_SECTIONS.flights },
-            { id: 'flights', label: 'Flights', targetId: HOME_SECTIONS.flights },
-            { id: 'packages', label: 'Packages', targetId: HOME_SECTIONS.packages },
+            { id: 'all', label: 'All', targetId: HOME_SECTIONS.tickets },
             { id: 'tickets', label: 'Tickets', targetId: HOME_SECTIONS.tickets },
-            { id: 'hotels', label: 'Hotels', targetId: HOME_SECTIONS.hotels }
+            { id: 'hotels', label: 'Hotels', targetId: HOME_SECTIONS.hotels },
+            { id: 'packages', label: 'Packages', targetId: HOME_SECTIONS.packages }
           ].map((t) => (
             <button
               key={t.id}
@@ -1023,7 +973,7 @@ export default function MobileB2CHome({
               onClick={() => {
                 setActiveTab(t.id as any);
                 requestAnimationFrame(() => {
-                  scrollToHomeSection(t.targetId, t.id === 'flights');
+                  scrollToHomeSection(t.targetId, false);
                 });
               }}
               className={`py-2 px-1 rounded-lg text-[10.5px] font-bold whitespace-nowrap transition-colors cursor-pointer ${
@@ -1035,20 +985,6 @@ export default function MobileB2CHome({
           ))}
         </div>
       </div>
-
-      {/* =====================================================================
-          UPPER VIEW: FLIGHTS SEARCH FIRST + FARE QUOTE REQUEST
-      ===================================================================== */}
-      <FlightFinderSection
-        sectionId={HOME_SECTIONS.flights}
-        flights={availableFlightsList}
-        variant="mobile-upper"
-        flightsEmail={globalSettings.flightsEmail || 'flights@gfkholidays.com'}
-        bookingEmail={globalSettings.bookingEmail || 'booking@gfkholidays.com'}
-        onReserveFlight={handleBookAvailableFlight}
-        onNavigate={onNavigate}
-        onSubmitInquiry={onSubmitFlightInquiry}
-      />
 
       {/* 5. GENEROUS SCROLL BREATHING BAND & OPTIONAL PROMO BANNER */}
       <section className="px-3.5 py-6 bg-zinc-50 border-b border-zinc-200 space-y-4">
@@ -1123,366 +1059,366 @@ export default function MobileB2CHome({
       </section>
 
       {/* =====================================================================
-          SECTION A: HOLIDAYS & TOUR PACKAGES
+          SECTION A: INSTANT ATTRACTION E-TICKETS (FIRST - CORE PRODUCT)
+      ===================================================================== */}
+      <section id={HOME_SECTIONS.tickets} data-aistudio-editable="true" className="scroll-mt-16 px-3.5 pt-8 pb-8 bg-white border-b border-zinc-200">
+        <div className="mb-5 pb-3.5 border-b border-zinc-200 flex items-end justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[10.5px] font-bold uppercase tracking-wider text-purple-700">
+              Attraction Tickets
+            </p>
+            <h2 className="text-lg font-black text-zinc-950 tracking-tight leading-tight mt-0.5">
+              Instant Attraction E-Tickets
+            </h2>
+            <p className="text-[11px] font-medium text-zinc-500 mt-0.5 truncate">
+              Instant gate QR entry across Malaysia
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/tickets')}
+            className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-0.5 cursor-pointer shrink-0 py-1"
+          >
+            <span>All Passes</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          {filteredTickets.slice(0, 6).map((ticket) => (
+            <div
+              key={ticket.id}
+              className="bg-white border border-zinc-200 hover:border-purple-500 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors shadow-2xs"
+            >
+              <div
+                className="cursor-pointer"
+                onClick={() => {
+                  setActiveTicketModal(ticket);
+                  setTicketSelectedCategoryIdx(0);
+                }}
+              >
+                <CardPhotoCarousel
+                  primaryImage={ticket.image}
+                  mediaUrls={ticket.mediaUrls}
+                  imageMap={imageMap}
+                  fallbackKey="petronas"
+                  alt={ticket.name}
+                  className="h-28 bg-zinc-100"
+                  accentColorClass="text-purple-300"
+                  counterPositionClass="top-1.5 right-1.5"
+                >
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
+                  {ticket.trending && (
+                    <span className="absolute top-1.5 left-1.5 bg-amber-400 text-zinc-950 text-[9px] font-extrabold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
+                      <Flame className="w-2.5 h-2.5 shrink-0" />
+                      Trending
+                    </span>
+                  )}
+                  <span className="absolute bottom-1.5 left-2 right-2 text-white text-[10px] font-semibold truncate pointer-events-none">
+                    {ticket.location || 'Malaysia'}
+                  </span>
+                </CardPhotoCarousel>
+              </div>
+
+              <div className="p-2.5 flex-1 flex flex-col justify-between">
+                <div>
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-purple-700 block mb-0.5">
+                    Gate E-Ticket
+                  </span>
+                  <h4
+                    onClick={() => {
+                      setActiveTicketModal(ticket);
+                      setTicketSelectedCategoryIdx(0);
+                    }}
+                    className="text-xs font-bold text-zinc-900 line-clamp-2 leading-snug hover:text-emerald-700 cursor-pointer"
+                  >
+                    {ticket.name}
+                  </h4>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2 pt-2 border-t border-zinc-100">
+                  <div className="tabular-nums min-w-0">
+                    <span className="text-[9px] text-zinc-400 block leading-none">From</span>
+                    <span className="text-xs font-extrabold text-zinc-950 truncate block">
+                      {formatPrice(Number(ticket.ticketCategories?.[0]?.price ?? ticket.price) || 0)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTicketModal(ticket);
+                      setTicketSelectedCategoryIdx(0);
+                    }}
+                    className="bg-zinc-900 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer shrink-0"
+                  >
+                    Select
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* =====================================================================
+          SECTION B: DIRECT CONTRACTED HOTELS & RESORTS (SECOND)
+      ===================================================================== */}
+      <section id={HOME_SECTIONS.hotels} data-aistudio-editable="true" className="scroll-mt-16 px-3.5 pt-8 pb-8 bg-zinc-50 border-b border-zinc-200">
+        <div className="mb-5 pb-3.5 border-b border-zinc-200 flex items-end justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-700">
+              Hotels &amp; Resorts
+            </p>
+            <h2 className="text-lg font-black text-zinc-950 tracking-tight leading-tight mt-0.5">
+              Top Malaysia Hotels &amp; Resorts
+            </h2>
+            <p className="text-[11px] font-medium text-zinc-500 mt-0.5 truncate">
+              Direct hotel rates across Malaysia
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/hotels')}
+            className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-0.5 cursor-pointer shrink-0 py-1"
+          >
+            <span>View All</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="space-y-3">
+          {filteredHotels.slice(0, 4).map((hotel) => (
+            <div
+              key={hotel.id}
+              className="bg-white border border-zinc-200 hover:border-emerald-500 rounded-2xl p-2.5 flex items-center gap-3 transition-colors shadow-2xs"
+            >
+              <div
+                className="w-24 h-24 rounded-xl overflow-hidden bg-zinc-100 shrink-0 cursor-pointer relative"
+                onClick={() => {
+                  setActiveHotelModal(hotel);
+                  setHotelSelectedRoomIdx(0);
+                }}
+              >
+                <CardPhotoCarousel
+                  primaryImage={hotel.image}
+                  mediaUrls={hotel.mediaUrls}
+                  imageMap={imageMap}
+                  fallbackKey="hotel"
+                  alt={hotel.name}
+                  className="w-full h-full"
+                  accentColorClass="text-emerald-300"
+                  counterPositionClass="bottom-1 right-1"
+                >
+                  {hotel.trending && (
+                    <span className="absolute top-1 left-1 bg-amber-400 text-zinc-950 text-[8.5px] font-extrabold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
+                      <Flame className="w-2.5 h-2.5 shrink-0" />
+                      Hot
+                    </span>
+                  )}
+                </CardPhotoCarousel>
+              </div>
+
+              <div className="flex-1 min-w-0">
+                <div className="text-[9.5px] uppercase tracking-wider text-emerald-700 font-bold truncate">
+                  Hotel Contract · {hotel.cat || 'Direct'} · {hotel.location || 'Malaysia'}
+                </div>
+                <h4
+                  onClick={() => {
+                    setActiveHotelModal(hotel);
+                    setHotelSelectedRoomIdx(0);
+                  }}
+                  className="text-xs font-bold text-zinc-900 truncate hover:text-emerald-700 cursor-pointer mt-0.5"
+                >
+                  {hotel.name}
+                </h4>
+                <div className="text-[10px] text-zinc-500 truncate mt-0.5">
+                  {hotel.roomCategories?.length ? `${hotel.roomCategories.length} Room Types · Check Availability First` : 'Availability Checked First · RM 0 Upfront'}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2 pt-1.5 border-t border-zinc-100">
+                  <span className="text-xs font-extrabold text-zinc-950 tabular-nums min-w-0 truncate">
+                    {formatPrice(Number(hotel.roomCategories?.[0]?.price ?? hotel.price) || 0)}
+                    <span className="text-[10px] font-normal text-zinc-500"> /night</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveHotelModal(hotel);
+                      setHotelSelectedRoomIdx(0);
+                    }}
+                    className="bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1 rounded-lg text-[10px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    Check Stay
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* =====================================================================
+          SECTION C: HOLIDAYS & TOUR PACKAGES (THIRD)
       ===================================================================== */}
       <section id={HOME_SECTIONS.packages} data-aistudio-editable="true" className="scroll-mt-16 pt-8 pb-8 bg-white border-b border-zinc-200">
         <div className="px-3.5 mb-5 pb-3.5 border-b border-zinc-200 flex items-end justify-between gap-2">
-          <div className="border-l-4 border-amber-500 pl-3 min-w-0">
-            <p className="text-[10px] font-mono font-bold uppercase tracking-widest text-amber-700">
+          <div className="min-w-0">
+            <p className="text-[10.5px] font-bold uppercase tracking-wider text-amber-700">
               Holiday Packages
             </p>
-            <h2 className="text-xl font-black text-zinc-950 tracking-tight leading-tight mt-0.5">
-              Holiday Tour Packages
+            <h2 className="text-lg font-black text-zinc-950 tracking-tight leading-tight mt-0.5">
+              Malaysia Holiday Packages
             </h2>
             <p className="text-[11px] font-medium text-zinc-500 mt-0.5 truncate">
               Guided itineraries &amp; transfers included
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/search', { category: 'Packages' })}
+            className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-0.5 cursor-pointer shrink-0 py-1"
+          >
+            <span>View All</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        {selectedQuickCategory !== 'ALL' && (
+          <div className="mx-3.5 mb-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between text-xs font-bold text-amber-950">
+            <span>
+              Filtered: {quickCategoryOptions.find((c) => c.id === selectedQuickCategory)?.label}
+            </span>
             <button
               type="button"
-              onClick={() => onNavigate('/search', { category: 'Packages' })}
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-0.5 cursor-pointer shrink-0 py-1"
+              onClick={() => setSelectedQuickCategory('ALL')}
+              className="text-amber-800 underline cursor-pointer"
             >
-              <span>View All</span>
-              <ChevronRight className="w-4 h-4" />
+              Clear
             </button>
           </div>
+        )}
 
-          {selectedQuickCategory !== 'ALL' && (
-            <div className="mx-3.5 mb-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between text-xs font-bold text-amber-950">
-              <span>
-                Filtered: {quickCategoryOptions.find((c) => c.id === selectedQuickCategory)?.label}
+        {selectedQuickCategory === 'transfers' && _transport.length > 0 && (
+          <div className="mx-3.5 mb-4 p-3 bg-blue-50/70 border border-blue-200 rounded-2xl space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold text-zinc-950 flex items-center gap-1.5">
+                <Car className="w-3.5 h-3.5 text-blue-700" />
+                Private Chauffeur Transfers
               </span>
               <button
                 type="button"
-                onClick={() => setSelectedQuickCategory('ALL')}
-                className="text-amber-800 underline cursor-pointer"
+                onClick={() => onNavigate('/transport')}
+                className="text-[11px] font-bold text-blue-700 cursor-pointer"
               >
-                Clear
+                View All
               </button>
             </div>
-          )}
-
-          {selectedQuickCategory === 'transfers' && _transport.length > 0 && (
-            <div className="mx-3.5 mb-4 p-3 bg-blue-50/70 border border-blue-200 rounded-2xl space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-extrabold text-zinc-950 flex items-center gap-1.5">
-                  <Car className="w-3.5 h-3.5 text-blue-700" />
-                  Private Chauffeur Transfers
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/transport')}
-                  className="text-[11px] font-bold text-blue-700 cursor-pointer"
+            <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
+              {_transport.slice(0, 4).map((tr) => (
+                <div
+                  key={tr.id}
+                  onClick={() => onNavigate('/package', { id: tr.id })}
+                  className="w-[210px] shrink-0 bg-white border border-zinc-200 rounded-xl p-2.5 cursor-pointer"
                 >
-                  View All
-                </button>
-              </div>
-              <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
-                {_transport.slice(0, 4).map((tr) => (
-                  <div
-                    key={tr.id}
-                    onClick={() => onNavigate('/package', { id: tr.id })}
-                    className="w-[210px] shrink-0 bg-white border border-zinc-200 rounded-xl p-2.5 cursor-pointer"
-                  >
-                    <div className="text-[11px] font-bold text-zinc-900 line-clamp-2">{tr.name}</div>
-                    <div className="text-xs font-extrabold text-blue-700 mt-1.5 tabular-nums">
-                      {formatPrice(Number(tr.car) || 0)} <span className="text-[10px] font-normal text-zinc-500">/ car</span>
-                    </div>
+                  <div className="text-[11px] font-bold text-zinc-900 line-clamp-2">{tr.name}</div>
+                  <div className="text-xs font-extrabold text-blue-700 mt-1.5 tabular-nums">
+                    {formatPrice(Number(tr.car) || 0)} <span className="text-[10px] font-normal text-zinc-500">/ car</span>
                   </div>
-                ))}
-              </div>
+                </div>
+              ))}
             </div>
-          )}
-
-          <div className="flex gap-3 overflow-x-auto overscroll-x-contain snap-x snap-mandatory px-3.5 pb-1 no-scrollbar">
-            {filteredPackages.map((pkg) => (
-              <div
-                key={pkg.id}
-                className="w-[264px] shrink-0 snap-start bg-zinc-50/70 hover:bg-white border border-zinc-200 hover:border-emerald-600 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors shadow-2xs"
-              >
-                <div
-                  className="cursor-pointer"
-                  onClick={() => setActivePackageModal(pkg)}
-                >
-                  <CardPhotoCarousel
-                    primaryImage={pkg.image}
-                    mediaUrls={pkg.mediaUrls}
-                    imageMap={imageMap}
-                    fallbackKey="langkawi"
-                    alt={pkg.title}
-                    className="h-32 bg-zinc-100"
-                    accentColorClass="text-emerald-300"
-                    counterPositionClass="bottom-7 right-2"
-                  >
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent pointer-events-none" />
-                    {pkg.trending && (
-                      <div className="absolute top-2 left-2 bg-amber-400 text-zinc-950 text-[9.5px] font-extrabold px-2 py-0.5 rounded-md inline-flex items-center gap-0.5">
-                        <Flame className="w-2.5 h-2.5 shrink-0" />
-                        Trending
-                      </div>
-                    )}
-                    <div className="absolute top-2 right-2 bg-zinc-950/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md tabular-nums">
-                      {pkg.duration_days}D/{pkg.duration_days - 1}N
-                    </div>
-                    <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[10px] text-white font-semibold pointer-events-none">
-                      <span className="flex items-center gap-1 truncate">
-                        <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
-                        <span className="truncate">{pkg.destination}</span>
-                      </span>
-                      <span className="flex items-center gap-0.5 text-amber-300 shrink-0 ml-1 tabular-nums">
-                        <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                        {pkg.rating || 4.9}
-                      </span>
-                    </div>
-                  </CardPhotoCarousel>
-                </div>
-
-                <div className="p-3 bg-white flex-1 flex flex-col justify-between">
-                  <div>
-                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-amber-700 block mb-0.5">
-                      Tour Package · {pkg.duration_days} Days
-                    </span>
-                    <h4
-                      onClick={() => setActivePackageModal(pkg)}
-                      className="text-xs font-bold text-zinc-900 leading-snug line-clamp-2 hover:text-emerald-700 cursor-pointer"
-                    >
-                      {pkg.title}
-                    </h4>
-                  </div>
-
-                  <div className="pt-2.5 mt-2.5 border-t border-zinc-100 flex flex-col gap-2">
-                    <div className="tabular-nums min-w-0 flex items-baseline justify-between gap-2">
-                      <div className="text-sm font-extrabold text-zinc-950 leading-tight truncate">
-                        {formatPrice(Number(pkg.base_price) || 0)}
-                        <span className="text-[10px] font-normal text-zinc-500"> /pax</span>
-                      </div>
-                      <span className="text-[10px] text-zinc-400 line-through leading-none shrink-0">
-                        {formatPrice(Number(pkg.original_price) || Math.round((Number(pkg.base_price) || 0) * 1.25))}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setQuickViewPackage(pkg)}
-                        className="border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 px-2 py-1.5 rounded-lg text-[10.5px] font-bold cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
-                      >
-                        <Eye className="w-3 h-3 text-emerald-700 shrink-0" />
-                        <span>Quick View</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActivePackageModal(pkg)}
-                        className="bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer text-center whitespace-nowrap"
-                      >
-                        Select
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
           </div>
-        </section>
+        )}
 
-      {/* =====================================================================
-          SECTION B: ATTRACTION TICKETS & PASSES
-      ===================================================================== */}
-      <section id={HOME_SECTIONS.tickets} data-aistudio-editable="true" className="scroll-mt-16 px-3.5 pt-8 pb-8 bg-zinc-50 border-b border-zinc-200">
-        <div className="mb-5 pb-3.5 border-b border-zinc-200 flex items-end justify-between gap-2">
-          <div className="border-l-4 border-purple-600 pl-3 min-w-0">
-            <p className="text-[10px] font-mono font-bold uppercase tracking-widest text-purple-700">
-              Attraction Passes
-            </p>
-            <h2 className="text-xl font-black text-zinc-950 tracking-tight leading-tight mt-0.5">
-              Attraction E-Tickets
-            </h2>
-            <p className="text-[11px] font-medium text-zinc-500 mt-0.5 truncate">
-              Instant turnstile QR entry across Malaysia
-            </p>
-          </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/tickets')}
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-0.5 cursor-pointer shrink-0 py-1"
+        <div className="flex gap-3 overflow-x-auto overscroll-x-contain snap-x snap-mandatory px-3.5 pb-1 no-scrollbar">
+          {filteredPackages.map((pkg) => (
+            <div
+              key={pkg.id}
+              className="w-[264px] shrink-0 snap-start bg-zinc-50/70 hover:bg-white border border-zinc-200 hover:border-emerald-600 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors shadow-2xs"
             >
-              <span>All Passes</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            {filteredTickets.slice(0, 6).map((ticket) => (
               <div
-                key={ticket.id}
-                className="bg-white border border-zinc-200 hover:border-purple-500 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors shadow-2xs"
+                className="cursor-pointer"
+                onClick={() => setActivePackageModal(pkg)}
               >
-                <div
-                  className="cursor-pointer"
-                  onClick={() => {
-                    setActiveTicketModal(ticket);
-                    setTicketSelectedCategoryIdx(0);
-                  }}
+                <CardPhotoCarousel
+                  primaryImage={pkg.image}
+                  mediaUrls={pkg.mediaUrls}
+                  imageMap={imageMap}
+                  fallbackKey="langkawi"
+                  alt={pkg.title}
+                  className="h-32 bg-zinc-100"
+                  accentColorClass="text-emerald-300"
+                  counterPositionClass="bottom-7 right-2"
                 >
-                  <CardPhotoCarousel
-                    primaryImage={ticket.image}
-                    mediaUrls={ticket.mediaUrls}
-                    imageMap={imageMap}
-                    fallbackKey="petronas"
-                    alt={ticket.name}
-                    className="h-28 bg-zinc-100"
-                    accentColorClass="text-purple-300"
-                    counterPositionClass="top-1.5 right-1.5"
-                  >
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
-                    {ticket.trending && (
-                      <span className="absolute top-1.5 left-1.5 bg-amber-400 text-zinc-950 text-[9px] font-extrabold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
-                        <Flame className="w-2.5 h-2.5 shrink-0" />
-                        Trending
-                      </span>
-                    )}
-                    <span className="absolute bottom-1.5 left-2 right-2 text-white text-[10px] font-semibold truncate pointer-events-none">
-                      {ticket.location || 'Malaysia'}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent pointer-events-none" />
+                  {pkg.trending && (
+                    <div className="absolute top-2 left-2 bg-amber-400 text-zinc-950 text-[9.5px] font-extrabold px-2 py-0.5 rounded-md inline-flex items-center gap-0.5">
+                      <Flame className="w-2.5 h-2.5 shrink-0" />
+                      Trending
+                    </div>
+                  )}
+                  <div className="absolute top-2 right-2 bg-zinc-950/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md tabular-nums">
+                    {pkg.duration_days}D/{pkg.duration_days - 1}N
+                  </div>
+                  <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[10px] text-white font-semibold pointer-events-none">
+                    <span className="flex items-center gap-1 truncate">
+                      <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <span className="truncate">{pkg.destination}</span>
                     </span>
-                  </CardPhotoCarousel>
+                    <span className="flex items-center gap-0.5 text-amber-300 shrink-0 ml-1 tabular-nums">
+                      <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                      {pkg.rating || 4.9}
+                    </span>
+                  </div>
+                </CardPhotoCarousel>
+              </div>
+
+              <div className="p-3 bg-white flex-1 flex flex-col justify-between">
+                <div>
+                  <span className="text-[9.5px] font-bold uppercase tracking-wider text-amber-700 block mb-0.5">
+                    Tour Package · {pkg.duration_days} Days
+                  </span>
+                  <h4
+                    onClick={() => setActivePackageModal(pkg)}
+                    className="text-xs font-bold text-zinc-900 leading-snug line-clamp-2 hover:text-emerald-700 cursor-pointer"
+                  >
+                    {pkg.title}
+                  </h4>
                 </div>
 
-                <div className="p-2.5 flex-1 flex flex-col justify-between">
-                  <div>
-                    <span className="text-[9px] font-bold uppercase tracking-wider text-purple-700 block mb-0.5">
-                      Gate E-Ticket
-                    </span>
-                    <h4
-                      onClick={() => {
-                        setActiveTicketModal(ticket);
-                        setTicketSelectedCategoryIdx(0);
-                      }}
-                      className="text-xs font-bold text-zinc-900 line-clamp-2 leading-snug hover:text-emerald-700 cursor-pointer"
-                    >
-                      {ticket.name}
-                    </h4>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2 pt-2 border-t border-zinc-100">
-                    <div className="tabular-nums min-w-0">
-                      <span className="text-[9px] text-zinc-400 block leading-none">From</span>
-                      <span className="text-xs font-extrabold text-zinc-950 truncate block">
-                        {formatPrice(Number(ticket.ticketCategories?.[0]?.price ?? ticket.price) || 0)}
-                      </span>
+                <div className="pt-2.5 mt-2.5 border-t border-zinc-100 flex flex-col gap-2">
+                  <div className="tabular-nums min-w-0 flex items-baseline justify-between gap-2">
+                    <div className="text-sm font-extrabold text-zinc-950 leading-tight truncate">
+                      {formatPrice(Number(pkg.base_price) || 0)}
+                      <span className="text-[10px] font-normal text-zinc-500"> /pax</span>
                     </div>
+                    <span className="text-[10px] text-zinc-400 line-through leading-none shrink-0">
+                      {formatPrice(Number(pkg.original_price) || Math.round((Number(pkg.base_price) || 0) * 1.25))}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        setActiveTicketModal(ticket);
-                        setTicketSelectedCategoryIdx(0);
-                      }}
-                      className="bg-zinc-900 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer shrink-0"
+                      onClick={() => setQuickViewPackage(pkg)}
+                      className="border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 px-2 py-1.5 rounded-lg text-[10.5px] font-bold cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                    >
+                      <Eye className="w-3 h-3 text-emerald-700 shrink-0" />
+                      <span>Quick View</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActivePackageModal(pkg)}
+                      className="bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer text-center whitespace-nowrap"
                     >
                       Select
                     </button>
                   </div>
                 </div>
               </div>
-            ))}
-          </div>
-        </section>
-
-      {/* =====================================================================
-          SECTION C: DIRECT CONTRACTED HOTELS & RESORTS
-      ===================================================================== */}
-      <section id={HOME_SECTIONS.hotels} data-aistudio-editable="true" className="scroll-mt-16 px-3.5 pt-8 pb-8 bg-white border-b border-zinc-200">
-        <div className="mb-5 pb-3.5 border-b border-zinc-200 flex items-end justify-between gap-2">
-          <div className="border-l-4 border-emerald-600 pl-3 min-w-0">
-            <p className="text-[10px] font-mono font-bold uppercase tracking-widest text-emerald-700">
-              Hotels &amp; Stays
-            </p>
-            <h2 className="text-xl font-black text-zinc-950 tracking-tight leading-tight mt-0.5">
-              Contracted Hotels &amp; Resorts
-            </h2>
-            <p className="text-[11px] font-medium text-zinc-500 mt-0.5 truncate">
-              Guaranteed local room allotments
-            </p>
-          </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/hotels')}
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-0.5 cursor-pointer shrink-0 py-1"
-            >
-              <span>View All</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="space-y-3">
-            {filteredHotels.slice(0, 4).map((hotel) => (
-              <div
-                key={hotel.id}
-                className="bg-white border border-zinc-200 hover:border-emerald-500 rounded-2xl p-2.5 flex items-center gap-3 transition-colors shadow-2xs"
-              >
-                <div
-                  className="w-24 h-24 rounded-xl overflow-hidden bg-zinc-100 shrink-0 cursor-pointer relative"
-                  onClick={() => {
-                    setActiveHotelModal(hotel);
-                    setHotelSelectedRoomIdx(0);
-                  }}
-                >
-                  <CardPhotoCarousel
-                    primaryImage={hotel.image}
-                    mediaUrls={hotel.mediaUrls}
-                    imageMap={imageMap}
-                    fallbackKey="hotel"
-                    alt={hotel.name}
-                    className="w-full h-full"
-                    accentColorClass="text-emerald-300"
-                    counterPositionClass="bottom-1 right-1"
-                  >
-                    {hotel.trending && (
-                      <span className="absolute top-1 left-1 bg-amber-400 text-zinc-950 text-[8.5px] font-extrabold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5">
-                        <Flame className="w-2.5 h-2.5 shrink-0" />
-                        Hot
-                      </span>
-                    )}
-                  </CardPhotoCarousel>
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="text-[9.5px] uppercase tracking-wider text-emerald-700 font-bold truncate">
-                    Hotel Contract · {hotel.cat || 'Direct'} · {hotel.location || 'Malaysia'}
-                  </div>
-                  <h4
-                    onClick={() => {
-                      setActiveHotelModal(hotel);
-                      setHotelSelectedRoomIdx(0);
-                    }}
-                    className="text-xs font-bold text-zinc-900 truncate hover:text-emerald-700 cursor-pointer mt-0.5"
-                  >
-                    {hotel.name}
-                  </h4>
-                  <div className="text-[10px] text-zinc-500 truncate mt-0.5">
-                    {hotel.roomCategories?.length ? `${hotel.roomCategories.length} Room Types · Check Availability First` : 'Availability Checked First · RM 0 Upfront'}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2 pt-1.5 border-t border-zinc-100">
-                    <span className="text-xs font-extrabold text-zinc-950 tabular-nums min-w-0 truncate">
-                      {formatPrice(Number(hotel.roomCategories?.[0]?.price ?? hotel.price) || 0)}
-                      <span className="text-[10px] font-normal text-zinc-500"> /night</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveHotelModal(hotel);
-                        setHotelSelectedRoomIdx(0);
-                      }}
-                      className="bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1 rounded-lg text-[10px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
-                    >
-                      Check Stay
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* =====================================================================
           SECTION D: ONGOING PACKAGE CAMPAIGNS & POSTERS
@@ -1490,11 +1426,11 @@ export default function MobileB2CHome({
       {packagePostersList.length > 0 && (
         <section id={HOME_SECTIONS.posters} className="scroll-mt-16 pt-7 pb-6 bg-zinc-50 border-b border-zinc-200">
           <div className="px-3.5 mb-4 pb-3 border-b border-zinc-200 flex items-end justify-between gap-2">
-            <div className="border-l-4 border-rose-600 pl-3">
-              <p className="text-[10.5px] font-mono font-bold uppercase tracking-widest text-rose-700 mb-0.5">
-                Active Departures &amp; Posters
+            <div>
+              <p className="text-[10.5px] font-bold uppercase tracking-wider text-rose-700 mb-0.5">
+                Featured Deals
               </p>
-              <h2 className="text-xl font-black text-zinc-950 tracking-tight leading-tight">
+              <h2 className="text-lg font-black text-zinc-950 tracking-tight leading-tight">
                 Ongoing Package Posters
               </h2>
             </div>
@@ -1563,69 +1499,68 @@ export default function MobileB2CHome({
         </section>
       )}
 
-      {/* Flights moved into the Upper View above */}
-
       {/* =====================================================================
-          SECTION F: PACKAGE COLLAGE & RECENT COMPLETED TRIPS WITH REVIEWS & PHOTOS
+          SECTION E: OFFICIAL PARTNERS, OTAs & AIRLINE NETWORK LOGOS
       ===================================================================== */}
-      <section id={HOME_SECTIONS.gallery} className="scroll-mt-16 px-3.5 pt-7 pb-6 bg-zinc-50 border-b border-zinc-200 space-y-6">
-        {/* Sub-part 1: Package Visual Collage */}
-        <div>
-          <div className="mb-3.5 pb-3 border-b border-zinc-200 flex items-end justify-between gap-2">
-            <div className="border-l-4 border-emerald-600 pl-3">
-              <p className="text-[10.5px] font-mono font-bold uppercase tracking-widest text-emerald-700 mb-0.5">
-                Featured Trips Visual Collage
-              </p>
-              <h2 className="text-xl font-black text-zinc-950 tracking-tight leading-tight">
-                Packages &amp; Malaysia Gallery
-              </h2>
-            </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('/search')}
-                className="text-xs font-bold text-emerald-700 flex items-center gap-0.5 cursor-pointer py-1 shrink-0"
-              >
-                <span>Explore</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1.5 rounded-2xl overflow-hidden">
-              {packages.slice(0, 6).map((pkg, idx) => (
-                <button
-                  key={pkg.id}
-                  type="button"
-                  onClick={() => setActivePackageModal(pkg)}
-                  className={`relative overflow-hidden bg-zinc-900 group cursor-pointer ${
-                    idx === 0 ? 'col-span-2 row-span-2 h-44' : 'col-span-1 h-[85px]'
-                  }`}
-                >
-                  <img
-                    src={resolveImage(pkg.image, 'langkawi')}
-                    alt={pkg.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent p-2 flex flex-col justify-end text-left">
-                    <span className="text-[9.5px] font-bold text-amber-300 leading-none truncate">
-                      {pkg.destination}
-                    </span>
-                    <span className={`font-extrabold text-white leading-tight line-clamp-1 ${idx === 0 ? 'text-xs mt-0.5' : 'text-[10px] mt-0.5'}`}>
-                      {pkg.title}
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
-
-      {/* 7. RIGHT-TO-LEFT PARTNER PREVIEW TICKER */}
       <PartnerAllianceSection
         settings={globalSettings}
         onNavigate={onNavigate}
         variant="mobile"
       />
+
+      {/* =====================================================================
+          SECTION F: REAL TRAVELERS & MALAYSIA GALLERY (BELOW PARTNER LOGOS)
+      ===================================================================== */}
+      <section id={HOME_SECTIONS.gallery} className="scroll-mt-16 px-3.5 pt-7 pb-6 bg-zinc-50 border-b border-zinc-200 space-y-6">
+        <div>
+          <div className="mb-3.5 pb-3 border-b border-zinc-200 flex items-end justify-between gap-2">
+            <div>
+              <p className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-700 mb-0.5">
+                Traveler Moments
+              </p>
+              <h2 className="text-lg font-black text-zinc-950 tracking-tight leading-tight">
+                Real Travelers &amp; Malaysia Gallery
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/search')}
+              className="text-xs font-bold text-emerald-700 flex items-center gap-0.5 cursor-pointer py-1 shrink-0"
+            >
+              <span>Explore</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 rounded-2xl overflow-hidden">
+            {packages.slice(0, 6).map((pkg, idx) => (
+              <button
+                key={pkg.id}
+                type="button"
+                onClick={() => setActivePackageModal(pkg)}
+                className={`relative overflow-hidden bg-zinc-900 group cursor-pointer ${
+                  idx === 0 ? 'col-span-2 row-span-2 h-44' : 'col-span-1 h-[85px]'
+                }`}
+              >
+                <img
+                  src={resolveImage(pkg.image, 'langkawi')}
+                  alt={pkg.title}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  referrerPolicy="no-referrer"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent p-2 flex flex-col justify-end text-left">
+                  <span className="text-[9.5px] font-bold text-amber-300 leading-none truncate">
+                    {pkg.destination}
+                  </span>
+                  <span className={`font-extrabold text-white leading-tight line-clamp-1 ${idx === 0 ? 'text-xs mt-0.5' : 'text-[10px] mt-0.5'}`}>
+                    {pkg.title}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
 
       {/* 8. TRAVELER TRUST GUARANTEE */}
       <section className="px-3 pt-3 bg-white">

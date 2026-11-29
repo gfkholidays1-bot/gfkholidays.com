@@ -48,6 +48,18 @@ import PackageQuickViewModal from './PackageQuickViewModal';
 import CardPhotoCarousel from './CardPhotoCarousel';
 import { resolveCatalogGallery } from '../lib/photoStorage';
 import { evaluateCatalogSearch, scoreCatalogTextMatch } from '../lib/smartSearchEngine';
+import {
+  getMergedSupplierConfig,
+  resolveEffectiveTicketPrice,
+  resolveEffectiveOptionPrice,
+  applyMarkupToLiveNetRate
+} from '../lib/supplierPricing';
+import {
+  extractPackageHighlights,
+  formatDaysNights,
+  formatItineraryDayDetails,
+  getPackageSeasonLabel
+} from '../lib/editorialCopy';
 
 interface CatalogBrowserProps {
   viewType: 'packages' | 'transport' | 'hotels' | 'tickets' | 'restaurants' | 'cruises' | 'flights';
@@ -151,7 +163,13 @@ export default function CatalogBrowser({
   const [selectedBudget, setSelectedBudget] = useState<'ALL' | 'budget' | 'mid' | 'luxury'>('ALL');
   const [selectedStyle, setSelectedStyle] = useState('ALL');
   const [onlyTrending, setOnlyTrending] = useState(false);
+  const [ticketFeedFilter, setTicketFeedFilter] = useState<'all' | 'instant' | 'live_supplier'>('all');
   const [expandedItineraryId, setExpandedItineraryId] = useState<string | null>(null);
+
+  const supplierCfg = useMemo(
+    () => getMergedSupplierConfig(globalSettings),
+    [globalSettings]
+  );
 
   // Side-by-Side Comparison state (up to 3 packages)
   const [compareIds, setCompareIds] = useState<string[]>([]);
@@ -213,6 +231,19 @@ export default function CatalogBrowser({
     return d.toISOString().split('T')[0];
   });
   const [modalPax, setModalPax] = useState(2);
+  const [modalLiveAvail, setModalLiveAvail] = useState<{
+    loading: boolean;
+    available: boolean;
+    reason?: string;
+    dynamicPricingApplied?: boolean;
+    slots: Array<{
+      timeSlot: string;
+      spotsLeft: number;
+      available: boolean;
+      wholesaleNetMyr: number;
+      dynamicRateLabel?: string;
+    }>;
+  }>({ loading: false, available: true, slots: [] });
   const [modalSelectedVariantIdx, setModalSelectedVariantIdx] = useState(0);
   const [modalNights, setModalNights] = useState(2);
   const [modalSlot, setModalSlot] = useState('10:00 AM');
@@ -221,6 +252,71 @@ export default function CatalogBrowser({
   useEffect(() => {
     setModalPhotoIdx(0);
   }, [activeTicketModal?.id, activeHotelModal?.id, activePackageModal?.id]);
+
+  useEffect(() => {
+    if (!activeTicketModal?.supplierProvider || !activeTicketModal?.supplierProductId || !modalDate) {
+      setModalLiveAvail({ loading: false, available: true, slots: [] });
+      return;
+    }
+    let cancelled = false;
+    const chosenCat = activeTicketModal.ticketCategories?.[modalSelectedVariantIdx];
+    const fallbackNet =
+      Number(chosenCat?.wholesaleNetMyr || activeTicketModal.wholesaleNetMyr || activeTicketModal.price * 0.8) || 80;
+    setModalLiveAvail((prev) => ({ ...prev, loading: true, reason: undefined }));
+    fetch('/api/suppliers/availability', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: supplierCfg.mode,
+        supplierProductId: activeTicketModal.supplierProductId,
+        supplierTicketTypeId: chosenCat?.supplierTicketTypeId || activeTicketModal.supplierTicketTypeId,
+        travelDate: modalDate,
+        quantity: Math.max(1, modalPax),
+        fallbackNetMyr: fallbackNet
+      })
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        const slots = Array.isArray(data?.slots) ? data.slots : [];
+        const available = Boolean(data?.available) && slots.some((s: any) => s.available);
+        setModalLiveAvail({
+          loading: false,
+          available,
+          reason: data?.rateNote || data?.error,
+          dynamicPricingApplied: Boolean(data?.dynamicPricingApplied),
+          slots
+        });
+        if (available) {
+          const firstAvail = slots.find((s: any) => s.available);
+          if (firstAvail) {
+            setModalSlot((prev) =>
+              slots.some((s: any) => s.timeSlot === prev && s.available) ? prev : firstAvail.timeSlot
+            );
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setModalLiveAvail({ loading: false, available: true, slots: [] });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeTicketModal?.id,
+    activeTicketModal?.supplierProvider,
+    activeTicketModal?.supplierProductId,
+    activeTicketModal?.supplierTicketTypeId,
+    activeTicketModal?.wholesaleNetMyr,
+    activeTicketModal?.price,
+    activeTicketModal?.ticketCategories,
+    modalSelectedVariantIdx,
+    modalDate,
+    modalPax,
+    supplierCfg.mode
+  ]);
 
   // Helper to adjust prices for logged B2B Agent
   const getB2BRate = useCallback(
@@ -423,6 +519,8 @@ export default function CatalogBrowser({
   const filteredTickets = useMemo(() => {
     const qRaw = searchQuery.trim();
     let result = tickets.filter((t) => {
+      if (t.supplierPublished === false) return false;
+      const effectivePrice = resolveEffectiveTicketPrice(t, userRole, agentCommission, supplierCfg);
       const fullText = `${t.category || ''} ${t.info || ''} ${t.addInfo || ''} ${t.instructions || ''} ${(t.ticketCategories || [])
         .map((c) => c.name)
         .join(' ')}`;
@@ -430,23 +528,48 @@ export default function CatalogBrowser({
         !qRaw ||
         scoreCatalogTextMatch(searchQuery, t.name, t.location || 'Malaysia', fullText).isDirect;
       const matchLoc = matchesDest(t.location) || matchesDest(t.name);
-      const matchBud = matchesBudget(t.price);
-      const matchSlider = matchesDynamicPrice(t.price);
+      const matchBud = matchesBudget(effectivePrice);
+      const matchSlider = matchesDynamicPrice(effectivePrice);
       const matchSty = matchesStyle(t);
       const matchTrending = !onlyTrending || Boolean(t.trending);
-      return matchSearch && matchLoc && matchBud && matchSlider && matchSty && matchTrending;
+      const matchFeed =
+        ticketFeedFilter === 'all' ||
+        (ticketFeedFilter === 'instant' && Boolean(t.instantVoucher || t.instantApiFulfillment)) ||
+        (ticketFeedFilter === 'live_supplier' && Boolean(t.supplierProvider));
+      return matchSearch && matchLoc && matchBud && matchSlider && matchSty && matchTrending && matchFeed;
     });
 
     if (selectedSort === 'price_asc') {
-      result.sort((a, b) => a.price - b.price);
+      result.sort(
+        (a, b) =>
+          resolveEffectiveTicketPrice(a, userRole, agentCommission, supplierCfg) -
+          resolveEffectiveTicketPrice(b, userRole, agentCommission, supplierCfg)
+      );
     } else if (selectedSort === 'price_desc') {
-      result.sort((a, b) => b.price - a.price);
+      result.sort(
+        (a, b) =>
+          resolveEffectiveTicketPrice(b, userRole, agentCommission, supplierCfg) -
+          resolveEffectiveTicketPrice(a, userRole, agentCommission, supplierCfg)
+      );
     } else if (selectedSort === 'rating') {
       result.sort((a, b) => (b.rating || 0) - (a.rating || 0));
     }
 
     return result;
-  }, [tickets, searchQuery, selectedDestination, selectedBudget, selectedStyle, selectedSort, onlyTrending, matchesDynamicPrice]);
+  }, [
+    tickets,
+    searchQuery,
+    selectedDestination,
+    selectedBudget,
+    selectedStyle,
+    selectedSort,
+    onlyTrending,
+    ticketFeedFilter,
+    matchesDynamicPrice,
+    userRole,
+    agentCommission,
+    supplierCfg
+  ]);
 
   // 4. Transport Filter & Sort
   const filteredTransport = useMemo(() => {
@@ -508,22 +631,45 @@ export default function CatalogBrowser({
 
   const handleCheckoutTicket = (tk: Ticket) => {
     const cats = tk.ticketCategories || [];
-    const chosenCat = cats[modalSelectedVariantIdx] || {
-      name: 'Standard Admission Pass',
-      price: tk.price
-    };
-    const unitPrice = getB2BRate(chosenCat.price || tk.price);
+    const chosenCat = cats[modalSelectedVariantIdx];
+    const activeLiveSlot = modalLiveAvail.slots.find((s) => s.timeSlot === modalSlot);
+    let unitPrice = resolveEffectiveOptionPrice(chosenCat, tk, userRole, agentCommission, supplierCfg);
+    if (tk.supplierProvider && activeLiveSlot && activeLiveSlot.wholesaleNetMyr > 0) {
+      unitPrice = applyMarkupToLiveNetRate(
+        activeLiveSlot.wholesaleNetMyr,
+        tk,
+        userRole,
+        supplierCfg
+      ).sellMyr;
+    }
     const total = unitPrice * modalPax;
+
+    const supplierQuote = tk.supplierProvider && tk.supplierProductId
+      ? {
+          supplierProvider: tk.supplierProvider,
+          supplierProductId: tk.supplierProductId,
+          supplierOptionId: chosenCat?.supplierOptionId || tk.supplierOptionId,
+          supplierTicketTypeId: chosenCat?.supplierTicketTypeId || tk.supplierTicketTypeId,
+          wholesaleNetUnitMyr:
+            activeLiveSlot?.wholesaleNetMyr ||
+            chosenCat?.wholesaleNetMyr ||
+            tk.wholesaleNetMyr ||
+            Math.round(unitPrice * 0.8),
+          dynamicPricingApplied: Boolean(modalLiveAvail.dynamicPricingApplied),
+          mode: supplierCfg.mode
+        }
+      : undefined;
 
     onNavigate('/checkout', {
       product: tk,
       pax: modalPax,
       date: modalDate,
       timeSlot: modalSlot,
-      optionName: chosenCat.name,
+      optionName: chosenCat?.name || 'Standard Admission Pass',
       displayPrice: unitPrice,
       total,
-      commission: 0
+      commission: 0,
+      supplierQuote
     });
     setActiveTicketModal(null);
   };
@@ -1081,7 +1227,7 @@ export default function CatalogBrowser({
                 100% Direct Malaysia Tourism Supplier
               </span>
             </div>
-            <h1 className="text-2xl lg:text-3xl font-black tracking-tight">
+            <h1 className="font-editorial text-2xl lg:text-3xl font-bold tracking-tight">
               {viewType === 'packages' && 'Malaysia Tour Packages & Holidays'}
               {viewType === 'tickets' && 'Attraction Gate Passes & Instant QR E-Tickets'}
               {viewType === 'hotels' && 'Direct Contracted Hotels & Luxury Resorts'}
@@ -1490,9 +1636,17 @@ export default function CatalogBrowser({
                     {/* Middle Info Column */}
                     <div className="p-3.5 sm:p-5 flex-1 flex flex-col justify-between">
                       <div>
-                        {/* Quiet Unboxed Metadata */}
-                        <div className="text-[11px] font-semibold text-emerald-700 mb-1 truncate">
-                          Guided Tour · Hotel &amp; Transfers Included
+                        {/* Quiet Unboxed Metadata: Tag · Duration · Season */}
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-semibold text-zinc-500 mb-1.5 tabular-nums">
+                          <span className="font-bold text-amber-700">
+                            {pkg.trending ? 'Best Seller' : 'Curated Package'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-bold text-emerald-700">
+                            {formatDaysNights(pkg.duration_days)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">{getPackageSeasonLabel(pkg)}</span>
                         </div>
 
                         <h2
@@ -1500,60 +1654,78 @@ export default function CatalogBrowser({
                             setActivePackageModal(pkg);
                             setModalTab('options');
                           }}
-                          className="text-sm sm:text-lg font-extrabold text-zinc-950 leading-snug line-clamp-2 cursor-pointer hover:text-emerald-700 transition-colors"
+                          className="font-editorial text-base sm:text-xl font-bold text-zinc-950 leading-snug line-clamp-2 cursor-pointer hover:text-emerald-800 transition-colors"
                         >
                           {pkg.title}
                         </h2>
 
-                        <p className="text-xs text-zinc-600 leading-relaxed mt-1 line-clamp-2">
+                        <p className="text-xs sm:text-[13px] text-zinc-600 leading-[1.65] mt-1.5 line-clamp-2">
                           {pkg.description}
                         </p>
 
-                        {/* Clean Desktop Inclusions Line (Hidden on Mobile to prevent card bloat) */}
-                        <div className="hidden sm:grid mt-3 py-2 px-3 bg-zinc-50 border border-zinc-200/70 rounded-xl grid-cols-4 gap-2 text-[11px] font-semibold text-zinc-700">
-                          <div className="flex items-center gap-1.5">
-                            <Building2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                            <span>Hotel Stay</span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <Car className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                            <span>Airport Cabs</span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <Coffee className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                            <span>Breakfast</span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <TicketIcon className="w-3.5 h-3.5 text-purple-600 shrink-0" />
-                            <span>Entry Passes</span>
-                          </div>
-                        </div>
+                        {/* Upfront Scannable Bulleted Highlights */}
+                        <ul className="hidden sm:grid sm:grid-cols-1 gap-1.5 mt-3 text-xs text-zinc-700 leading-relaxed">
+                          {extractPackageHighlights(pkg, 3).map((hl, hlIdx) => (
+                            <li key={hlIdx} className="flex items-start gap-2">
+                              <span
+                                aria-hidden="true"
+                                className="w-1.5 h-1.5 rounded-full bg-emerald-600 mt-1.5 shrink-0"
+                              />
+                              <span>{hl}</span>
+                            </li>
+                          ))}
+                        </ul>
 
                         {/* Desktop Day-by-Day Accordion (Mobile uses systematic bottom sheet) */}
                         {pkg.itinerary && pkg.itinerary.length > 0 && (
-                          <div className="hidden sm:block mt-3">
+                          <div className="hidden sm:block mt-3.5">
                             <button
                               type="button"
                               onClick={() => setExpandedItineraryId(isExpanded ? null : pkg.id)}
                               className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1 cursor-pointer"
                             >
-                              <span>{isExpanded ? 'Hide Day-by-Day Breakdown' : `Preview ${pkg.itinerary.length}-Day Itinerary Breakdown`}</span>
+                              <span>{isExpanded ? 'Hide Day-by-Day Itinerary' : `Preview ${formatDaysNights(pkg.itinerary.length)} Itinerary`}</span>
                               {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                             </button>
 
                             {isExpanded && (
-                              <div className="mt-2.5 p-3.5 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2 animate-fade-in text-xs">
-                                {pkg.itinerary.map((day, idx) => (
-                                  <div key={idx} className="flex items-start gap-2.5">
-                                    <span className="w-5 h-5 rounded-full bg-zinc-900 text-white font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
-                                      {day.day || idx + 1}
-                                    </span>
-                                    <div>
-                                      <h4 className="font-bold text-zinc-900">{day.title}</h4>
-                                      <p className="text-[11px] text-zinc-600 mt-0.5 leading-relaxed">{day.activities}</p>
+                              <div className="mt-2.5 p-4 bg-zinc-50 border border-zinc-200 rounded-xl divide-y divide-zinc-200 animate-fade-in text-xs">
+                                {pkg.itinerary.map((day, idx) => {
+                                  const formatted = formatItineraryDayDetails(
+                                    day,
+                                    idx,
+                                    pkg.itinerary?.length || 1,
+                                    pkg
+                                  );
+                                  return (
+                                    <div key={idx} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
+                                      <h4 className="font-editorial text-sm font-bold text-zinc-950">
+                                        Day {formatted.day}: {formatted.title}
+                                      </h4>
+                                      <ul className="space-y-1 text-zinc-600 leading-[1.6]">
+                                        {formatted.bullets.map((b, bIdx) => (
+                                          <li key={bIdx} className="flex items-start gap-2">
+                                            <span
+                                              aria-hidden="true"
+                                              className="w-1.5 h-1.5 rounded-full bg-emerald-600 mt-1.5 shrink-0"
+                                            />
+                                            <span>{b}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11px] text-zinc-500">
+                                        <span className="inline-flex items-center gap-1">
+                                          <UtensilsCrossed className="w-3 h-3 text-amber-600 shrink-0" />
+                                          <strong className="text-zinc-700">Meals:</strong> {formatted.meals}
+                                        </span>
+                                        <span className="inline-flex items-center gap-1">
+                                          <Car className="w-3 h-3 text-emerald-700 shrink-0" />
+                                          <strong className="text-zinc-700">Transport:</strong> {formatted.transport}
+                                        </span>
+                                      </div>
                                     </div>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
@@ -1693,14 +1865,30 @@ export default function CatalogBrowser({
       ===================================================================== */}
       {viewType === 'tickets' && (
         <div className="space-y-3 sm:space-y-4">
-          <div className="flex items-center justify-between gap-2 mb-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
             <span className="text-xs font-bold text-zinc-600 tabular-nums">
               {filteredTickets.length} Attraction Tickets &amp; E-Passes
             </span>
-            <span className="text-[11px] font-semibold text-purple-700 flex items-center gap-1">
-              <QrCode className="w-3.5 h-3.5" />
-              <span>Instant Gate QR</span>
-            </span>
+            <div className="inline-flex items-center bg-zinc-100 p-0.5 rounded-lg border border-zinc-200">
+              {([
+                { id: 'all', label: 'All Tickets' },
+                { id: 'instant', label: 'Instant E-Ticket' },
+                { id: 'live_supplier', label: 'Live Supplier Feed' }
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setTicketFeedFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                    ticketFeedFilter === tab.id
+                      ? 'bg-zinc-950 text-white'
+                      : 'text-zinc-600 hover:text-zinc-950'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {filteredTickets.length === 0 ? (
@@ -1714,7 +1902,10 @@ export default function CatalogBrowser({
               </p>
               <button
                 type="button"
-                onClick={resetAllCustomFilters}
+                onClick={() => {
+                  setTicketFeedFilter('all');
+                  resetAllCustomFilters();
+                }}
                 className="mt-3 px-4 py-2 bg-zinc-950 text-white rounded-xl text-xs font-bold cursor-pointer"
               >
                 Show All {tickets.length} Tickets
@@ -1724,9 +1915,10 @@ export default function CatalogBrowser({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-5">
             {filteredTickets.map((tk) => {
               const img = resolveImage(tk.image, 'petronas');
-              const displayPrice = getB2BRate(tk.price);
-              const origPrice = tk.originalPrice || Math.round(tk.price * 1.25);
+              const displayPrice = resolveEffectiveTicketPrice(tk, userRole, agentCommission, supplierCfg);
+              const origPrice = Math.max(tk.originalPrice || 0, Math.round(displayPrice * 1.22));
               const hasVariants = tk.ticketCategories && tk.ticketCategories.length > 0;
+              const isSupplierLive = Boolean(tk.supplierProvider);
 
               return (
                 <div
@@ -1777,8 +1969,10 @@ export default function CatalogBrowser({
                     </div>
 
                     <div className="p-3.5 sm:p-4">
-                      <div className="text-[11px] font-semibold text-purple-700 mb-1 truncate">
-                        Instant Turnstile Entry · {tk.info || 'Valid 90 Days'}
+                      <div className="text-[11px] font-semibold text-emerald-700 mb-1 truncate">
+                        {isSupplierLive
+                          ? `${tk.location || 'Malaysia'} · Live Inventory · Instant E-Ticket`
+                          : `Instant Turnstile Entry · ${tk.info || 'Valid 90 Days'}`}
                       </div>
                       <h3
                         onClick={() => {
@@ -1807,7 +2001,9 @@ export default function CatalogBrowser({
                           <div key={idx} className="flex items-center justify-between text-xs py-0.5">
                             <span className="font-semibold text-zinc-800 truncate pr-2">{cat.name}</span>
                             <span className="font-bold text-purple-700 shrink-0 tabular-nums">
-                              {formatCatalogPrice(Number(getB2BRate(cat.price)) || 0)}
+                              {formatCatalogPrice(
+                                Number(resolveEffectiveOptionPrice(cat, tk, userRole, agentCommission, supplierCfg)) || 0
+                              )}
                             </span>
                           </div>
                         ))}
@@ -2670,7 +2866,17 @@ export default function CatalogBrowser({
                             )}
                           </div>
                           <div className="text-right shrink-0">
-                            <span className="text-sm font-black text-purple-700">{formatCatalogPrice(getB2BRate(cat.price))}</span>
+                            <span className="text-sm font-black text-purple-700 tabular-nums">
+                              {formatCatalogPrice(
+                                resolveEffectiveOptionPrice(
+                                  cat,
+                                  activeTicketModal,
+                                  userRole,
+                                  agentCommission,
+                                  supplierCfg
+                                )
+                              )}
+                            </span>
                           </div>
                         </div>
                       ))}
@@ -2701,7 +2907,7 @@ export default function CatalogBrowser({
                         >
                           -
                         </button>
-                        <span className="font-black text-sm w-6 text-center">{modalPax}</span>
+                        <span className="font-black text-sm w-6 text-center tabular-nums">{modalPax}</span>
                         <button
                           type="button"
                           onClick={() => setModalPax(modalPax + 1)}
@@ -2714,25 +2920,75 @@ export default function CatalogBrowser({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                      Preferred Entry Time Slot
-                    </label>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {['09:30 AM', '11:30 AM', '02:00 PM', '04:30 PM'].map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => setModalSlot(s)}
-                          className={`py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-                            modalSlot === s
-                              ? 'bg-purple-600 text-white border-purple-600'
-                              : 'bg-white border-zinc-200 text-zinc-700'
-                          }`}
-                        >
-                          {s}
-                        </button>
-                      ))}
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-bold text-zinc-700">
+                        {activeTicketModal.supplierProvider ? 'Live Supplier Entry Slots' : 'Preferred Entry Time Slot'}
+                      </label>
+                      {activeTicketModal.supplierProvider && (
+                        <span className="text-[11px] font-semibold text-emerald-700">
+                          {modalLiveAvail.loading
+                            ? 'Checking live stock...'
+                            : modalLiveAvail.available
+                            ? modalLiveAvail.dynamicPricingApplied
+                              ? 'Live rate · Peak/Weekend'
+                              : 'Live stock confirmed'
+                            : 'Unavailable on date'}
+                        </span>
+                      )}
                     </div>
+                    {activeTicketModal.supplierProvider && !modalLiveAvail.loading && !modalLiveAvail.available ? (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
+                        {modalLiveAvail.reason || 'This attraction is closed or sold out on the selected date. Please pick another date.'}
+                      </div>
+                    ) : activeTicketModal.supplierProvider && modalLiveAvail.slots.length > 0 ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                        {modalLiveAvail.slots.map((slot) => {
+                          const slotPrice = applyMarkupToLiveNetRate(
+                            slot.wholesaleNetMyr,
+                            activeTicketModal,
+                            userRole,
+                            supplierCfg
+                          ).sellMyr;
+                          return (
+                            <button
+                              key={slot.timeSlot}
+                              type="button"
+                              disabled={!slot.available}
+                              onClick={() => setModalSlot(slot.timeSlot)}
+                              className={`py-2 px-2 rounded-lg text-xs font-bold border transition-all cursor-pointer tabular-nums ${
+                                modalSlot === slot.timeSlot
+                                  ? 'bg-zinc-950 text-white border-zinc-950'
+                                  : !slot.available
+                                  ? 'bg-zinc-100 text-zinc-400 border-zinc-200 cursor-not-allowed'
+                                  : 'bg-white border-zinc-200 text-zinc-800 hover:border-zinc-400'
+                              }`}
+                            >
+                              <div className="truncate">{slot.timeSlot}</div>
+                              <div className={`text-[10px] font-semibold ${modalSlot === slot.timeSlot ? 'text-emerald-300' : 'text-zinc-500'}`}>
+                                {slot.available ? `${slot.spotsLeft} left · ${formatCatalogPrice(slotPrice)}` : 'Sold out'}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {['09:30 AM', '11:30 AM', '02:00 PM', '04:30 PM'].map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => setModalSlot(s)}
+                            className={`py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                              modalSlot === s
+                                ? 'bg-purple-600 text-white border-purple-600'
+                                : 'bg-white border-zinc-200 text-zinc-700'
+                            }`}
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </>
               ) : (
@@ -2811,23 +3067,45 @@ export default function CatalogBrowser({
 
             {/* Sticky Safe-Area Footer (Never Clipped by Bottom Bar) */}
             <div className="sticky bottom-0 bg-white border-t border-zinc-200 p-4 sm:p-5 flex items-center justify-between shadow-[0_-8px_20px_rgba(0,0,0,0.06)] z-30 shrink-0 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
-              <div>
+              <div className="tabular-nums">
                 <span className="text-[10px] text-zinc-500 block font-semibold">Total Price ({modalPax} Passes)</span>
                 <span className="text-xl font-black text-zinc-950">
-                  {formatCatalogPrice(
-                    getB2BRate(
-                      activeTicketModal.ticketCategories?.[modalSelectedVariantIdx]?.price ||
-                        activeTicketModal.price
-                    ) * modalPax
-                  )}
+                  {(() => {
+                    const chosenCat = activeTicketModal.ticketCategories?.[modalSelectedVariantIdx];
+                    const activeSlot = modalLiveAvail.slots.find((s) => s.timeSlot === modalSlot);
+                    const unit =
+                      activeTicketModal.supplierProvider && activeSlot && activeSlot.wholesaleNetMyr > 0
+                        ? applyMarkupToLiveNetRate(
+                            activeSlot.wholesaleNetMyr,
+                            activeTicketModal,
+                            userRole,
+                            supplierCfg
+                          ).sellMyr
+                        : resolveEffectiveOptionPrice(
+                            chosenCat,
+                            activeTicketModal,
+                            userRole,
+                            agentCommission,
+                            supplierCfg
+                          );
+                    return formatCatalogPrice(unit * modalPax);
+                  })()}
                 </span>
               </div>
               <button
                 type="button"
+                disabled={
+                  Boolean(activeTicketModal.supplierProvider) &&
+                  (modalLiveAvail.loading || !modalLiveAvail.available)
+                }
                 onClick={() => handleCheckoutTicket(activeTicketModal)}
-                className="bg-purple-600 hover:bg-purple-500 text-white font-black text-xs py-3 px-5 rounded-xl shadow-md cursor-pointer flex items-center gap-1.5"
+                className="bg-zinc-950 hover:bg-zinc-800 disabled:bg-zinc-300 disabled:text-zinc-500 text-white font-black text-xs py-3 px-5 rounded-xl shadow-md cursor-pointer disabled:cursor-not-allowed flex items-center gap-1.5"
               >
-                <span>Instant Book Passes</span>
+                <span>
+                  {activeTicketModal.supplierProvider && !modalLiveAvail.available
+                    ? 'Date Unavailable'
+                    : 'Instant Book Passes'}
+                </span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>

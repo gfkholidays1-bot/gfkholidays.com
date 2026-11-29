@@ -1,7 +1,12 @@
 import { useState, useEffect, type CSSProperties } from 'react';
-import { Menu, X, Briefcase, Users, LogOut, ChevronRight, Globe, FileText } from 'lucide-react';
+import { Menu, X, Briefcase, Users, LogOut, ChevronRight, Globe, FileText, Shield } from 'lucide-react';
 import { Agent } from '../types';
-import { useCurrencyRate, SUPPORTED_CURRENCIES } from '../lib/currency';
+import {
+  useCurrencyRate,
+  SUPPORTED_CURRENCIES,
+  CURRENCY_ORDER,
+  SupportedCurrency
+} from '../lib/currency';
 import { HOME_SECTIONS } from '../lib/homeSections';
 
 interface HeaderProps {
@@ -28,12 +33,14 @@ export default function Header({
   onRequestLogin
 }: HeaderProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { currency, geoInfo } = useCurrencyRate();
+  const [currencyMenuOpen, setCurrencyMenuOpen] = useState(false);
+  const { currency, setCurrency, geoInfo } = useCurrencyRate();
   const activeCurrencyMeta = SUPPORTED_CURRENCIES[currency] || SUPPORTED_CURRENCIES.INR;
 
   const handleNavClick = (path: string, params?: any) => {
     onNavigate(path, params);
     setMobileMenuOpen(false);
+    setCurrencyMenuOpen(false);
   };
 
   const [logoSettings, setLogoSettings] = useState(() => ({
@@ -44,68 +51,76 @@ export default function Header({
   }));
 
   useEffect(() => {
-    if (logoUrl) {
-      setLogoSettings(prev => ({ ...prev, url: logoUrl }));
-    }
+    if (logoUrl) setLogoSettings((prev) => ({ ...prev, url: logoUrl }));
   }, [logoUrl]);
 
   useEffect(() => {
     if (showBrandText !== undefined) {
-      setLogoSettings(prev => ({ ...prev, showBrandText: Boolean(showBrandText) }));
+      setLogoSettings((prev) => ({ ...prev, showBrandText: Boolean(showBrandText) }));
     }
   }, [showBrandText]);
 
   useEffect(() => {
     if (logoHeight !== undefined) {
-      setLogoSettings(prev => ({ ...prev, height: Number(logoHeight) || 54 }));
+      setLogoSettings((prev) => ({ ...prev, height: Number(logoHeight) || 54 }));
     }
   }, [logoHeight]);
 
   useEffect(() => {
-    if (logoAlign) {
-      setLogoSettings(prev => ({ ...prev, align: logoAlign }));
-    }
+    if (logoAlign) setLogoSettings((prev) => ({ ...prev, align: logoAlign }));
   }, [logoAlign]);
 
   useEffect(() => {
     const handleLogoUpdate = (e: any) => {
-      if (e.detail) {
-        const rawNew = typeof e.detail === 'string' ? e.detail : e.detail?.logoUrl;
-        if (rawNew === '/android-chrome-512x512.png' || rawNew === 'https://iili.io/ChVw1zF.png') {
-          return;
-        }
-        if (typeof e.detail === 'string') {
-          setLogoSettings(prev => ({ ...prev, url: e.detail }));
-        } else if (typeof e.detail === 'object') {
-          setLogoSettings(prev => ({
-            url: e.detail.logoUrl || prev.url,
-            height:
-              e.detail.logoHeight !== undefined
-                ? Number(e.detail.logoHeight)
-                : e.detail.height !== undefined
+      if (!e.detail) return;
+      const rawNew = typeof e.detail === 'string' ? e.detail : e.detail?.logoUrl;
+      if (rawNew === '/android-chrome-512x512.png' || rawNew === 'https://iili.io/ChVw1zF.png') {
+        return;
+      }
+      if (typeof e.detail === 'string') {
+        setLogoSettings((prev) => ({ ...prev, url: e.detail }));
+      } else if (typeof e.detail === 'object') {
+        setLogoSettings((prev) => ({
+          url: e.detail.logoUrl || prev.url,
+          height:
+            e.detail.logoHeight !== undefined
+              ? Number(e.detail.logoHeight)
+              : e.detail.height !== undefined
                 ? Number(e.detail.height)
                 : prev.height,
-            align: e.detail.logoAlign || e.detail.alignment || prev.align,
-            showBrandText:
-              e.detail.showBrandText !== undefined
-                ? Boolean(e.detail.showBrandText)
-                : prev.showBrandText
-          }));
-        }
+          align: e.detail.logoAlign || e.detail.alignment || prev.align,
+          showBrandText:
+            e.detail.showBrandText !== undefined
+              ? Boolean(e.detail.showBrandText)
+              : prev.showBrandText
+        }));
       }
     };
     window.addEventListener('gfk-logo-updated', handleLogoUpdate);
     return () => window.removeEventListener('gfk-logo-updated', handleLogoUpdate);
   }, []);
 
+  const navItems = [
+    { label: 'Packages', path: '/search', params: { category: 'Packages' } },
+    { label: 'Tickets', path: '/tickets' },
+    { label: 'Hotels', path: '/hotels' },
+    { label: 'Transport', path: '/transport' },
+    { label: 'Flights', path: `/#${HOME_SECTIONS.flights}` },
+    { label: 'My Bookings', path: '/my-bookings' }
+  ];
+
+  const desktopLogoStyle: CSSProperties = {
+    height: `${Math.min(60, Math.max(34, Number(logoSettings.height) || 52))}px`
+  };
+
   return (
-    <header className="fixed w-full max-w-[100vw] overflow-x-clip top-0 z-50 bg-white/95 backdrop-blur-xl border-b border-zinc-100 pt-[env(safe-area-inset-top,0px)]">
+    <header className="fixed w-full max-w-[100vw] top-0 z-50 bg-white/95 backdrop-blur-xl border-b border-zinc-200/80 pt-[env(safe-area-inset-top,0px)]">
       <div className="max-w-7xl mx-auto px-3 sm:px-5 lg:px-8">
-        <div className="flex items-center justify-between gap-2 sm:gap-3 lg:gap-5 h-[68px] lg:h-20">
-          {/* Zone 1: Brand Wordmark & Official Logo (Larger on Mobile, Protected on Laptop/Desktop) */}
+        <div className="flex items-center justify-between gap-3 lg:gap-6 h-[68px] lg:h-20">
+          {/* Brand Logo */}
           <div
             onClick={() => handleNavClick('/')}
-            className="flex items-center gap-2 sm:gap-2.5 lg:gap-3 cursor-pointer group min-w-0 flex-1 lg:flex-initial lg:shrink-0 select-none py-1"
+            className="flex items-center gap-2.5 cursor-pointer group min-w-0 shrink-0 select-none py-1"
           >
             <img
               src={logoSettings.url}
@@ -117,291 +132,283 @@ export default function Header({
               }}
               alt="GFK Holidays Logo"
               referrerPolicy="no-referrer"
-              style={
-                {
-                  '--gfk-logo-h': `${Math.min(Math.max(Number(logoSettings.height) || 54, 44), 62)}px`
-                } as CSSProperties
-              }
-              className={`w-auto h-12 sm:h-[52px] lg:h-[var(--gfk-logo-h)] max-h-12 sm:max-h-[54px] lg:max-h-[62px] object-contain shrink-0 transition-transform duration-200 group-hover:scale-102 bg-transparent ${
-                logoSettings.showBrandText
-                  ? 'max-w-[130px] sm:max-w-[180px] lg:max-w-[170px] xl:max-w-[210px]'
-                  : 'max-w-[185px] sm:max-w-[240px] lg:max-w-[220px] xl:max-w-[260px]'
-              }`}
+              style={desktopLogoStyle}
+              className="w-auto max-h-[56px] object-contain shrink-0"
             />
             {logoSettings.showBrandText && (
-              <span className="text-[17px] sm:text-xl lg:text-[21px] xl:text-2xl font-black tracking-tight text-zinc-950 group-hover:text-emerald-700 transition-colors truncate whitespace-nowrap min-w-0">
-                GFK Holidays
-              </span>
+              <div className="min-w-0">
+                <span className="text-lg sm:text-xl font-black tracking-tight text-zinc-950 block leading-none whitespace-nowrap">
+                  GFK Holidays
+                </span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block mt-0.5 whitespace-nowrap">
+                  Malaysia DMC
+                </span>
+              </div>
             )}
           </div>
 
-          {/* Zone 2: Concise Single-Line Navigation Links (Smooth-Scrolls to Home Sections) */}
-          <nav className="hidden lg:flex items-center gap-4 xl:gap-7 text-[13px] xl:text-sm font-semibold text-zinc-600 shrink-0">
-            <a
-              href={`/#${HOME_SECTIONS.packages}`}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavClick(`/#${HOME_SECTIONS.packages}`);
-              }}
-              className="hover:text-emerald-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Malaysia Packages
-            </a>
-            <a
-              href={`/#${HOME_SECTIONS.tickets}`}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavClick(`/#${HOME_SECTIONS.tickets}`);
-              }}
-              className="hover:text-emerald-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Attraction Tickets
-            </a>
-            <a
-              href={`/#${HOME_SECTIONS.hotels}`}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavClick(`/#${HOME_SECTIONS.hotels}`);
-              }}
-              className="hover:text-emerald-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Contracted Hotels
-            </a>
-            <button
-              type="button"
-              onClick={() => handleNavClick('/transport')}
-              className="hover:text-emerald-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Private Transfers
-            </button>
-            <a
-              href={`/#${HOME_SECTIONS.flights}`}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavClick(`/#${HOME_SECTIONS.flights}`);
-              }}
-              className="hover:text-emerald-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Available Flights
-            </a>
+          {/* Primary Desktop Navigation */}
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-bold text-zinc-700">
+            {navItems.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => handleNavClick(item.path, item.params)}
+                className="hover:text-emerald-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {item.label}
+              </button>
+            ))}
           </nav>
 
-          {/* Zone 3: Auto-Detected Regional Currency Indicator + My Trips + Primary Action */}
-          <div className="hidden lg:flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleNavClick('/my-bookings')}
-              className="flex items-center gap-1.5 bg-white hover:bg-emerald-50 border border-zinc-200 hover:border-emerald-300 rounded-xl px-3 py-1.5 text-[11px] font-extrabold text-zinc-800 hover:text-emerald-800 whitespace-nowrap transition-colors cursor-pointer"
-              title="Look up bookings, invoices, itineraries & e-vouchers"
-            >
-              <FileText className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-              <span>My Trips</span>
-            </button>
-            <div
-              className="flex items-center gap-1.5 bg-zinc-100 border border-zinc-200 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-800 whitespace-nowrap"
-              title={`Prices automatically localized for ${geoInfo.countryName || geoInfo.countryCode}`}
-            >
-              <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-              <span>{geoInfo.countryCode || 'IN'}</span>
-              <span className="text-zinc-300">·</span>
-              <span>{activeCurrencyMeta.symbol.trim()} {currency}</span>
-            </div>
-
-            {userRole === 'guest' && (
-              <button
-                onClick={() => (onRequestLogin ? onRequestLogin('customer') : onLoginAs('customer'))}
-                className="bg-emerald-700 hover:bg-emerald-800 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition-colors flex items-center whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Sign In / B2B Portal
-                <ChevronRight className="w-3.5 h-3.5 ml-1" />
-              </button>
-            )}
-
-            {userRole === 'customer' && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-emerald-800 px-3 py-1.5 flex items-center whitespace-nowrap">
-                  <Users className="w-3.5 h-3.5 mr-1.5" /> Traveler Account
-                </span>
-                <button
-                  onClick={() => onLoginAs('guest')}
-                  className="text-zinc-500 hover:text-rose-600 p-2 rounded-lg transition-colors cursor-pointer"
-                  title="Sign Out"
-                >
-                  <LogOut className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            {userRole === 'agent' && currentUser && (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleNavClick('/agent')}
-                  className="text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 transition-colors flex items-center px-4 py-2 rounded-xl whitespace-nowrap cursor-pointer"
-                >
-                  <Briefcase className="w-3.5 h-3.5 mr-1.5" />
-                  {currentUser.company} Hub
-                </button>
-                <button
-                  onClick={() => onLoginAs('guest')}
-                  className="text-zinc-500 hover:text-rose-600 p-2 rounded-lg transition-colors cursor-pointer"
-                  title="Sign Out"
-                >
-                  <LogOut className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Mobile & Compact Tablet Right Regional Currency + Action & Menu Button */}
-          <div className="flex items-center gap-1 sm:gap-1.5 lg:hidden shrink-0">
-            <span
-              className="px-1.5 sm:px-2 py-1 rounded-lg sm:rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-900 text-[10px] sm:text-[11px] font-extrabold whitespace-nowrap inline-flex items-center gap-1"
-              title={`Region: ${geoInfo.countryName || geoInfo.countryCode}`}
-            >
-              <span>{geoInfo.countryCode || 'IN'}</span>
-              <span className="text-zinc-300">·</span>
-              <span>{activeCurrencyMeta.symbol.trim()} {currency}</span>
-            </span>
-            {userRole === 'guest' ? (
+          {/* Right Controls: Currency + Auth/Portal */}
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {/* Live Multi-Currency Selector */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => (onRequestLogin ? onRequestLogin('customer') : onLoginAs('customer'))}
-                className="bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-xs flex items-center gap-1 cursor-pointer"
+                onClick={() => setCurrencyMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-xs font-extrabold text-zinc-800 whitespace-nowrap cursor-pointer transition-colors"
+                title={geoInfo?.countryName ? `Detected region: ${geoInfo.countryName}` : 'Change currency'}
               >
-                <span>Login</span>
+                <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span className="tabular-nums">
+                  {activeCurrencyMeta.symbol} {currency}
+                </span>
               </button>
-            ) : (
-              <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2 py-1 rounded-lg">
-                {userRole === 'agent' ? 'B2B' : 'User'}
-              </span>
-            )}
+
+              {currencyMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setCurrencyMenuOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white border border-zinc-200 shadow-xl p-2 z-50">
+                    <div className="px-2.5 py-1.5 text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
+                      Select Currency
+                    </div>
+                    <div className="space-y-0.5">
+                      {CURRENCY_ORDER.map((code: SupportedCurrency) => {
+                        const meta = SUPPORTED_CURRENCIES[code];
+                        const isSelected = currency === code;
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            onClick={() => {
+                              setCurrency(code);
+                              setCurrencyMenuOpen(false);
+                            }}
+                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-emerald-50 text-emerald-800'
+                                : 'text-zinc-700 hover:bg-zinc-50'
+                            }`}
+                          >
+                            <span>
+                              {meta.symbol} {code}
+                            </span>
+                            <span className="text-[11px] font-medium text-zinc-500 truncate ml-2">
+                              {meta.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Desktop Auth / Role Actions */}
+            <div className="hidden md:flex items-center gap-2">
+              {userRole === 'guest' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => (onRequestLogin ? onRequestLogin('agent') : handleNavClick('/agent'))}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-bold text-zinc-800 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <Briefcase className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>B2B Agent</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (onRequestLogin ? onRequestLogin('customer') : handleNavClick('/my-bookings'))}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-colors shadow-xs"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Sign In</span>
+                  </button>
+                </>
+              )}
+
+              {userRole === 'customer' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleNavClick('/my-bookings')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold whitespace-nowrap cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>My Trips</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onLoginAs('guest')}
+                    className="p-2 rounded-xl border border-zinc-200 text-zinc-600 hover:bg-zinc-100 cursor-pointer"
+                    title="Sign Out"
+                  >
+                    <LogOut className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+
+              {userRole === 'agent' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleNavClick('/agent')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                  >
+                    <Briefcase className="w-3.5 h-3.5" />
+                    <span className="max-w-[140px] truncate">{currentUser?.company || 'Agent Portal'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onLoginAs('guest')}
+                    className="p-2 rounded-xl border border-zinc-200 text-zinc-600 hover:bg-zinc-100 cursor-pointer"
+                    title="Sign Out"
+                  >
+                    <LogOut className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+
+              {userRole === 'admin' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleNavClick('/admin')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                  >
+                    <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Admin Portal</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onLoginAs('guest')}
+                    className="p-2 rounded-xl border border-zinc-200 text-zinc-600 hover:bg-zinc-100 cursor-pointer"
+                    title="Sign Out"
+                  >
+                    <LogOut className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Mobile Menu Trigger */}
             <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="text-zinc-900 p-1.5 sm:p-2 bg-zinc-100 hover:bg-zinc-200 rounded-xl transition-colors cursor-pointer"
-              aria-label="Toggle navigation menu"
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+              className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-800 cursor-pointer"
             >
-              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
         </div>
       </div>
 
-      {/* Mobile & Tablet Menu Panel (Notice: NO Admin Panel link — Admin is strictly /admin via URL) */}
+      {/* Mobile Menu Overlay */}
       {mobileMenuOpen && (
-        <div className="lg:hidden bg-white border-t border-zinc-200 absolute w-full shadow-xl max-h-[calc(100svh-72px)] overflow-y-auto">
-          <div className="p-4 space-y-1.5">
-            <button
-              onClick={() => handleNavClick('/')}
-              className="block w-full text-left font-bold text-sm p-3 rounded-xl hover:bg-zinc-50 text-zinc-900"
-            >
-              Home — Explore Malaysia
-            </button>
-            <a
-              href={`/#${HOME_SECTIONS.packages}`}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavClick(`/#${HOME_SECTIONS.packages}`);
-              }}
-              className="block w-full text-left font-bold text-sm p-3 rounded-xl hover:bg-zinc-50 text-zinc-900"
-            >
-              Malaysia Tour Packages
-            </a>
-            <a
-              href={`/#${HOME_SECTIONS.tickets}`}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavClick(`/#${HOME_SECTIONS.tickets}`);
-              }}
-              className="block w-full text-left font-bold text-sm p-3 rounded-xl hover:bg-zinc-50 text-zinc-900"
-            >
-              Attraction Tickets &amp; Passes
-            </a>
-            <a
-              href={`/#${HOME_SECTIONS.hotels}`}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavClick(`/#${HOME_SECTIONS.hotels}`);
-              }}
-              className="block w-full text-left font-bold text-sm p-3 rounded-xl hover:bg-zinc-50 text-zinc-900"
-            >
-              Contracted Hotels Directory
-            </a>
-            <button
-              type="button"
-              onClick={() => handleNavClick('/transport')}
-              className="block w-full text-left font-bold text-sm p-3 rounded-xl hover:bg-zinc-50 text-zinc-900"
-            >
-              Private Transfers &amp; Fleet
-            </button>
-            <a
-              href={`/#${HOME_SECTIONS.flights}`}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavClick(`/#${HOME_SECTIONS.flights}`);
-              }}
-              className="block w-full text-left font-bold text-sm p-3 rounded-xl hover:bg-zinc-50 text-zinc-900"
-            >
-              Available Flights &amp; Status
-            </a>
-            <button
-              onClick={() => handleNavClick('/marketplaces')}
-              className="block w-full text-left font-bold text-sm p-3 rounded-xl hover:bg-zinc-50 text-emerald-800"
-            >
-              Marketplace Booking (Viator · TripAdvisor · GYG)
-            </button>
-            <button
-              onClick={() => handleNavClick('/my-bookings')}
-              className="block w-full text-left font-bold text-sm p-3 rounded-xl bg-emerald-50/70 hover:bg-emerald-50 text-emerald-800"
-            >
-              My Trips &amp; E-Vouchers (Lookup Booking)
-            </button>
-
-            <div className="h-px bg-zinc-100 my-2"></div>
-
-            {userRole === 'guest' ? (
-              <div className="grid grid-cols-2 gap-2 pt-1">
+        <div
+          className="fixed inset-0 top-[68px] z-40 bg-black/50 backdrop-blur-xs lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="bg-white border-b border-zinc-200 p-4 space-y-4 shadow-2xl max-h-[80vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="grid grid-cols-1 divide-y divide-zinc-100">
+              {navItems.map((item) => (
                 <button
-                  onClick={() => {
-                    if (onRequestLogin) onRequestLogin('customer');
-                    else onLoginAs('customer');
-                    setMobileMenuOpen(false);
-                  }}
-                  className="font-bold text-xs p-3 rounded-xl bg-emerald-700 text-white text-center"
+                  key={item.label}
+                  type="button"
+                  onClick={() => handleNavClick(item.path, item.params)}
+                  className="py-3 px-2 flex items-center justify-between text-sm font-bold text-zinc-900 hover:text-emerald-700 cursor-pointer"
                 >
-                  Traveler Sign In
+                  <span>{item.label}</span>
+                  <ChevronRight className="w-4 h-4 text-zinc-400" />
                 </button>
-                <button
-                  onClick={() => {
-                    if (onRequestLogin) onRequestLogin('agent');
-                    else onLoginAs('agent');
-                    setMobileMenuOpen(false);
-                  }}
-                  className="font-bold text-xs p-3 rounded-xl text-zinc-900 bg-zinc-100 text-center"
-                >
-                  Agent B2B Login
-                </button>
-              </div>
-            ) : (
-              <div className="pt-2 space-y-2">
-                {userRole === 'agent' && (
+              ))}
+              <button
+                type="button"
+                onClick={() => handleNavClick('/marketplaces')}
+                className="py-3 px-2 flex items-center justify-between text-sm font-bold text-emerald-700 cursor-pointer"
+              >
+                <span>OTA Marketplaces (GYG / Viator)</span>
+                <ChevronRight className="w-4 h-4 text-emerald-500" />
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-zinc-100 flex flex-wrap gap-2">
+              {userRole === 'guest' ? (
+                <>
                   <button
-                    onClick={() => handleNavClick('/agent')}
-                    className="block w-full font-bold text-xs p-3 rounded-xl text-white bg-emerald-700 text-center"
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      if (onRequestLogin) onRequestLogin('customer');
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                   >
-                    Open Agent B2B Hub
+                    Customer Sign In
                   </button>
-                )}
-                <button
-                  onClick={() => {
-                    onLoginAs('guest');
-                    setMobileMenuOpen(false);
-                  }}
-                  className="block w-full font-bold text-xs p-3 rounded-xl text-zinc-600 bg-zinc-100 text-center"
-                >
-                  Sign Out
-                </button>
-              </div>
-            )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      if (onRequestLogin) onRequestLogin('agent');
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-900 text-xs font-bold cursor-pointer"
+                  >
+                    B2B Agent Login
+                  </button>
+                </>
+              ) : (
+                <>
+                  {userRole === 'agent' && (
+                    <button
+                      type="button"
+                      onClick={() => handleNavClick('/agent')}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Agent Portal
+                    </button>
+                  )}
+                  {userRole === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => handleNavClick('/admin')}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-zinc-900 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Admin Portal
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onLoginAs('guest');
+                      setMobileMenuOpen(false);
+                    }}
+                    className="py-2.5 px-4 rounded-xl border border-zinc-200 text-zinc-700 text-xs font-bold cursor-pointer"
+                  >
+                    Sign Out
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}

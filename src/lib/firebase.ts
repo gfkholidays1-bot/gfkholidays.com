@@ -7,6 +7,7 @@ import {
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfigFromJson from '../../firebase-applet-config.json';
+import { getAdminAuthHeaders } from './adminSession';
 
 export interface ActiveFirebaseConfig {
   apiKey: string;
@@ -77,7 +78,7 @@ export function saveCustomFirebaseConfig(configInput: Partial<ActiveFirebaseConf
     localStorage.setItem(CUSTOM_FIREBASE_STORAGE_KEY, JSON.stringify(normalized));
     fetch('/api/firebase-config', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(normalized)
     }).catch(() => {});
   }
@@ -89,7 +90,7 @@ export function clearCustomFirebaseConfig(): void {
     localStorage.removeItem(CUSTOM_FIREBASE_STORAGE_KEY);
     fetch('/api/firebase-config', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(fallbackConfig)
     }).catch(() => {});
   }
@@ -249,6 +250,23 @@ export async function checkFirebaseStorageBucket(): Promise<boolean> {
  * Reads a single Firestore document via REST API.
  * Uses GET first, and falls back to no-op PATCH if 429 read limit is ever hit.
  */
+async function getOptionalFirestoreAuthHeaders(
+  base: Record<string, string> = {}
+): Promise<Record<string, string>> {
+  try {
+    const user = auth?.currentUser;
+    if (user) {
+      const idToken = await user.getIdToken();
+      if (idToken) {
+        return { ...base, Authorization: `Bearer ${idToken}` };
+      }
+    }
+  } catch {
+    // Fall back to unauthenticated public read
+  }
+  return base;
+}
+
 export async function fetchFirestoreDocRest(
   collectionName: string,
   docId: string
@@ -256,15 +274,16 @@ export async function fetchFirestoreDocRest(
   const baseUrl = getFirestoreRestBaseUrl();
   const apiKey = firebaseConfig.apiKey;
   const docPath = `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+  const authHeaders = await getOptionalFirestoreAuthHeaders();
 
   if (!liveReadQuotaExceeded) {
     try {
       const getUrl = apiKey ? `${docPath}?key=${encodeURIComponent(apiKey)}` : docPath;
-      const getRes = await fetch(getUrl, { cache: 'no-store' });
+      const getRes = await fetch(getUrl, { cache: 'no-store', headers: authHeaders });
       if (getRes.ok) {
         return await getRes.json();
       }
-      if (getRes.status === 404) {
+      if (getRes.status === 404 || getRes.status === 403) {
         return null;
       }
       if (getRes.status === 429) {
@@ -279,7 +298,7 @@ export async function fetchFirestoreDocRest(
     }`;
     const patchRes = await fetch(patchUrl, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ fields: {} })
     });
     if (patchRes.ok) {
@@ -307,9 +326,10 @@ export async function fetchCollectionViaRunQuery(
     const baseUrl = getFirestoreRestBaseUrl();
     const apiKey = firebaseConfig.apiKey;
     const url = `${baseUrl}:runQuery${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''}`;
+    const headers = await getOptionalFirestoreAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       cache: 'no-store',
       body: JSON.stringify({
         structuredQuery: {

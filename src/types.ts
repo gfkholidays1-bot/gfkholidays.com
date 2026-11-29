@@ -10,10 +10,79 @@ export interface RoomCategory {
   pax: number;
 }
 
+export type SupplierQuestionType = 'TEXT' | 'DATE' | 'OPTION' | 'NUMBER' | 'EMAIL';
+
+export interface SupplierQuestionField {
+  id: string;
+  question: string;
+  type: SupplierQuestionType;
+  required: boolean;
+  optionList?: string[];
+  placeholder?: string;
+}
+
+export interface SupplierQuestionAnswer {
+  questionId: string;
+  question: string;
+  answer: string;
+}
+
 export interface TicketCategory {
   name: string;
   price: number;
   description: string;
+  supplierOptionId?: string;
+  supplierTicketTypeId?: string;
+  wholesaleNetMyr?: number;
+  isCancellable?: boolean;
+  redemptionMethod?: 'DIRECT_QR' | 'PDF_VOUCHER';
+  questionList?: SupplierQuestionField[];
+}
+
+export type SupplierProviderId = 'globaltix' | 'viator' | 'klook' | 'hotelbeds';
+export type SupplierApiMode = 'sandbox_test' | 'live_production';
+export type SupplierFulfillmentStatus =
+  | 'NOT_APPLICABLE'
+  | 'PENDING_PAYMENT'
+  | 'PROCESSING_TICKET'
+  | 'ISSUED'
+  | 'OPS_FALLBACK_REQUIRED'
+  | 'MANUALLY_RESOLVED'
+  | 'CANCELLED';
+
+export interface GlobalTixSyncRunLog {
+  id: string;
+  timestamp: string;
+  mode: SupplierApiMode;
+  status: 'SUCCESS' | 'ERROR';
+  endpoint: string;
+  countryCodes: string[];
+  importedCount: number;
+  updatedCount: number;
+  totalReturned: number;
+  durationMs: number;
+  httpStatus?: number;
+  errorMessage?: string;
+}
+
+export interface SupplierApiConfig {
+  mode: SupplierApiMode;
+  globaltixEnabled: boolean;
+  b2cMarkupPercent: number;
+  b2bMarkupPercent: number;
+  roundingStepMyr: 1 | 5;
+  autoIssueOnStripePaid: boolean;
+  selectedCountryCodes?: string[];
+  walletLowBalanceThresholdMyr?: number;
+  asyncTicketWebhookEnabled?: boolean;
+  lastSyncedAt?: string;
+  lastSyncedCount?: number;
+  lastSyncedAddedCount?: number;
+  lastSyncedUpdatedCount?: number;
+  lastSyncedCountries?: string[];
+  lastSyncDurationMs?: number;
+  lastHealthCheckAt?: string;
+  lastHealthStatus?: 'connected' | 'sandbox_ready' | 'error';
 }
 
 export interface Wallet {
@@ -150,6 +219,30 @@ export interface Booking {
   travelCreditCode?: string;
   travelCreditAmountMyr?: number;
   refundNote?: string;
+  // External Supplier API fulfillment (GlobalTix API Connect v2 & future adapters)
+  supplierProvider?: SupplierProviderId;
+  supplierProductId?: string;
+  supplierOptionId?: string;
+  supplierTicketTypeId?: string;
+  supplierBookingRef?: string;
+  supplierReferenceNumber?: string;
+  supplierReservationId?: string;
+  supplierVoucherCode?: string;
+  supplierVoucherUrl?: string;
+  supplierTicketPdfUrl?: string;
+  supplierQrData?: string;
+  supplierRedemptionInfo?: string;
+  supplierNetCostMyr?: number;
+  gfkMarginMyr?: number;
+  supplierFulfillmentStatus?: SupplierFulfillmentStatus;
+  supplierFulfilledAt?: string;
+  supplierErrorMessage?: string;
+  supplierMode?: SupplierApiMode;
+  supplierQuestionAnswers?: SupplierQuestionAnswer[];
+  supplierCancellable?: boolean;
+  supplierCancelledAt?: string;
+  supplierCancellationReason?: string;
+  supplierWebhookUpdatedAt?: string;
 }
 
 export interface Package {
@@ -266,6 +359,23 @@ export interface Ticket {
   klookUrl?: string;
   viatorUrl?: string;
   tripadvisorUrl?: string;
+  // External Supplier API linkage (GlobalTix API Connect v2)
+  supplierProvider?: SupplierProviderId;
+  supplierProductId?: string;
+  supplierOptionId?: string;
+  supplierTicketTypeId?: string;
+  supplierCountryCode?: string;
+  wholesaleNetMyr?: number;
+  supplierCurrency?: string;
+  markupOverrideB2cPct?: number;
+  markupOverrideB2bPct?: number;
+  dynamicPricingEnabled?: boolean;
+  instantApiFulfillment?: boolean;
+  isCancellable?: boolean;
+  redemptionMethod?: 'DIRECT_QR' | 'PDF_VOUCHER';
+  questionList?: SupplierQuestionField[];
+  lastSyncedAt?: string;
+  supplierPublished?: boolean;
 }
 
 export type ServiceHierarchyKey =
@@ -377,7 +487,7 @@ export interface OtaPartner {
 
 export interface PartnerLogoItem {
   id: string;
-  category: 'hotel' | 'supplier' | 'flight' | 'ota';
+  category: 'hotel' | 'supplier' | 'flight' | 'ota' | 'transport';
   name: string;
   logoUrl: string;
   subtitle: string;
@@ -520,6 +630,7 @@ export interface GlobalSettings {
   stripePayoutWaitDays?: number;
   cancellationPolicyHeadline?: string;
   invoiceConfig?: InvoiceTemplateConfig;
+  supplierApiConfig?: SupplierApiConfig;
 }
 
 export interface InvoiceTemplateConfig {

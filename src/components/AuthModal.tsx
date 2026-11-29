@@ -6,7 +6,7 @@ interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   role: 'customer' | 'agent';
-  onLogin: (email: string, role: 'customer' | 'agent', isGoogle: boolean) => void;
+  onLogin: (email: string, role: 'customer' | 'agent', isGoogle: boolean, password?: string) => void;
 }
 
 export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalProps) {
@@ -19,7 +19,7 @@ export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalP
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (email) {
-      onLogin(email, role, false);
+      onLogin(email, role, false, password);
     }
   };
 

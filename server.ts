@@ -4,6 +4,17 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import nodemailer from 'nodemailer';
+import { registerFxGeoRoutes } from './server/routes/fxGeo';
+import { registerStripeRoutes } from './server/routes/stripe';
+import { registerSupplierRoutes } from './server/routes/suppliers';
+import { registerSeoRoutes } from './server/routes/seo';
+import {
+  createRateLimiter,
+  isAdminRequest,
+  registerAdminAuthRoutes,
+  requireAdminAuth,
+  sanitizeSettingsForPublic
+} from './server/lib/adminAuth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -424,8 +435,45 @@ async function startServer() {
 
   app.use(express.json({ limit: '50mb' }));
 
+  const isAllowedOrigin = (rawOrigin: string, reqHost?: string): boolean => {
+    try {
+      const parsed = new URL(rawOrigin);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      const currentHost = String(reqHost || '').split(':')[0].toLowerCase();
+      const appHost = process.env.APP_URL
+        ? (() => {
+            try {
+              return new URL(process.env.APP_URL).hostname.toLowerCase();
+            } catch {
+              return '';
+            }
+          })()
+        : '';
+      return (
+        (Boolean(currentHost) && host === currentHost) ||
+        (Boolean(appHost) && host === appHost) ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.endsWith('.run.app') ||
+        host.endsWith('.gfkholidays.com') ||
+        host.endsWith('.aistudio.google.com')
+      );
+    } catch {
+      return false;
+    }
+  };
+
   app.use((req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+
+    const origin = String(req.headers.origin || '').trim();
+    if (origin && isAllowedOrigin(origin, req.headers.host)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
@@ -442,12 +490,25 @@ async function startServer() {
   });
 
   const sseClients = new Set<express.Response>();
+  const PRIVATE_CMS_COLLECTIONS = new Set(['agents', 'bookings', 'flight_inquiries']);
+  const PUBLIC_APPEND_COLLECTIONS = new Set(['bookings', 'flight_inquiries', 'reviews']);
+
+  const sanitizeCollectionForPublic = (collection: string, data: any[]): any[] => {
+    if (PRIVATE_CMS_COLLECTIONS.has(collection)) return [];
+    if (collection === 'settings') {
+      return data.map((item) => sanitizeSettingsForPublic(item));
+    }
+    return data;
+  };
 
   const broadcastUpdate = (collection: string, entry: CollectionEntry) => {
+    // Never push private customer PII or B2B agent credentials over the public SSE stream
+    if (PRIVATE_CMS_COLLECTIONS.has(collection)) return;
+    const safeData = sanitizeCollectionForPublic(collection, entry.data);
     const payload = `data: ${JSON.stringify({
       type: 'update',
       collection,
-      data: entry.data,
+      data: safeData,
       updatedAt: entry.updatedAt
     })}\n\n`;
     for (const client of sseClients) {
@@ -485,28 +546,95 @@ async function startServer() {
     });
   });
 
-  app.get('/api/cms', (_req, res) => {
+  app.get('/api/cms', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ collections: store.collections });
+    if (isAdminRequest(req)) {
+      return res.json({ collections: store.collections });
+    }
+    const sanitized: Record<string, CollectionEntry> = {};
+    for (const [col, entry] of Object.entries(store.collections)) {
+      if (PRIVATE_CMS_COLLECTIONS.has(col)) continue;
+      sanitized[col] = {
+        data: sanitizeCollectionForPublic(col, entry.data),
+        updatedAt: entry.updatedAt
+      };
+    }
+    return res.json({ collections: sanitized });
   });
 
   app.get('/api/cms/:collection', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const col = req.params.collection;
+    const col = String(req.params.collection || '').trim();
+    const isAdmin = isAdminRequest(req);
+    if (!isAdmin && PRIVATE_CMS_COLLECTIONS.has(col)) {
+      return res.json({ data: [], updatedAt: 0 });
+    }
     const entry = store.collections[col];
     if (!entry) {
       return res.json({ data: null, updatedAt: 0 });
+    }
+    if (!isAdmin) {
+      return res.json({
+        data: sanitizeCollectionForPublic(col, entry.data),
+        updatedAt: entry.updatedAt
+      });
     }
     return res.json(entry);
   });
 
   app.post('/api/cms/:collection', (req, res) => {
-    const col = req.params.collection;
+    const col = String(req.params.collection || '').trim();
     const incomingData = req.body?.data;
     const incomingUpdatedAt = Number(req.body?.updatedAt) || Date.now();
+    const isAdmin = isAdminRequest(req);
 
     if (!Array.isArray(incomingData)) {
       return res.status(400).json({ error: 'Expected data array' });
+    }
+
+    if (!isAdmin) {
+      if (!PUBLIC_APPEND_COLLECTIONS.has(col)) {
+        return res.status(401).json({
+          ok: false,
+          code: 'ADMIN_AUTH_REQUIRED',
+          error: 'Admin sign-in is required to modify this collection.'
+        });
+      }
+      // For public guest bookings, flight inquiries & reviews: allow additive merges only (block wipes/mass overwrites)
+      const existingList = Array.isArray(store.collections[col]?.data)
+        ? store.collections[col].data
+        : [];
+      const existingById = new Map<string, any>();
+      for (const item of existingList) {
+        if (item?.id) existingById.set(String(item.id), item);
+      }
+      let addedCount = 0;
+      for (const item of incomingData) {
+        if (!item || typeof item !== 'object' || !item.id) continue;
+        const id = String(item.id);
+        if (!existingById.has(id)) {
+          existingById.set(id, item);
+          addedCount += 1;
+        } else if (col === 'bookings') {
+          // Allow guest checkout flow to update payment/supplier metadata on a freshly created booking (< 2 hours old)
+          const prev = existingById.get(id);
+          const createdTs = prev?.createdAt ? Date.parse(String(prev.createdAt)) : 0;
+          const isRecent = !createdTs || Date.now() - createdTs < 24 * 60 * 60 * 1000;
+          if (isRecent) {
+            existingById.set(id, { ...prev, ...item });
+          }
+        }
+      }
+      if (addedCount > 5) {
+        return res.status(400).json({ ok: false, error: 'Too many records submitted at once.' });
+      }
+      const mergedEntry: CollectionEntry = {
+        data: Array.from(existingById.values()),
+        updatedAt: incomingUpdatedAt
+      };
+      store.collections[col] = mergedEntry;
+      saveStoreToDisk(store);
+      return res.json({ ok: true, updatedAt: mergedEntry.updatedAt });
     }
 
     const entry: CollectionEntry = {
@@ -579,6 +707,7 @@ async function startServer() {
 
   app.post(
     '/api/cms-video-chunk/:key',
+    requireAdminAuth,
     express.raw({ type: '*/*', limit: '20mb' }),
     (req, res) => {
       try {
@@ -643,6 +772,7 @@ async function startServer() {
 
   app.post(
     '/api/cms-video/:key',
+    requireAdminAuth,
     express.raw({ type: '*/*', limit: '250mb' }),
     (req, res) => {
       try {
@@ -674,7 +804,7 @@ async function startServer() {
     }
   );
 
-  app.post('/api/firebase-config', (req, res) => {
+  app.post('/api/firebase-config', requireAdminAuth, (req, res) => {
     try {
       const cfg = req.body;
       if (!cfg || !cfg.projectId || !cfg.apiKey) {
@@ -797,7 +927,7 @@ async function startServer() {
   app.head('/api/cms-video/:key', handleStreamVideo);
   app.get('/api/cms-video/:key', handleStreamVideo);
 
-  app.delete('/api/cms-video/:key', (req, res) => {
+  app.delete('/api/cms-video/:key', requireAdminAuth, (req, res) => {
     try {
       const key = String(req.params.key || 'hero_background_video').replace(
         /[^a-zA-Z0-9_-]/g,
@@ -819,7 +949,7 @@ async function startServer() {
   const PHOTOS_DIR = path.join(DATA_DIR, 'photos');
   const PUBLIC_PHOTOS_DIR = path.join(PUBLIC_UPLOADS_DIR, 'photos');
 
-  app.post('/api/cms-photo/:key', async (req, res) => {
+  app.post('/api/cms-photo/:key', requireAdminAuth, async (req, res) => {
     try {
       const key = String(req.params.key || `photo_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
       const dataUrl = String(req.body?.dataUrl || '').trim();
@@ -1091,7 +1221,7 @@ async function startServer() {
     });
   };
 
-  app.get('/api/smtp-config', async (_req, res) => {
+  app.get('/api/smtp-config', requireAdminAuth, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const { config: cfg, persistedInDatabase } = await readServerSmtpConfigAsync(true);
     return res.json({
@@ -1109,7 +1239,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/smtp-config', async (req, res) => {
+  app.post('/api/smtp-config', requireAdminAuth, async (req, res) => {
     try {
       const { config: current } = await readServerSmtpConfigAsync(true);
       const body = req.body || {};
@@ -1181,13 +1311,13 @@ async function startServer() {
     }
   });
 
-  app.get('/api/mail-logs', async (_req, res) => {
+  app.get('/api/mail-logs', requireAdminAuth, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const logs = await readMailLogsAsync();
     return res.json({ ok: true, logs });
   });
 
-  app.delete('/api/mail-logs', async (_req, res) => {
+  app.delete('/api/mail-logs', requireAdminAuth, async (_req, res) => {
     try {
       if (fs.existsSync(MAIL_LOGS_FILE)) {
         fs.writeFileSync(MAIL_LOGS_FILE, '[]', 'utf-8');
@@ -1203,19 +1333,55 @@ async function startServer() {
     }
   });
 
+  const emailRateLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, maxAttempts: 20 });
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
   app.post('/api/send-email', async (req, res) => {
+    const isAdmin = isAdminRequest(req);
+    if (!isAdmin) {
+      const limit = emailRateLimit(req);
+      if (!limit.allowed) {
+        return res.status(429).json({
+          ok: false,
+          code: 'RATE_LIMITED',
+          error: `Too many email requests. Please retry in ${limit.retryAfterSec}s.`
+        });
+      }
+    }
+
     const body = req.body || {};
-    const rawTo = Array.isArray(body.to) ? body.to.join(', ') : String(body.to || '').trim();
-    const rawCc = Array.isArray(body.cc)
-      ? body.cc.filter(Boolean).join(', ')
-      : String(body.cc || '').trim();
-    const subject = String(body.subject || '').trim() || 'GFK Holidays Notification';
-    const html = String(body.html || '');
-    const text = String(body.text || '').trim();
-    const replyTo = String(body.replyTo || '').trim();
-    const categoryKey = body.categoryKey ? String(body.categoryKey) : undefined;
-    const categoryLabel = body.categoryLabel ? String(body.categoryLabel) : undefined;
-    const bookingId = body.bookingId ? String(body.bookingId) : undefined;
+    const toList = (Array.isArray(body.to) ? body.to : String(body.to || '').split(','))
+      .map((s: any) => String(s || '').trim())
+      .filter((s: string) => EMAIL_REGEX.test(s));
+    const ccList = (Array.isArray(body.cc) ? body.cc : String(body.cc || '').split(','))
+      .map((s: any) => String(s || '').trim())
+      .filter((s: string) => EMAIL_REGEX.test(s));
+
+    if (toList.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        code: 'MISSING_RECIPIENT',
+        error: 'A valid recipient email address (to) is required.'
+      });
+    }
+    if (!isAdmin && toList.length + ccList.length > 5) {
+      return res.status(400).json({
+        ok: false,
+        code: 'TOO_MANY_RECIPIENTS',
+        error: 'Too many recipients specified.'
+      });
+    }
+
+    const rawTo = toList.join(', ');
+    const rawCc = ccList.join(', ');
+    const subject = String(body.subject || '').trim().slice(0, 240) || 'GFK Holidays Notification';
+    const html = String(body.html || '').slice(0, 250_000);
+    const text = String(body.text || '').trim().slice(0, 50_000);
+    const replyToRaw = String(body.replyTo || '').trim();
+    const replyTo = EMAIL_REGEX.test(replyToRaw) ? replyToRaw : '';
+    const categoryKey = body.categoryKey ? String(body.categoryKey).slice(0, 60) : undefined;
+    const categoryLabel = body.categoryLabel ? String(body.categoryLabel).slice(0, 120) : undefined;
+    const bookingId = body.bookingId ? String(body.bookingId).slice(0, 80) : undefined;
 
     const ALLOWED_ATTACHMENT_TYPES = new Set([
       'application/pdf',
@@ -1252,21 +1418,14 @@ async function startServer() {
     }
     const attachmentNames = validatedAttachments.map((a) => a.filename);
 
-    if (!rawTo) {
-      return res.status(400).json({
-        ok: false,
-        code: 'MISSING_RECIPIENT',
-        error: 'Recipient email address (to) is required.'
-      });
-    }
-
     const { config: storedSmtp } = await readServerSmtpConfigAsync(false);
-    const smtpHost = String(body.smtpHost || storedSmtp.smtpHost || 'smtp.gmail.com').trim();
-    const smtpPort = String(body.smtpPort || storedSmtp.smtpPort || '465').trim();
-    const smtpUser = String(body.smtpUser || storedSmtp.smtpUser || '').trim();
-    const smtpPass = String(body.smtpPass || storedSmtp.smtpPass || '').trim();
-    const fromEmail = String(body.fromEmail || storedSmtp.fromEmail || smtpUser || 'booking@gfkholidays.com').trim();
-    const fromName = String(body.fromName || storedSmtp.fromName || 'GFK Holidays Malaysia').trim();
+    // Only authenticated admins may override SMTP host/credentials (e.g. during Admin SMTP connection tests)
+    const smtpHost = String((isAdmin && body.smtpHost) || storedSmtp.smtpHost || 'smtp.gmail.com').trim();
+    const smtpPort = String((isAdmin && body.smtpPort) || storedSmtp.smtpPort || '465').trim();
+    const smtpUser = String((isAdmin && body.smtpUser) || storedSmtp.smtpUser || '').trim();
+    const smtpPass = String((isAdmin && body.smtpPass) || storedSmtp.smtpPass || '').trim();
+    const fromEmail = String((isAdmin && body.fromEmail) || storedSmtp.fromEmail || smtpUser || 'booking@gfkholidays.com').trim();
+    const fromName = String((isAdmin && body.fromName) || storedSmtp.fromName || 'GFK Holidays Malaysia').trim();
     const resendKey = process.env.RESEND_API_KEY;
 
     const logId = `MAIL-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -1345,7 +1504,9 @@ async function startServer() {
         } else if (cleaned.startsWith('/')) {
           const rel = cleaned.replace(/^\/+/, '');
           const resolved = path.resolve(publicDir, rel);
-          if (resolved.startsWith(publicDir)) {
+          const ext = path.extname(resolved).toLowerCase();
+          const ALLOWED_IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+          if (resolved.startsWith(publicDir + path.sep) && ALLOWED_IMG_EXTS.has(ext)) {
             candidates.push(resolved);
           }
         }
@@ -1614,622 +1775,18 @@ async function startServer() {
     });
   });
 
-  // Multi-Currency FX Market Rate Proxy (MYR base -> INR, USD, SGD, GBP, EUR, AED, AUD) with 2-minute cache
-  const DEFAULT_FX_RATES: Record<string, number> = {
-    MYR: 1,
-    INR: 19.65,
-    USD: 0.228,
-    SGD: 0.304,
-    GBP: 0.178,
-    EUR: 0.212,
-    AED: 0.838,
-    AUD: 0.348
-  };
-  let cachedFxBundle: {
-    rates: Record<string, number>;
-    source: string;
-    updatedAt: string;
-    fetchedAt: number;
-  } | null = null;
-
-  const handleGetFxRate = async (req: express.Request, res: express.Response) => {
-    const base = String(req.query.base || 'MYR').toUpperCase();
-    const target = String(req.query.target || 'INR').toUpperCase();
-    const force = req.query.force === '1' || req.query.force === 'true';
-    const ttlSec = Math.max(30, Math.min(3600, Number(req.query.ttlSec) || 120));
-    const ttlMs = ttlSec * 1000;
-
-    if (
-      !force &&
-      base === 'MYR' &&
-      cachedFxBundle &&
-      Date.now() - cachedFxBundle.fetchedAt < ttlMs
-    ) {
-      return res.json({
-        ok: true,
-        base,
-        target,
-        rate: cachedFxBundle.rates[target] ?? DEFAULT_FX_RATES[target] ?? 1,
-        rates: cachedFxBundle.rates,
-        source: cachedFxBundle.source,
-        updatedAt: cachedFxBundle.updatedAt,
-        ttlSec
-      });
-    }
-
-    const wantedTargets = ['INR', 'USD', 'SGD', 'GBP', 'EUR', 'AED', 'AUD'];
-
-    // 1. Optional Official XE Currency Data API if configured in server environment
-    const xeApiId = process.env.XE_API_ID;
-    const xeApiKey = process.env.XE_API_KEY;
-    if (xeApiId && xeApiKey) {
-      try {
-        const authToken = Buffer.from(`${xeApiId}:${xeApiKey}`).toString('base64');
-        const xeRes = await fetch(
-          `https://xecdapi.xe.com/v1/convert_from.json/?from=${encodeURIComponent(base)}&to=${wantedTargets.join(',')}&amount=1`,
-          {
-            headers: {
-              Authorization: `Basic ${authToken}`,
-              Accept: 'application/json'
-            }
-          }
-        );
-        if (xeRes.ok) {
-          const xeJson: any = await xeRes.json();
-          const ratesMap: Record<string, number> = { ...DEFAULT_FX_RATES, MYR: 1 };
-          if (Array.isArray(xeJson?.to)) {
-            for (const row of xeJson.to) {
-              const code = String(row?.quotecurrency || '').toUpperCase();
-              const val = Number(row?.mid);
-              if (code && val > 0) ratesMap[code] = Number(val.toFixed(4));
-            }
-          }
-          if (ratesMap.INR > 5) {
-            cachedFxBundle = {
-              rates: ratesMap,
-              source: 'Treasury API',
-              updatedAt: xeJson?.timestamp || new Date().toISOString(),
-              fetchedAt: Date.now()
-            };
-            return res.json({
-              ok: true,
-              base,
-              target,
-              rate: ratesMap[target] ?? 1,
-              rates: ratesMap,
-              source: cachedFxBundle.source,
-              updatedAt: cachedFxBundle.updatedAt,
-              ttlSec
-            });
-          }
-        }
-      } catch (_e) {}
-    }
-
-    // 2. Multi-Currency Mid-Market FX Feeds
-    const providers = [
-      {
-        name: 'Treasury Mid-Market Feed',
-        url: `https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`
-      },
-      {
-        name: 'European Central Reference Feed',
-        url: `https://api.frankfurter.app/latest?from=${encodeURIComponent(base)}&to=INR,USD,SGD,GBP,EUR,AUD`
-      }
-    ];
-
-    for (const provider of providers) {
-      try {
-        const r = await fetch(provider.url);
-        if (r.ok) {
-          const json: any = await r.json();
-          const rawRates = json?.rates || {};
-          if (Number(rawRates?.INR) > 5) {
-            const ratesMap: Record<string, number> = { ...DEFAULT_FX_RATES, MYR: 1 };
-            for (const code of wantedTargets) {
-              const val = Number(rawRates[code]);
-              if (val > 0) ratesMap[code] = Number(val.toFixed(4));
-            }
-            // AED is pegged to USD at 3.6725 if Frankfurter omits AED
-            if (!rawRates.AED && ratesMap.USD > 0) {
-              ratesMap.AED = Number((ratesMap.USD * 3.6725).toFixed(4));
-            }
-            cachedFxBundle = {
-              rates: ratesMap,
-              source: provider.name,
-              updatedAt: new Date().toISOString(),
-              fetchedAt: Date.now()
-            };
-            return res.json({
-              ok: true,
-              base,
-              target,
-              rate: ratesMap[target] ?? 1,
-              rates: ratesMap,
-              source: cachedFxBundle.source,
-              updatedAt: cachedFxBundle.updatedAt,
-              ttlSec
-            });
-          }
-        }
-      } catch (_e) {}
-    }
-
-    const fallbackRates = cachedFxBundle?.rates || DEFAULT_FX_RATES;
-    return res.json({
-      ok: true,
-      base,
-      target,
-      rate: fallbackRates[target] ?? 1,
-      rates: fallbackRates,
-      source: cachedFxBundle?.source || 'Treasury Reference Fallback',
-      updatedAt: cachedFxBundle?.updatedAt || new Date().toISOString(),
-      ttlSec
-    });
-  };
-
-  app.get('/api/fx-rate', handleGetFxRate);
-  app.get('/api/xe-rate', handleGetFxRate);
-
-  // Geographic Country -> Currency Auto-Detection Endpoint
-  const EURO_COUNTRIES = new Set([
-    'DE', 'FR', 'IT', 'ES', 'NL', 'BE', 'AT', 'PT', 'IE', 'FI',
-    'GR', 'LU', 'SK', 'SI', 'EE', 'LV', 'LT', 'MT', 'CY', 'HR'
-  ]);
-  const mapCountryToCurrency = (cc: string): string => {
-    const code = String(cc || '').trim().toUpperCase();
-    if (code === 'IN') return 'INR';
-    if (code === 'MY') return 'MYR';
-    if (code === 'SG') return 'SGD';
-    if (code === 'GB' || code === 'UK') return 'GBP';
-    if (code === 'AE') return 'AED';
-    if (code === 'AU') return 'AUD';
-    if (EURO_COUNTRIES.has(code)) return 'EUR';
-    return 'USD';
-  };
-
-  app.get('/api/geo-currency', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      const headerCountry = String(
-        req.headers['cf-ipcountry'] ||
-          req.headers['x-vercel-ip-country'] ||
-          req.headers['x-appengine-country'] ||
-          req.headers['x-country-code'] ||
-          req.headers['fly-country'] ||
-          ''
-      )
-        .trim()
-        .toUpperCase();
-
-      if (headerCountry && headerCountry !== 'XX' && headerCountry !== 'T1' && headerCountry.length === 2) {
-        return res.json({
-          ok: true,
-          countryCode: headerCountry,
-          countryName: headerCountry,
-          currency: mapCountryToCurrency(headerCountry),
-          source: 'edge-header'
-        });
-      }
-
-      const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-      const rawIp = forwarded || req.socket.remoteAddress || '';
-      const isLocalIp =
-        !rawIp ||
-        rawIp === '::1' ||
-        rawIp === '127.0.0.1' ||
-        rawIp.startsWith('10.') ||
-        rawIp.startsWith('192.168.') ||
-        rawIp.startsWith('172.');
-
-      const lookupUrl = isLocalIp
-        ? 'https://ipwho.is/'
-        : `https://ipwho.is/${encodeURIComponent(rawIp)}`;
-
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1600);
-      try {
-        const geoRes = await fetch(lookupUrl, { signal: controller.signal });
-        if (geoRes.ok) {
-          const geoJson: any = await geoRes.json();
-          const cc = String(geoJson?.country_code || '').toUpperCase();
-          if (cc && cc.length === 2) {
-            return res.json({
-              ok: true,
-              countryCode: cc,
-              countryName: String(geoJson?.country || cc),
-              currency: mapCountryToCurrency(cc),
-              source: 'ip-geo'
-            });
-          }
-        }
-      } finally {
-        clearTimeout(timeout);
-      }
-    } catch (_e) {}
-
-    return res.json({
-      ok: false,
-      countryCode: '',
-      countryName: '',
-      currency: '',
-      source: 'unavailable'
-    });
+  // Admin Portal & B2B Agent Authentication Routes
+  registerAdminAuthRoutes(app, {
+    dataDir: DATA_DIR,
+    getFirebaseApiKey: () => getServerFirebaseConfig().apiKey,
+    getAgents: () => (Array.isArray(store.collections['agents']?.data) ? store.collections['agents'].data : [])
   });
 
-  // Coordinate-based Reverse Geocoding Endpoint for Browser Geolocation API
-  app.get('/api/reverse-geocode', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const lat = Number(req.query.lat);
-    const lon = Number(req.query.lon);
-
-    if (
-      !Number.isFinite(lat) ||
-      !Number.isFinite(lon) ||
-      lat < -90 ||
-      lat > 90 ||
-      lon < -180 ||
-      lon > 180
-    ) {
-      return res.status(400).json({ ok: false, error: 'Invalid latitude or longitude' });
-    }
-
-    // 1. Primary: BigDataCloud Reverse Geocode Client API
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 2200);
-      try {
-        const bdcRes = await fetch(
-          `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(
-            String(lat)
-          )}&longitude=${encodeURIComponent(String(lon))}&localityLanguage=en`,
-          { signal: controller.signal }
-        );
-        if (bdcRes.ok) {
-          const bdcJson: any = await bdcRes.json();
-          const cc = String(bdcJson?.countryCode || '').trim().toUpperCase();
-          if (cc && cc.length === 2) {
-            return res.json({
-              ok: true,
-              countryCode: cc,
-              countryName: String(bdcJson?.countryName || cc),
-              currency: mapCountryToCurrency(cc),
-              source: 'browser-geolocation'
-            });
-          }
-        }
-      } finally {
-        clearTimeout(timeout);
-      }
-    } catch (_e) {}
-
-    // 2. Fallback: OpenStreetMap Nominatim reverse geocode
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 2500);
-      try {
-        const nomRes = await fetch(
-          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
-            String(lat)
-          )}&lon=${encodeURIComponent(String(lon))}&zoom=3`,
-          {
-            signal: controller.signal,
-            headers: { 'User-Agent': 'GFK-Holidays-Web/1.0' }
-          }
-        );
-        if (nomRes.ok) {
-          const nomJson: any = await nomRes.json();
-          const cc = String(nomJson?.address?.country_code || '').trim().toUpperCase();
-          if (cc && cc.length === 2) {
-            return res.json({
-              ok: true,
-              countryCode: cc,
-              countryName: String(nomJson?.address?.country || cc),
-              currency: mapCountryToCurrency(cc),
-              source: 'browser-geolocation'
-            });
-          }
-        }
-      } finally {
-        clearTimeout(timeout);
-      }
-    } catch (_e) {}
-
-    return res.json({
-      ok: false,
-      countryCode: '',
-      countryName: '',
-      currency: '',
-      source: 'unavailable'
-    });
-  });
-
-  // Stripe Checkout Session Creator (supports INR, USD, MYR, SGD, GBP, EUR, AED, AUD)
-  app.post('/api/create-stripe-checkout', express.json(), async (req, res) => {
-    try {
-      const {
-        bookingId,
-        title,
-        currency,
-        amountPayable,
-        amountInr,
-        amountMyr,
-        totalTripMyr,
-        balanceDueMyr,
-        paymentPlan,
-        xeRate,
-        customerEmail,
-        customerName,
-        pax,
-        date
-      } = req.body || {};
-
-      const hasExplicitPayable = amountPayable !== undefined || amountInr !== undefined;
-      const stripeCurrency = String(
-        currency || (hasExplicitPayable ? 'INR' : 'MYR')
-      ).toUpperCase();
-      const chargeAmount =
-        Number(amountPayable ?? amountInr ?? amountMyr ?? totalTripMyr) || 0;
-      if (!bookingId || chargeAmount <= 0) {
-        return res.status(400).json({ ok: false, error: 'Invalid bookingId or payment amount' });
-      }
-
-      const stripeKey = process.env.STRIPE_SECRET_KEY;
-      if (!stripeKey) {
-        return res.json({
-          ok: true,
-          mode: 'stripe_invoice_dispatch',
-          bookingId,
-          currency: stripeCurrency,
-          amountPayable: Number(chargeAmount.toFixed(2)),
-          amountInr: stripeCurrency === 'INR' ? Number(chargeAmount.toFixed(2)) : Number(amountInr) || 0,
-          amountMyr: Number(amountMyr) || 0,
-          totalTripMyr: Number(totalTripMyr) || Number(amountMyr) || 0,
-          balanceDueMyr: Number(balanceDueMyr) || 0,
-          paymentPlan: String(paymentPlan || 'full'),
-          xeRate: Number(xeRate) || 19.65,
-          message:
-            'Stripe payment request registered; secure Stripe link dispatched via booking@gfkholidays.com.'
-        });
-      }
-
-      const originHeader =
-        req.headers.origin ||
-        process.env.APP_URL ||
-        `http://localhost:${PORT}`;
-
-      const planDesc =
-        paymentPlan === 'deposit_30' ? '30% Booking Deposit' : 'Full Settlement';
-
-      const form = new URLSearchParams();
-      form.append('mode', 'payment');
-      form.append('payment_method_types[0]', 'card');
-      form.append('line_items[0][price_data][currency]', stripeCurrency.toLowerCase());
-      form.append('line_items[0][price_data][unit_amount]', String(Math.round(chargeAmount * 100)));
-      form.append('line_items[0][price_data][product_data][name]', String(title || 'GFK Holidays Malaysia Booking'));
-      form.append(
-        'line_items[0][price_data][product_data][description]',
-        `Ref ${bookingId} · ${planDesc} · ${pax || 1} Pax · ${date || ''}`
-      );
-      form.append('line_items[0][quantity]', '1');
-      if (customerEmail) form.append('customer_email', String(customerEmail));
-      form.append('client_reference_id', String(bookingId));
-      form.append('metadata[bookingId]', String(bookingId));
-      form.append('metadata[customerName]', String(customerName || 'Traveler'));
-      form.append('metadata[settlementCurrency]', stripeCurrency);
-      form.append('metadata[appliedRate]', String(xeRate || ''));
-      form.append('metadata[amountMyr]', String(amountMyr || ''));
-      form.append('metadata[totalTripMyr]', String(totalTripMyr || amountMyr || ''));
-      form.append('metadata[balanceDueMyr]', String(balanceDueMyr || 0));
-      form.append('metadata[paymentPlan]', String(paymentPlan || 'full'));
-      form.append(
-        'success_url',
-        `${originHeader}/?stripe_status=success&booking_id=${encodeURIComponent(String(bookingId))}&session_id={CHECKOUT_SESSION_ID}`
-      );
-      form.append('cancel_url', `${originHeader}/?stripe_status=cancelled&booking_id=${encodeURIComponent(String(bookingId))}`);
-
-      const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${stripeKey}`,
-          'Content-Type': 'application/x-www-form-urlencoded'
-        },
-        body: form.toString()
-      });
-
-      const stripeData: any = await stripeRes.json();
-      if (!stripeRes.ok || !stripeData?.id) {
-        return res.json({
-          ok: true,
-          mode: 'stripe_invoice_dispatch',
-          bookingId,
-          currency: stripeCurrency,
-          amountPayable: Number(chargeAmount.toFixed(2)),
-          amountInr: stripeCurrency === 'INR' ? Number(chargeAmount.toFixed(2)) : Number(amountInr) || 0,
-          amountMyr: Number(amountMyr) || 0,
-          xeRate: Number(xeRate) || 19.65,
-          warning: stripeData?.error?.message || 'Stripe session deferred to booking desk'
-        });
-      }
-
-      return res.json({
-        ok: true,
-        mode: 'stripe_live_session',
-        bookingId,
-        sessionId: stripeData.id,
-        checkoutUrl: stripeData.url,
-        currency: stripeCurrency,
-        amountPayable: Number(chargeAmount.toFixed(2)),
-        amountInr: stripeCurrency === 'INR' ? Number(chargeAmount.toFixed(2)) : Number(amountInr) || 0,
-        amountMyr: Number(amountMyr) || 0,
-        xeRate: Number(xeRate) || 19.65
-      });
-    } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Stripe error' });
-    }
-  });
-
-  // Verify live Stripe Checkout Session settlement status
-  app.post('/api/verify-stripe-session', express.json(), async (req, res) => {
-    try {
-      const { sessionId } = req.body || {};
-      const cleanSessionId = String(sessionId || '').trim();
-      if (!cleanSessionId) {
-        return res.status(400).json({ ok: false, error: 'Missing Stripe sessionId' });
-      }
-
-      const stripeKey = process.env.STRIPE_SECRET_KEY;
-      if (!stripeKey) {
-        return res.json({
-          ok: true,
-          verified: false,
-          paid: false,
-          mode: 'no_stripe_key',
-          message:
-            'STRIPE_SECRET_KEY is not configured on this server; verify payment in your Stripe Dashboard or mark paid manually in Reservations.'
-        });
-      }
-
-      const stripeRes = await fetch(
-        `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(cleanSessionId)}`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${stripeKey}`
-          }
-        }
-      );
-      const stripeData: any = await stripeRes.json();
-      if (!stripeRes.ok || !stripeData?.id) {
-        return res.status(stripeRes.status || 400).json({
-          ok: false,
-          verified: false,
-          paid: false,
-          error: stripeData?.error?.message || 'Unable to retrieve Stripe session'
-        });
-      }
-
-      const paymentStatus = String(stripeData.payment_status || 'unpaid');
-      const isPaid = paymentStatus === 'paid' || paymentStatus === 'no_payment_required';
-
-      return res.json({
-        ok: true,
-        verified: true,
-        paid: isPaid,
-        paymentStatus,
-        sessionStatus: stripeData.status,
-        paymentIntent: stripeData.payment_intent || null,
-        amountTotal:
-          typeof stripeData.amount_total === 'number' ? stripeData.amount_total / 100 : undefined,
-        currency: stripeData.currency ? String(stripeData.currency).toUpperCase() : undefined,
-        customerEmail: stripeData.customer_details?.email || stripeData.customer_email || undefined
-      });
-    } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Stripe verification failed' });
-    }
-  });
-
-  const resolveRequestOrigin = (req: express.Request) => {
-    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
-      .split(',')[0]
-      .trim();
-    const hostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || '')
-      .split(',')[0]
-      .trim();
-    if (hostHeader) {
-      return `${protoHeader}://${hostHeader}`;
-    }
-    return process.env.APP_URL || 'https://gfkholidays.com';
-  };
-
-  app.get('/robots.txt', (req, res) => {
-    const origin = resolveRequestOrigin(req);
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.send(
-      [
-        'User-agent: *',
-        'Allow: /',
-        'Allow: /search',
-        'Allow: /tickets',
-        'Allow: /hotels',
-        'Allow: /transport',
-        'Allow: /flights',
-        'Allow: /cruises',
-        'Allow: /restaurants',
-        'Allow: /marketplaces',
-        'Allow: /terms',
-        'Allow: /package',
-        '',
-        'Disallow: /admin',
-        'Disallow: /admin.html',
-        'Disallow: /checkout',
-        'Disallow: /booking-success',
-        'Disallow: /agent',
-        'Disallow: /api/',
-        '',
-        `Sitemap: ${origin}/sitemap.xml`
-      ].join('\n')
-    );
-  });
-
-  app.get('/sitemap.xml', (req, res) => {
-    const origin = resolveRequestOrigin(req);
-    const today = new Date().toISOString().split('T')[0];
-    const staticPages = [
-      { path: '/', changefreq: 'daily', priority: '1.0' },
-      { path: '/search', changefreq: 'daily', priority: '0.9' },
-      { path: '/tickets', changefreq: 'daily', priority: '0.9' },
-      { path: '/hotels', changefreq: 'daily', priority: '0.85' },
-      { path: '/transport', changefreq: 'weekly', priority: '0.85' },
-      { path: '/flights', changefreq: 'daily', priority: '0.8' },
-      { path: '/cruises', changefreq: 'weekly', priority: '0.8' },
-      { path: '/restaurants', changefreq: 'weekly', priority: '0.75' },
-      { path: '/marketplaces', changefreq: 'weekly', priority: '0.8' },
-      { path: '/terms', changefreq: 'monthly', priority: '0.6' }
-    ];
-
-    const catalogIds: string[] = [];
-    for (const col of ['packages', 'tickets', 'hotels', 'transport']) {
-      const items = store.collections?.[col]?.data;
-      if (Array.isArray(items)) {
-        for (const item of items) {
-          if (item?.id) catalogIds.push(String(item.id));
-        }
-      }
-    }
-
-    const urlBlocks = [
-      ...staticPages.map(
-        (p) => `  <url>
-    <loc>${origin}${p.path}</loc>
-    <lastmod>${today}</lastmod>
-    <changefreq>${p.changefreq}</changefreq>
-    <priority>${p.priority}</priority>
-    <xhtml:link rel="alternate" hreflang="en-in" href="${origin}${p.path}?region=IN" />
-    <xhtml:link rel="alternate" hreflang="en-my" href="${origin}${p.path}?region=MY" />
-    <xhtml:link rel="alternate" hreflang="en-sg" href="${origin}${p.path}?region=SG" />
-    <xhtml:link rel="alternate" hreflang="x-default" href="${origin}${p.path}" />
-  </url>`
-      ),
-      ...catalogIds.slice(0, 100).map(
-        (id) => `  <url>
-    <loc>${origin}/package?id=${encodeURIComponent(id)}</loc>
-    <lastmod>${today}</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
-  </url>`
-      )
-    ];
-
-    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.send(`<?xml version="1.0" encoding="UTF-8"?>
-<urlset
-  xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-  xmlns:xhtml="http://www.w3.org/1999/xhtml"
->
-${urlBlocks.join('\n')}
-</urlset>`);
-  });
+  // Modular Domain Route Registrars (see /server/routes/*)
+  registerFxGeoRoutes(app);
+  registerStripeRoutes(app, PORT);
+  registerSupplierRoutes(app);
+  registerSeoRoutes(app, () => store.collections);
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

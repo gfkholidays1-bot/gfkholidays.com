@@ -5,7 +5,9 @@ import {
   BookingCustomisations,
   GlobalSettings,
   PaymentPlan,
-  PricingBreakdown
+  PricingBreakdown,
+  SupplierQuestionAnswer,
+  SupplierQuestionField
 } from '../types';
 import {
   useCurrencyRate,
@@ -34,7 +36,11 @@ import {
   FileText,
   X,
   ExternalLink,
-  ChevronDown
+  ChevronDown,
+  QrCode,
+  Clock,
+  RefreshCw,
+  XCircle
 } from 'lucide-react';
 
 export interface StripeCheckoutMeta {
@@ -54,6 +60,7 @@ export interface StripeCheckoutMeta {
   optionName?: string;
   isHotelAvailabilityRequest?: boolean;
   isAvailabilityInquiry?: boolean;
+  supplierQuestionAnswers?: SupplierQuestionAnswer[];
 }
 
 interface CheckoutFormProps {
@@ -169,10 +176,37 @@ export function CheckoutForm({
 
   const isCompletePackage = isCompletePackageProduct(product);
   const isHotelInquiry = isHotelProduct(product);
-  const isAvailabilityInquiry = requiresAvailabilityCheckFirst(product);
-  const isInstantVoucher = isInstantVoucherProduct(product);
+  const isSupplierConnected = Boolean(product?.supplierProvider && product?.supplierProductId);
+  const isAvailabilityInquiry = !isSupplierConnected && requiresAvailabilityCheckFirst(product);
+  const isInstantVoucher = isSupplierConnected || isInstantVoucherProduct(product);
   const ticketPolicy = getTicketPolicyBadge(product);
   const activityTermsText = (product?.termsAndConditions || '').trim();
+
+  // Resolve mandatory GlobalTix attraction-specific questionList (option-level overrides product-level)
+  const supplierQuestions: SupplierQuestionField[] = useMemo(() => {
+    const categories = Array.isArray(product?.ticketCategories) ? product.ticketCategories : [];
+    const matchedOpt = optionName
+      ? categories.find((c: any) => c?.name === optionName)
+      : categories[0];
+    const optQuestions = Array.isArray(matchedOpt?.questionList) ? matchedOpt.questionList : [];
+    const prodQuestions = Array.isArray(product?.questionList) ? product.questionList : [];
+    return optQuestions.length > 0 ? optQuestions : prodQuestions;
+  }, [product, optionName]);
+
+  const [questionAnswers, setQuestionAnswers] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (supplierQuestions.length === 0) return;
+    setQuestionAnswers((prev) => {
+      const next = { ...prev };
+      for (const q of supplierQuestions) {
+        if (next[q.id] === undefined) {
+          next[q.id] = q.type === 'OPTION' && q.optionList?.length ? q.optionList[0] : '';
+        }
+      }
+      return next;
+    });
+  }, [supplierQuestions]);
 
   // Enforce: 30% Deposit is strictly allowed ONLY on Complete Holiday Packages
   useEffect(() => {
@@ -309,6 +343,16 @@ export function CheckoutForm({
       showToast('Please fill out all mandatory traveler fields');
       return;
     }
+
+    // Validate attraction-specific required GlobalTix questions before checkout
+    for (const q of supplierQuestions) {
+      const val = (questionAnswers[q.id] || '').trim();
+      if (q.required && !val) {
+        showToast(`Please complete required attraction detail: ${q.question}`);
+        return;
+      }
+    }
+
     if (!acceptedTerms) {
       showToast('Please tick the Terms & Conditions checkbox to proceed.');
       return;
@@ -333,6 +377,17 @@ export function CheckoutForm({
           ? 'deposit_30'
           : 'full';
 
+      const compiledQuestionAnswers: SupplierQuestionAnswer[] | undefined =
+        supplierQuestions.length > 0
+          ? supplierQuestions
+              .map((q) => ({
+                questionId: q.id,
+                question: q.question,
+                answer: (questionAnswers[q.id] || '').trim()
+              }))
+              .filter((a) => a.answer.length > 0)
+          : undefined;
+
       await onConfirm(
         leadName,
         email.trim(),
@@ -354,7 +409,8 @@ export function CheckoutForm({
           durationDays,
           optionName,
           isHotelAvailabilityRequest: isAvailabilityInquiry,
-          isAvailabilityInquiry
+          isAvailabilityInquiry,
+          supplierQuestionAnswers: compiledQuestionAnswers
         }
       );
     } finally {
@@ -622,6 +678,75 @@ export function CheckoutForm({
                 </div>
               </div>
             </div>
+
+            {/* Dynamic Attraction Entry Details required by GlobalTix (questionList) */}
+            {supplierQuestions.length > 0 && (
+              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-zinc-950">
+                      Attraction Entry Details
+                    </h3>
+                    <p className="text-[11px] text-zinc-500">
+                      Required by the venue for official GlobalTix gate ticket issuance
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-bold text-zinc-500">
+                    {supplierQuestions.filter((q) => q.required).length} required
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {supplierQuestions.map((q) => {
+                    const value = questionAnswers[q.id] || '';
+                    return (
+                      <div
+                        key={q.id}
+                        className={supplierQuestions.length === 1 ? 'sm:col-span-2' : ''}
+                      >
+                        <label className="block text-[11px] font-bold text-zinc-700 mb-1">
+                          {q.question} {q.required ? '*' : ''}
+                        </label>
+                        {q.type === 'OPTION' && q.optionList && q.optionList.length > 0 ? (
+                          <select
+                            required={q.required}
+                            value={value}
+                            onChange={(e) =>
+                              setQuestionAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                            }
+                            className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
+                          >
+                            {q.optionList.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            required={q.required}
+                            type={
+                              q.type === 'DATE'
+                                ? 'date'
+                                : q.type === 'NUMBER'
+                                ? 'number'
+                                : q.type === 'EMAIL'
+                                ? 'email'
+                                : 'text'
+                            }
+                            value={value}
+                            onChange={(e) =>
+                              setQuestionAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                            }
+                            placeholder={q.placeholder || 'Enter detail'}
+                            className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Payment Method OR Payment Bypassed (Availability Verification First) */}
             {isAvailabilityInquiry ? (
@@ -1015,6 +1140,7 @@ interface BookingSuccessProps {
   bankAccountName?: string;
   bankPartner?: string;
   bankAccountNumber?: string;
+  onRefreshSupplierTicket?: (booking: Booking) => Promise<void>;
   onNavigate: (path: string, params?: any) => void;
 }
 
@@ -1030,14 +1156,21 @@ export function BookingSuccess({
   bankAccountName,
   bankPartner,
   bankAccountNumber,
+  onRefreshSupplierTicket,
   onNavigate
 }: BookingSuccessProps) {
+  const [refreshingTicket, setRefreshingTicket] = useState(false);
   const isInquirySubmitted = booking.status === 'PENDING' && booking.paymentStatus === 'UNPAID';
   const isPaidAndSettled =
     booking.paymentStatus === 'PAID' ||
     booking.paymentStatus === 'CREDIT_CHARGED' ||
     booking.status === 'PAID';
   const isDepositConfirmed = booking.paymentStatus === 'PARTIAL_DEPOSIT';
+  const ticketPdfUrl = booking.supplierTicketPdfUrl || booking.supplierVoucherUrl;
+  const hasSafeTicketPdfUrl = Boolean(
+    ticketPdfUrl &&
+      (/^https:\/\//i.test(ticketPdfUrl) || ticketPdfUrl.startsWith('/api/suppliers/ticket-pdf/'))
+  );
 
   const invoiceModel = useMemo(
     () =>
@@ -1235,6 +1368,216 @@ export function BookingSuccess({
         </div>
       )}
 
+      {/* Supplier API E-Ticket & QR Redemption Card (Issued / Processing / Fallback / Cancelled) */}
+      {isPaidAndSettled && booking.supplierProvider && (
+        <div className="rounded-3xl border border-zinc-200 bg-white p-5 sm:p-6">
+          {booking.supplierFulfillmentStatus === 'ISSUED' ||
+          booking.supplierFulfillmentStatus === 'MANUALLY_RESOLVED' ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+              <div className="space-y-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-emerald-700">
+                  <QrCode className="w-4 h-4 shrink-0" />
+                  <span>
+                    Official Attraction E-Ticket Issued ·{' '}
+                    {booking.supplierProvider.toUpperCase()}
+                    {booking.supplierMode === 'sandbox_test' ? ' (Sandbox Test Mode)' : ''}
+                  </span>
+                </div>
+                <h2 className="text-lg font-extrabold text-zinc-950 tracking-tight">
+                  Ready for Gate Scanning — Present QR or Official PDF at Turnstile
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-xs">
+                  <div className="bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                      GlobalTix Reference
+                    </span>
+                    <span className="font-mono font-extrabold text-zinc-950 text-sm">
+                      {booking.supplierReferenceNumber ||
+                        booking.supplierBookingRef ||
+                        booking.supplierRef ||
+                        booking.id}
+                    </span>
+                  </div>
+                  <div className="bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                      Gate Voucher Code
+                    </span>
+                    <span className="font-mono font-extrabold text-emerald-800 text-sm">
+                      {booking.supplierVoucherCode || booking.supplierBookingRef || booking.id}
+                    </span>
+                  </div>
+                </div>
+                {booking.supplierQuestionAnswers && booking.supplierQuestionAnswers.length > 0 && (
+                  <div className="bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2 text-xs space-y-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                      Submitted Attraction Details
+                    </span>
+                    {booking.supplierQuestionAnswers.map((qa) => (
+                      <div key={qa.questionId} className="flex justify-between gap-3">
+                        <span className="text-zinc-500">{qa.question}</span>
+                        <span className="font-bold text-zinc-900">{qa.answer}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {booking.supplierRedemptionInfo && (
+                  <p className="text-xs text-zinc-600 leading-relaxed pt-1">
+                    {booking.supplierRedemptionInfo}
+                  </p>
+                )}
+                {hasSafeTicketPdfUrl && ticketPdfUrl && (
+                  <div className="pt-1 flex flex-wrap gap-2">
+                    <a
+                      href={ticketPdfUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Download Official GlobalTix Ticket PDF</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              {/* Crisp Deterministic Visual QR Matrix Block */}
+              <div className="bg-zinc-50 border border-zinc-200 rounded-2xl p-4 flex flex-col items-center justify-center shrink-0">
+                <div className="w-28 h-28 bg-white border border-zinc-200 rounded-xl p-2 flex items-center justify-center">
+                  <svg viewBox="0 0 21 21" className="w-full h-full text-zinc-950" aria-label="Supplier Gate QR Code">
+                    {(() => {
+                      const seedStr =
+                        booking.supplierQrData ||
+                        booking.supplierVoucherCode ||
+                        booking.supplierBookingRef ||
+                        booking.id;
+                      const cells: React.ReactElement[] = [];
+                      const isFinder = (r: number, c: number) =>
+                        (r < 7 && c < 7) || (r < 7 && c >= 14) || (r >= 14 && c < 7);
+                      for (let r = 0; r < 21; r++) {
+                        for (let c = 0; c < 21; c++) {
+                          let filled = false;
+                          if (isFinder(r, c)) {
+                            const lr = r >= 14 ? r - 14 : r;
+                            const lc = c >= 14 ? c - 14 : c;
+                            filled =
+                              lr === 0 ||
+                              lr === 6 ||
+                              lc === 0 ||
+                              lc === 6 ||
+                              (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4);
+                          } else {
+                            const idx = (r * 21 + c) % seedStr.length;
+                            const code = seedStr.charCodeAt(idx);
+                            filled = ((code + r * 7 + c * 13) % 3) !== 0;
+                          }
+                          if (filled) {
+                            cells.push(
+                              <rect
+                                key={`${r}-${c}`}
+                                x={c}
+                                y={r}
+                                width={1}
+                                height={1}
+                                fill="currentColor"
+                              />
+                            );
+                          }
+                        }
+                      }
+                      return cells;
+                    })()}
+                  </svg>
+                </div>
+                <span className="mt-2 font-mono text-[10px] font-bold text-zinc-600">
+                  {booking.supplierVoucherCode || booking.supplierBookingRef}
+                </span>
+              </div>
+            </div>
+          ) : booking.supplierFulfillmentStatus === 'PROCESSING_TICKET' ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center shrink-0">
+                  <Clock className="w-5 h-5 text-indigo-700" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-sm sm:text-base font-extrabold text-zinc-950">
+                    Preparing Your Official GlobalTix Ticket PDF
+                  </h2>
+                  <p className="text-xs text-zinc-600 leading-relaxed">
+                    Your booking is confirmed with GlobalTix (Reference{' '}
+                    <strong className="font-mono text-zinc-900">
+                      {booking.supplierReferenceNumber || booking.supplierBookingRef || booking.id}
+                    </strong>
+                    ). This attraction generates official gate PDFs asynchronously — click refresh to fetch your PDF as soon as it is ready.
+                  </p>
+                </div>
+              </div>
+              {onRefreshSupplierTicket && (
+                <button
+                  type="button"
+                  disabled={refreshingTicket}
+                  onClick={async () => {
+                    setRefreshingTicket(true);
+                    try {
+                      await onRefreshSupplierTicket(booking);
+                    } finally {
+                      setRefreshingTicket(false);
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingTicket ? 'animate-spin' : ''}`} />
+                  <span>{refreshingTicket ? 'Checking Status...' : 'Refresh Ticket Status'}</span>
+                </button>
+              )}
+            </div>
+          ) : booking.supplierFulfillmentStatus === 'CANCELLED' ? (
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center shrink-0">
+                <XCircle className="w-5 h-5 text-rose-700" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-sm sm:text-base font-extrabold text-rose-950">
+                  Supplier Ticket Cancelled via GlobalTix
+                </h2>
+                <p className="text-xs text-zinc-600 leading-relaxed">
+                  Reference{' '}
+                  <strong className="font-mono text-zinc-900">
+                    {booking.supplierReferenceNumber || booking.supplierBookingRef || booking.id}
+                  </strong>{' '}
+                  was cancelled
+                  {booking.supplierCancelledAt
+                    ? ` on ${new Date(booking.supplierCancelledAt).toLocaleString()}`
+                    : ''}
+                  {booking.supplierCancellationReason
+                    ? ` · Reason: ${booking.supplierCancellationReason}`
+                    : ''}
+                  .
+                </p>
+              </div>
+            </div>
+          ) : booking.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED' ? (
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                <Clock className="w-5 h-5 text-amber-700" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-sm sm:text-base font-extrabold text-zinc-950">
+                  Payment Confirmed — Operations Desk Finalizing Your Supplier E-Ticket
+                </h2>
+                <p className="text-xs text-zinc-600 leading-relaxed">
+                  Your Stripe payment is verified and Booking{' '}
+                  <strong className="font-mono text-zinc-900">#{booking.id}</strong> is confirmed.
+                  Our Kuala Lumpur Operations Desk has been notified to finalize your supplier e-ticket
+                  and email your gate QR pass to <strong>{booking.email || 'your email'}</strong> shortly.
+                </p>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+
       <OfficialVoucherCard
         booking={booking}
         product={product}
@@ -1246,6 +1589,7 @@ export function BookingSuccess({
         bankAccountName={bankAccountName}
         bankPartner={bankPartner}
         bankAccountNumber={bankAccountNumber}
+        onRefreshSupplierTicket={onRefreshSupplierTicket}
       />
 
       <div className="flex flex-wrap gap-3 justify-center mt-8 print:hidden">

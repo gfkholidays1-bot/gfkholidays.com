@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { fetchFirestoreDocRest, getFirebaseFirestore } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../hooks/useFirestore';
-import { Package, MapPin, Users, Calendar, Settings, Image as ImageIcon, Plus, Trash2, Shield, Mail, Phone, CreditCard, DollarSign, Clock, CheckCircle, XCircle, Search, Filter, AlertTriangle, FileText, Check, LayoutDashboard, Ticket, Building2, Truck, Box, Package as PackageIcon, Globe, X, Edit, Crop, Plane, RefreshCw, Flame, ArrowRightLeft, Send, Server, Camera } from 'lucide-react';
+import { getAdminAuthHeaders } from '../lib/adminSession';
+import { Package, MapPin, Users, Calendar, Settings, Image as ImageIcon, Plus, Trash2, Shield, Mail, Phone, CreditCard, DollarSign, Clock, CheckCircle, XCircle, Search, Filter, AlertTriangle, FileText, Check, LayoutDashboard, Ticket, Building2, Truck, Box, Package as PackageIcon, Globe, X, Edit, Crop, Plane, RefreshCw, Flame, ArrowRightLeft, Send, Server, Camera, Plug, Activity, Lock } from 'lucide-react';
 import {
   useCurrencyRate,
   syncFxConfig,
@@ -55,6 +56,8 @@ import {
   InvoiceStudioModal,
   GlobalPdfInvoiceSettings
 } from './InvoiceStudioModal';
+import SupplierApiHub from './SupplierApiHub';
+import GlobalTixSyncStatus from './GlobalTixSyncStatus';
 
 export default function AdminPortal({
   settings,
@@ -89,7 +92,8 @@ export default function AdminPortal({
   setFlightInquiries,
   getNormalizedItem,
   showToast,
-  onNavigate
+  onNavigate,
+  onAdminLogout
 }: any) {
   const onUpdateSettings = onUpdateSettingsProp || setSettings;
   const onUpdateEmailSettings = onUpdateEmailSettingsProp || setEmailSettings || onUpdateSettings;
@@ -278,7 +282,10 @@ export default function AdminPortal({
   const fetchServerSmtpConfig = async () => {
     let loadedFromServer = false;
     try {
-      const res = await fetch('/api/smtp-config', { cache: 'no-store' });
+      const res = await fetch('/api/smtp-config', {
+        cache: 'no-store',
+        headers: getAdminAuthHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         if (data?.ok) {
@@ -355,7 +362,9 @@ export default function AdminPortal({
   const fetchMailLogs = async () => {
     setLoadingMailLogs(true);
     try {
-      const res = await fetch('/api/mail-logs');
+      const res = await fetch('/api/mail-logs', {
+        headers: getAdminAuthHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data?.logs)) {
@@ -371,7 +380,10 @@ export default function AdminPortal({
 
   const clearMailLogs = async () => {
     try {
-      const res = await fetch('/api/mail-logs', { method: 'DELETE' });
+      const res = await fetch('/api/mail-logs', {
+        method: 'DELETE',
+        headers: getAdminAuthHeaders()
+      });
       if (res.ok) {
         setMailLogs([]);
         showToast('Mail dispatch audit log cleared');
@@ -1105,7 +1117,7 @@ export default function AdminPortal({
     try {
       const res = await fetch('/api/smtp-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           smtpHost: effectiveHost,
           smtpPort: effectivePort,
@@ -1606,6 +1618,15 @@ export default function AdminPortal({
             { id: 'agents', icon: Users, label: 'B2B Agents' },
             { id: 'currency_fx', icon: RefreshCw, label: 'Currency & FX Buffer' },
             { id: 'accounts_invoices', icon: DollarSign, label: 'Accounts & Invoices' },
+            {
+              id: 'supplier_api',
+              icon: Plug,
+              label:
+                (bookings || []).filter((b: any) => b.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED').length > 0
+                  ? `Supplier API Hub (${(bookings || []).filter((b: any) => b.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED').length})`
+                  : 'Supplier API Hub'
+            },
+            { id: 'globaltix_sync_status', icon: Activity, label: 'GlobalTix Sync Status' },
             { id: 'emails', icon: Mail, label: 'Emails & Layouts' }
           ].map(t => (
             <button
@@ -1618,8 +1639,18 @@ export default function AdminPortal({
             </button>
           ))}
         </div>
-        <div className="p-4 border-t border-zinc-800">
-           <button onClick={() => window.location.href = '/'} className="w-full py-3 bg-zinc-800 text-white rounded-xl font-bold hover:bg-zinc-700 text-sm">Exit Admin</button>
+        <div className="p-4 border-t border-zinc-800 space-y-2">
+          {onAdminLogout && (
+            <button
+              type="button"
+              onClick={onAdminLogout}
+              className="w-full py-2.5 bg-red-600/20 border border-red-500/40 text-red-300 rounded-xl font-bold hover:bg-red-600/30 text-sm flex items-center justify-center gap-2 transition-colors"
+            >
+              <Lock className="w-4 h-4" />
+              Lock Admin Portal
+            </button>
+          )}
+          <button onClick={() => window.location.href = '/'} className="w-full py-3 bg-zinc-800 text-white rounded-xl font-bold hover:bg-zinc-700 text-sm">Exit Admin</button>
         </div>
       </div>
 
@@ -1632,6 +1663,32 @@ export default function AdminPortal({
             <p className="text-sm font-bold text-zinc-500 mt-2">Manage inventory, bookings, and system settings.</p>
           </div>
 
+
+      {/* --- SUPPLIER API HUB TAB --- */}
+      {activeTab === 'supplier_api' && (
+        <SupplierApiHub
+          settings={settings || []}
+          onUpdateSettings={onUpdateSettings}
+          tickets={tickets || []}
+          onUpdateTickets={onUpdateTickets}
+          bookings={bookings || []}
+          onUpdateBookings={onUpdateBookings}
+          getNormalizedItem={getNormalizedItem}
+          showToast={showToast}
+        />
+      )}
+
+      {/* --- GLOBALTIX SYNC STATUS TAB --- */}
+      {activeTab === 'globaltix_sync_status' && (
+        <GlobalTixSyncStatus
+          settings={settings || []}
+          onUpdateSettings={onUpdateSettings}
+          tickets={tickets || []}
+          onUpdateTickets={onUpdateTickets}
+          showToast={showToast}
+          onOpenSupplierHub={() => setActiveTab('supplier_api')}
+        />
+      )}
 
       {/* --- RESERVATIONS TAB --- */}
       {activeTab === 'reservations' && (
@@ -2634,7 +2691,7 @@ export default function AdminPortal({
                         if (smtpUser || smtpConfiguredStatus.configured) {
                           const verifyRes = await fetch('/api/smtp-config', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
                             body: JSON.stringify({
                               smtpHost: smtpHost || 'smtp.gmail.com',
                               smtpPort: smtpPort || '465',

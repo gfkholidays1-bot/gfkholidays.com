@@ -13,7 +13,7 @@ import {
   DEFAULT_OTA_PARTNERS
 } from '../data';
 
-type PartnerCategoryTab = 'ota' | 'hotel' | 'flight';
+type PartnerCategoryTab = 'ota' | 'hotel' | 'flight' | 'transport';
 
 interface UnifiedPartnerEntry {
   id: string;
@@ -71,11 +71,11 @@ export default function PartnerAllianceSection({
     return null;
   }
 
-  const buildUnifiedOta = (ota: OtaPartner): UnifiedPartnerEntry => ({
+  const buildUnifiedOta = (ota: OtaPartner, customLogoUrl?: string): UnifiedPartnerEntry => ({
     id: ota.id,
     category: 'ota',
     name: ota.name,
-    logoUrl: ota.logoUrl,
+    logoUrl: customLogoUrl || ota.logoUrl,
     roleTitle: ota.roleBadge || 'Official Malaysia Ground Supplier',
     summary: ota.description,
     rating: ota.rating || '4.9 / 5.0',
@@ -87,8 +87,8 @@ export default function PartnerAllianceSection({
       'Instant gate turnstile barcode & e-voucher fulfillment across Peninsular & East Malaysia',
       'Dedicated KLIA airport fleet & 24/7 Kuala Lumpur operations escalation desk'
     ],
-    targetRoute: '/search',
-    targetRouteLabel: 'Browse Supplied Tours & Passes'
+    targetRoute: '/tickets',
+    targetRouteLabel: 'Browse Supplied Tickets & Passes'
   });
 
   const buildUnifiedHotel = (ht: PartnerLogoItem): UnifiedPartnerEntry => ({
@@ -129,13 +129,33 @@ export default function PartnerAllianceSection({
     targetRouteLabel: 'View Available Flights & Status'
   });
 
+  const buildUnifiedTransport = (tr: PartnerLogoItem): UnifiedPartnerEntry => ({
+    id: tr.id,
+    category: 'transport',
+    name: tr.name,
+    logoUrl: tr.logoUrl,
+    roleTitle: tr.badgeText || 'Licensed Ground Transport Partner',
+    summary: `GFK Holidays operates private airport transfers, intercity chauffeur fleets, and charter coaches across Malaysia alongside ${tr.name}.`,
+    rating: 'On-Time Fleet SLA',
+    volumeMetric: tr.subtitle || 'Malaysia Private Transfer Network',
+    verified: tr.verified !== false,
+    mandatePoints: [
+      'Licensed air-conditioned sedans, executive MPVs, and 13-seater tourist vans',
+      'Direct KLIA, Singapore-Johor, Genting, Penang & Langkawi private transfers',
+      'Live flight tracking and 24/7 Kuala Lumpur dispatch support'
+    ],
+    targetRoute: '/transport',
+    targetRouteLabel: 'Browse Private Transfers'
+  });
+
   const marqueeItems: UnifiedPartnerEntry[] = rawLogos.map((logo) => {
     if (logo.category === 'hotel') return buildUnifiedHotel(logo);
     if (logo.category === 'flight') return buildUnifiedFlight(logo);
+    if (logo.category === 'transport') return buildUnifiedTransport(logo);
     const matchingOta = otaList.find((o) =>
       o.name.toLowerCase().includes(logo.name.toLowerCase().split(' ')[0])
     );
-    if (matchingOta) return buildUnifiedOta(matchingOta);
+    if (matchingOta) return buildUnifiedOta(matchingOta, logo.logoUrl);
     return {
       id: logo.id,
       category: 'ota',
@@ -151,14 +171,13 @@ export default function PartnerAllianceSection({
         'Real-time availability, gate QR issuance & transfer coordination',
         'Direct contracted local operations without intermediary delays'
       ],
-      targetRoute: '/search',
+      targetRoute: '/tickets',
       targetRouteLabel: 'Explore Supplied Malaysia Catalog'
     };
   });
 
   const isMobile = variant === 'mobile';
   const speed = settings.partnerMarqueeSpeed || 'normal';
-  // gfk-marquee-left-* translates 0 -> -50%, moving partner cards smoothly right-to-left
   const marqueeTrackClass =
     settings.partnerMarqueeDirection === 'left'
       ? `gfk-marquee-right-${speed}`
@@ -166,56 +185,75 @@ export default function PartnerAllianceSection({
 
   return (
     <section
-      aria-label="Official Partners & Airlines Preview"
+      aria-label="Official Partners, OTAs, Hotels, Airlines & Transport Network"
       className={
         isMobile
-          ? 'w-full max-w-full bg-zinc-950 border-t border-b border-zinc-800 py-4 overflow-hidden'
-          : 'w-full max-w-full bg-zinc-950 border-t border-b border-zinc-800 py-6 overflow-hidden mt-8'
+          ? 'w-full max-w-full bg-white border-y border-zinc-200 py-7 overflow-hidden'
+          : 'w-full max-w-full bg-white border-y border-zinc-200 py-12 overflow-hidden'
       }
       style={{ contain: 'layout paint' }}
     >
-      <div className={isMobile ? 'px-3.5 mb-2.5 flex items-center justify-between gap-2' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mb-3 flex items-center justify-between'}>
-        <div className="flex items-center gap-2 text-xs font-bold text-zinc-300 min-w-0">
-          <Award className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="truncate">Official Partners, OTAs &amp; Airlines Network</span>
-        </div>
-        <span className="text-[10px] font-semibold text-zinc-400 shrink-0">
-          Tap any partner
-        </span>
+      <div
+        className={
+          isMobile
+            ? 'px-4 mb-5 text-center space-y-1'
+            : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mb-8 text-center space-y-1.5'
+        }
+      >
+        <p className="font-accent text-xs sm:text-sm text-emerald-700">
+          Trusted Global &amp; Local Supply Network
+        </p>
+        <h2
+          className={
+            isMobile
+              ? 'font-editorial text-lg font-bold text-zinc-950 tracking-tight'
+              : 'font-editorial text-2xl sm:text-3xl font-bold text-zinc-950 tracking-tight'
+          }
+        >
+          Official Partners, OTAs &amp; Airline Network
+        </h2>
       </div>
 
-      <div className="relative w-full max-w-full overflow-hidden py-0.5">
-        <div className={`flex gap-3 sm:gap-5 w-max gfk-marquee-track ${marqueeTrackClass}`}>
+      {/* Seamless Pure-White Logo Showcase Strip (Medium-Sized Logos Only, No Brand Text) */}
+      <div className="relative w-full max-w-full overflow-hidden py-2 bg-white">
+        {/* Soft white edge fade masks */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 w-10 sm:w-20 bg-gradient-to-r from-white to-transparent z-10"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-10 sm:w-20 bg-gradient-to-l from-white to-transparent z-10"
+        />
+
+        <div
+          className={`flex items-center gap-10 sm:gap-14 md:gap-16 w-max gfk-marquee-track ${marqueeTrackClass}`}
+        >
           {[...marqueeItems, ...marqueeItems].map((item, idx) => (
             <button
               key={`${item.id}-${idx}`}
               type="button"
               onClick={() => setSelectedPartner(item)}
-              className="flex items-center gap-3 bg-zinc-900/90 hover:bg-zinc-900 border border-zinc-800 hover:border-emerald-500/70 rounded-2xl px-3.5 py-2.5 shrink-0 transition-colors cursor-pointer text-left"
+              title={item.name}
+              aria-label={item.name}
+              className="group flex items-center justify-center bg-white px-2 py-1.5 shrink-0 cursor-pointer transition-transform duration-200 hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded-lg"
             >
-              <div className="w-10 h-9 rounded-xl bg-zinc-950 border border-zinc-800 p-1 flex items-center justify-center shrink-0 overflow-hidden">
-                {item.logoUrl ? (
-                  <img
-                    src={item.logoUrl}
-                    alt={item.name}
-                    referrerPolicy="no-referrer"
-                    className="max-h-full max-w-full object-contain"
-                  />
-                ) : (
-                  <Award className="w-4 h-4 text-emerald-400" />
-                )}
-              </div>
-              <div>
-                <div className="text-xs font-extrabold text-white tracking-tight flex items-center gap-1.5">
-                  <span>{item.name}</span>
-                  {item.verified && (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                  )}
-                </div>
-                <p className="text-[10px] text-zinc-400 font-medium leading-tight mt-0.5">
-                  {item.volumeMetric || item.roleTitle}
-                </p>
-              </div>
+              {item.logoUrl ? (
+                <img
+                  src={item.logoUrl}
+                  alt={item.name}
+                  referrerPolicy="no-referrer"
+                  className={
+                    isMobile
+                      ? 'h-10 w-auto max-w-[136px] object-contain mix-blend-multiply opacity-90 group-hover:opacity-100 transition-opacity'
+                      : 'h-12 sm:h-14 w-auto max-w-[172px] object-contain mix-blend-multiply opacity-90 group-hover:opacity-100 transition-opacity'
+                  }
+                />
+              ) : (
+                <span className="font-editorial text-lg font-bold text-zinc-800 whitespace-nowrap">
+                  {item.name}
+                </span>
+              )}
             </button>
           ))}
         </div>

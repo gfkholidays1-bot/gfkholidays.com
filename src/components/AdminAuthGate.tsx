@@ -1,0 +1,339 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { getAdminAuthHeaders, setAdminToken } from '../lib/adminSession';
+
+interface AdminAuthGateProps {
+  onAuthenticated: () => void;
+  onExitToSite: () => void;
+}
+
+interface AuthStatusResponse {
+  ok: boolean;
+  configured: boolean;
+  envManaged: boolean;
+  authenticated: boolean;
+}
+
+export default function AdminAuthGate({
+  onAuthenticated,
+  onExitToSite
+}: AdminAuthGateProps) {
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [configured, setConfigured] = useState(true);
+  const [envManaged, setEnvManaged] = useState(false);
+
+  const [passcode, setPasscode] = useState('');
+  const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const checkStatus = async () => {
+      try {
+        const res = await fetch('/api/admin/auth/status', {
+          cache: 'no-store',
+          headers: getAdminAuthHeaders()
+        });
+        const data: AuthStatusResponse = await res.json();
+        if (!active) return;
+        if (data?.authenticated) {
+          onAuthenticated();
+          return;
+        }
+        setConfigured(Boolean(data?.configured));
+        setEnvManaged(Boolean(data?.envManaged));
+      } catch {
+        if (active) {
+          setErrorMsg('Unable to reach the server authentication service. Please refresh.');
+        }
+      } finally {
+        if (active) setLoadingStatus(false);
+      }
+    };
+    checkStatus();
+    return () => {
+      active = false;
+    };
+  }, [onAuthenticated]);
+
+  const handleSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (passcode.trim().length < 8) {
+      setErrorMsg('Choose a passcode of at least 8 characters.');
+      return;
+    }
+    if (passcode !== confirmPasscode) {
+      setErrorMsg('Passcodes do not match.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/admin/auth/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: passcode.trim() })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.token) {
+        setErrorMsg(data?.error || 'Could not save Admin Passcode.');
+        return;
+      }
+      setAdminToken(data.token, data.expiresAt);
+      onAuthenticated();
+    } catch {
+      setErrorMsg('Network error while setting up Admin Portal security.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (!passcode.trim()) {
+      setErrorMsg('Enter your Admin Passcode.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/admin/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: passcode.trim() })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.token) {
+        if (data?.code === 'SETUP_REQUIRED') {
+          setConfigured(false);
+        }
+        setErrorMsg(data?.error || 'Incorrect Admin Passcode.');
+        return;
+      }
+      setAdminToken(data.token, data.expiresAt);
+      onAuthenticated();
+    } catch {
+      setErrorMsg('Network error while verifying Admin Passcode.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOwnerGoogleSignIn = async () => {
+    setErrorMsg(null);
+    setGoogleBusy(true);
+    try {
+      const { signInWithGoogle } = await import('../lib/firebase');
+      const { user } = await signInWithGoogle();
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ firebaseIdToken: idToken })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.token) {
+        setErrorMsg(data?.error || 'This Google account is not authorized for Admin access.');
+        return;
+      }
+      setAdminToken(data.token, data.expiresAt);
+      onAuthenticated();
+    } catch (err: any) {
+      if (err?.code !== 'auth/popup-closed-by-user' && err?.code !== 'auth/popup-closed-user') {
+        setErrorMsg('Google sign-in could not be completed. Use your Admin Passcode or try again.');
+      }
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-md">
+        <button
+          type="button"
+          onClick={onExitToSite}
+          className="inline-flex items-center gap-2 text-xs font-bold text-zinc-400 hover:text-white mb-6 transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back to GFK Holidays Website</span>
+        </button>
+
+        <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-7 sm:p-8 shadow-2xl">
+          <div className="flex items-center gap-3 mb-6">
+            <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+              {configured ? (
+                <Lock className="w-5 h-5 text-emerald-400" />
+              ) : (
+                <ShieldCheck className="w-5 h-5 text-emerald-400" />
+              )}
+            </div>
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                GFK Holidays Admin Security
+              </p>
+              <h1 className="text-xl font-black text-white tracking-tight">
+                {loadingStatus
+                  ? 'Checking Security Status...'
+                  : configured
+                  ? 'Admin Portal Sign In'
+                  : 'Set Up Admin Passcode'}
+              </h1>
+            </div>
+          </div>
+
+          {loadingStatus ? (
+            <div className="py-10 text-center text-sm text-zinc-400">
+              Verifying admin session...
+            </div>
+          ) : !configured ? (
+            <form onSubmit={handleSetupSubmit} className="space-y-4">
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Protect your bookings, customer records, pricing, SMTP settings, and GlobalTix controls. Create your Admin Passcode now (minimum 8 characters).
+              </p>
+
+              <div>
+                <label className="block text-xs font-bold text-zinc-300 mb-1.5">
+                  Create Admin Passcode
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showPasscode ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={passcode}
+                    onChange={(e) => setPasscode(e.target.value)}
+                    placeholder="At least 8 characters"
+                    className="w-full pl-10 pr-10 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPasscode((s) => !s)}
+                    aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-zinc-300 mb-1.5">
+                  Confirm Admin Passcode
+                </label>
+                <input
+                  type={showPasscode ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={confirmPasscode}
+                  onChange={(e) => setConfirmPasscode(e.target.value)}
+                  placeholder="Re-enter passcode"
+                  className="w-full px-3.5 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
+                />
+              </div>
+
+              {errorMsg && (
+                <div className="text-xs font-semibold text-rose-300 bg-rose-950/60 border border-rose-800/80 rounded-xl px-3.5 py-2.5">
+                  {errorMsg}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-bold transition-colors cursor-pointer"
+              >
+                {submitting ? 'Securing Admin Portal...' : 'Save Passcode & Open Admin Portal'}
+              </button>
+
+              <p className="text-[11px] text-zinc-500 leading-relaxed pt-1">
+                Tip: You can also lock this passcode permanently via <span className="font-mono text-zinc-300">ADMIN_PASSCODE</span> in Secrets, or sign in with your authorized owner Google account below.
+              </p>
+
+              <button
+                type="button"
+                disabled={googleBusy}
+                onClick={handleOwnerGoogleSignIn}
+                className="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 text-xs font-bold transition-colors cursor-pointer"
+              >
+                {googleBusy ? 'Verifying Google Account...' : 'Or Sign In with Owner Google Account'}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleLoginSubmit} className="space-y-4">
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                This portal is protected. Enter your Admin Passcode{envManaged ? ' (managed via Secrets)' : ''} or sign in with your authorized owner Google account.
+              </p>
+
+              <div>
+                <label className="block text-xs font-bold text-zinc-300 mb-1.5">
+                  Admin Passcode
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showPasscode ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={passcode}
+                    onChange={(e) => setPasscode(e.target.value)}
+                    placeholder="Enter your admin passcode"
+                    className="w-full pl-10 pr-10 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPasscode((s) => !s)}
+                    aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {errorMsg && (
+                <div className="text-xs font-semibold text-rose-300 bg-rose-950/60 border border-rose-800/80 rounded-xl px-3.5 py-2.5">
+                  {errorMsg}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-bold transition-colors cursor-pointer"
+              >
+                {submitting ? 'Verifying...' : 'Unlock Admin Portal'}
+              </button>
+
+              <div className="relative my-3">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-zinc-800" />
+                </div>
+                <div className="relative flex justify-center text-[11px] font-bold">
+                  <span className="bg-zinc-900 px-3 text-zinc-500 uppercase tracking-wider">Or</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={googleBusy}
+                onClick={handleOwnerGoogleSignIn}
+                className="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white border border-zinc-700 text-xs font-bold transition-colors cursor-pointer"
+              >
+                {googleBusy ? 'Verifying Google Account...' : 'Sign In with Owner Google Account'}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

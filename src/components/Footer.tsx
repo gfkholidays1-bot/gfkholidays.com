@@ -12,7 +12,6 @@ interface FooterProps {
 
 export default function Footer({
   onNavigate,
-  onLoginAs,
   onRequestLogin,
   logoUrl,
   socialChannels = []
@@ -40,19 +39,17 @@ export default function Footer({
     return () => window.removeEventListener('gfk-logo-updated', handleLogoUpdate);
   }, []);
 
-  const resolvedLogo = liveLogo;
-
   const activeSocials = socialChannels.filter((s) => s.enabled !== false);
 
   return (
-    <footer className="w-full max-w-full overflow-x-clip bg-zinc-950 text-white pt-10 pb-6 border-t border-zinc-800 mt-auto">
+    <footer className="w-full max-w-full overflow-x-clip bg-zinc-950 text-white pt-12 pb-20 md:pb-8 border-t border-zinc-800 mt-auto">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 lg:gap-12 pb-12 border-b border-zinc-800/80">
           {/* Brand Column */}
           <div className="space-y-4 min-w-0">
             <div className="flex items-center gap-3">
               <img
-                src={resolvedLogo}
+                src={liveLogo}
                 onError={(e) => {
                   const target = e.target as HTMLImageElement;
                   if (!target.src.endsWith('/android-chrome-512x512.png')) {
@@ -101,6 +98,7 @@ export default function Footer({
             <ul className="space-y-2.5 text-zinc-400 text-sm">
               <li>
                 <button
+                  type="button"
                   onClick={() => onNavigate('/search', { category: 'Packages' })}
                   className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
                 >
@@ -109,6 +107,7 @@ export default function Footer({
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => onNavigate('/tickets')}
                   className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
                 >
@@ -117,6 +116,7 @@ export default function Footer({
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => onNavigate('/hotels')}
                   className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
                 >
@@ -125,16 +125,26 @@ export default function Footer({
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => onNavigate('/transport')}
                   className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
                 >
                   KLIA &amp; Intercity Chauffeur Transfers
                 </button>
               </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/flights')}
+                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
+                >
+                  Available Flights &amp; Group Fares
+                </button>
+              </li>
             </ul>
           </div>
 
-          {/* Other Services: Restaurants, Transport Services & Cruises */}
+          {/* Other Services & Portals */}
           <div className="min-w-0">
             <h4 className="text-base font-bold mb-4 tracking-tight text-zinc-100">
               Other Services &amp; Portals
@@ -147,105 +157,86 @@ export default function Footer({
                 <button
                   type="button"
                   onClick={() => onNavigate('/marketplaces')}
-                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer flex items-center gap-1.5 font-semibold text-emerald-300"
+                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer font-semibold text-emerald-300"
                 >
-                  <span>🌐</span> Marketplace Booking (Viator / GYG)
+                  Marketplace Booking (Viator / GYG)
                 </button>
               </li>
               <li>
                 <button
                   type="button"
-                  onClick={() => onNavigate('/search', { query: 'Dining' })}
-                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer flex items-center gap-1.5"
+                  onClick={() => onNavigate('/restaurants')}
+                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
                 >
-                  <span>🍽️</span> Restaurants &amp; Dining
+                  Restaurants &amp; Dining Experiences
                 </button>
               </li>
               <li>
                 <button
                   type="button"
-                  onClick={() => onNavigate('/transport')}
-                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer flex items-center gap-1.5"
+                  onClick={() => onNavigate('/cruises')}
+                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
                 >
-                  <span>🚗</span> Transport Services
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/search', { query: 'Cruise' })}
-                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer flex items-center gap-1.5"
-                >
-                  <span>⛵</span> Cruises &amp; Yacht Charters
+                  Cruises &amp; Island Charters
                 </button>
               </li>
               <li>
                 <button
                   type="button"
                   onClick={() => onNavigate('/my-bookings')}
-                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer flex items-center gap-1.5 font-semibold text-zinc-200"
+                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
                 >
-                  <span>🎫</span> My Trips &amp; E-Vouchers
+                  My Bookings &amp; Voucher Center
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => (onRequestLogin ? onRequestLogin('agent') : onNavigate('/agent'))}
+                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
+                >
+                  B2B Travel Agent Portal
                 </button>
               </li>
               <li>
                 <button
                   type="button"
                   onClick={() => onNavigate('/terms')}
-                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer flex items-center gap-1.5 font-semibold text-amber-300"
+                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
                 >
-                  <span>⚖️</span> Terms, No-Cancellation &amp; Payout Policy
+                  Terms, Cancellation &amp; Refund Policy
                 </button>
               </li>
             </ul>
           </div>
 
-          {/* Contact Details */}
-          <div className="min-w-0">
-            <h4 className="text-base font-bold mb-5 tracking-tight text-zinc-100">
-              Kuala Lumpur Headquarters
+          {/* Contact & Malaysia HQ */}
+          <div className="min-w-0 space-y-4">
+            <h4 className="text-base font-bold tracking-tight text-zinc-100">
+              Operations &amp; Support
             </h4>
-            <ul className="space-y-3.5 text-zinc-400 text-sm">
-              <li className="flex items-start">
-                <MapPin className="w-4 h-4 mr-2.5 text-emerald-400 flex-shrink-0 mt-0.5" />
-                <span className="min-w-0 break-words">
-                  299a First Floor, Jalan Pudu, Pudu, 55100 Kuala Lumpur, Wilayah Persekutuan Kuala Lumpur, Malaysia
-                </span>
-              </li>
-              <li className="flex items-start">
-                <Mail className="w-4 h-4 mr-2.5 text-emerald-400 flex-shrink-0 mt-1" />
-                <div className="flex flex-col space-y-1 min-w-0 break-words">
-                  <span>booking@gfkholidays.com (Payments &amp; Bookings)</span>
-                  <span>flights@gfkholidays.com (Flight Quotes &amp; Inquiries)</span>
-                  <span>info@gfkholidays.com (General Support)</span>
-                </div>
-              </li>
-              <li className="flex items-start">
-                <Phone className="w-4 h-4 mr-2.5 text-emerald-400 flex-shrink-0 mt-1" />
-                <div className="flex flex-col space-y-1 tabular-nums">
-                  <span>+60 18 941 3812 (Malaysia HQ)</span>
-                  <span>+91 7888971303 (International Desk)</span>
-                </div>
-              </li>
-            </ul>
+            <div className="space-y-3 text-sm text-zinc-400">
+              <div className="flex items-start gap-2.5">
+                <MapPin className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <span>299a First Floor, Jalan Pudu, 55100 Kuala Lumpur, Malaysia</span>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="tabular-nums">+60 18-941 3812 (MY) &middot; +91 78889 71303 (IN)</span>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Mail className="w-4 h-4 text-emerald-400 shrink-0" />
+                <a href="mailto:booking@gfkholidays.com" className="hover:text-emerald-400 transition-colors">
+                  booking@gfkholidays.com
+                </a>
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Copyright */}
-        <div className="pt-8 flex flex-col sm:flex-row items-center justify-between text-zinc-500 text-xs font-medium gap-4">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>© {new Date().getFullYear()} GFK Holidays Sdn Bhd (Co. No. 1290384-H). Licensed Malaysian Inbound &amp; Outbound Tour Operator.</span>
-            <button
-              type="button"
-              onClick={() => onNavigate('/terms')}
-              className="text-emerald-400 hover:text-emerald-300 underline cursor-pointer font-semibold"
-            >
-              Terms &amp; Payout Policy
-            </button>
-          </div>
-          <div className="text-zinc-400">
-            Kuala Lumpur · Langkawi · Penang · Sabah · Genting Highlands · Semporna
-          </div>
+        <div className="pt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-zinc-500">
+          <p>&copy; {new Date().getFullYear()} GFK Holidays Sdn Bhd. Licensed Malaysia Destination Management Company.</p>
+          <p>Instant INR &middot; MYR &middot; SGD &middot; USD Rates</p>
         </div>
       </div>
     </footer>

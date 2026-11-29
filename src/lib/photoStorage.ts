@@ -1,5 +1,6 @@
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { getFirebaseStorage, inspectFirebaseStorage } from './firebase';
+import { getAdminAuthHeaders } from './adminSession';
 
 export interface UploadedPhotoResult {
   url: string;
@@ -174,7 +175,7 @@ export async function uploadCatalogPhoto(
   try {
     const res = await fetch(`/api/cms-photo/${encodeURIComponent(key)}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         dataUrl,
         contentType,

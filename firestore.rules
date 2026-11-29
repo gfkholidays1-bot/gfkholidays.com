@@ -1,8 +1,84 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == "isveenkaur07@gmail.com"
+        && request.auth.token.email_verified == true;
+    }
+
+    // Strictly private administrative & credentials collections
+    match /email_config/{docId} {
+      allow read, write: if isAdmin();
+    }
+    match /security_config/{docId} {
+      allow read, write: if isAdmin();
+    }
+    match /agents/{agentId} {
+      allow read, write: if isAdmin();
+    }
+    match /_diagnostics/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Storefront public catalog & media collections: public read, Admin-only write
+    match /packages/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /tickets/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /hotels/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /transport/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /allotments/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /cms_snapshots/{docId} {
+      allow read: if docId in ['packages', 'tickets', 'hotels', 'transport', 'allotments', 'reviews', 'settings'] || isAdmin();
+      allow write: if isAdmin();
+    }
+    match /cms_photos/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /cms_video_chunks/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Customer reviews: public read & bounded creation, Admin-only edit/delete
+    match /reviews/{docId} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().size() <= 20;
+      allow update, delete: if isAdmin();
+    }
+
+    // Customer bookings & flight inquiries: bounded creation by guests, read/update/delete by Admin only
+    match /bookings/{docId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if request.resource.data.keys().size() <= 60;
+    }
+    match /flight_inquiries/{docId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if request.resource.data.keys().size() <= 40;
+    }
+
+    // Default deny for any unknown collection
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
   }
 }

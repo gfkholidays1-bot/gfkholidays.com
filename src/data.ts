@@ -612,11 +612,23 @@ export const INITIAL_TICKETS: Ticket[] = [
     childPolicy: 'Children aged 3-12 enter at child rate. Infants under 3 enter free of charge.',
     termsAndConditions: 'Strict No-Cancellation Policy once paid (100% Full Payment or Bank Transfer only). Instant E-Voucher issued upon payment, valid for 30 days from purchase. Unused, unscanned QR pass may be transferred or resold privately before gate scan. Sky Box access subject to weather safety.',
     importantInfo: 'Includes indoor Observation Deck (276m) and open-air Sky Deck (300m) with 360-degree panoramic Kuala Lumpur skyline vistas.',
+    supplierProvider: 'globaltix',
+    supplierProductId: 'GTX-MY-1002',
+    supplierOptionId: 'OPT-1002-B',
+    supplierTicketTypeId: 'TT-1002-SKYBOX',
+    supplierCountryCode: 'MY',
+    wholesaleNetMyr: 56,
+    supplierCurrency: 'MYR',
+    dynamicPricingEnabled: true,
+    instantApiFulfillment: true,
+    isCancellable: true,
+    redemptionMethod: 'DIRECT_QR',
+    supplierPublished: true,
     ticketCategories: [
-      { name: 'Malaysian Citizen (MyKad) - Adult', price: 45, description: 'Requires valid Malaysian MyKad at turnstile' },
-      { name: 'International Visitor - Adult', price: 67, description: 'Standard admission for all nationalities' },
-      { name: 'Sky Deck + Sky Box Combo (Express Lane)', price: 95, description: 'Includes glass Sky Box photo access and fast-track line' },
-      { name: 'Child / Senior Citizen (MyKad / Intl)', price: 35, description: 'Ages 3-12 or 60+ with photo verification' }
+      { name: 'Malaysian Citizen (MyKad) - Adult', price: 45, wholesaleNetMyr: 38, supplierOptionId: 'OPT-KLT-OBS', supplierTicketTypeId: 'TT-KLT-OBS-MYKAD', description: 'Requires valid Malaysian MyKad at turnstile' },
+      { name: 'International Visitor - Adult', price: 67, wholesaleNetMyr: 56, supplierOptionId: 'OPT-KLT-OBS', supplierTicketTypeId: 'TT-KLT-OBS-ADULT', description: 'Standard admission for all nationalities' },
+      { name: 'Sky Deck + Sky Box Combo (Express Lane)', price: 95, wholesaleNetMyr: 79, supplierOptionId: 'OPT-KLT-SKY', supplierTicketTypeId: 'TT-KLT-SKY-ADULT', description: 'Includes glass Sky Box photo access and fast-track line' },
+      { name: 'Child / Senior Citizen (MyKad / Intl)', price: 35, wholesaleNetMyr: 29, supplierOptionId: 'OPT-KLT-OBS', supplierTicketTypeId: 'TT-KLT-OBS-CHILD', description: 'Ages 3-12 or 60+ with photo verification' }
     ]
   },
   {
@@ -708,6 +720,18 @@ export const INITIAL_TICKETS: Ticket[] = [
     addInfo: '10:00 AM - 8:00 PM Daily',
     instructions: '90-meter underwater tunnel oceanarium right beneath Kuala Lumpur Convention Centre.',
     timings: '10:00 AM - 08:00 PM Daily (Last entry 07:00 PM)',
+    supplierProvider: 'globaltix',
+    supplierProductId: 'GTX-MY-1005',
+    supplierOptionId: 'OPT-1005-A',
+    supplierTicketTypeId: 'TT-1005-ADULT',
+    supplierCountryCode: 'MY',
+    wholesaleNetMyr: 53,
+    supplierCurrency: 'MYR',
+    dynamicPricingEnabled: true,
+    instantApiFulfillment: true,
+    isCancellable: true,
+    redemptionMethod: 'DIRECT_QR',
+    supplierPublished: true,
     childPolicy: 'Child tickets apply for ages 3-12. Children under 3 enter free.',
     termsAndConditions: 'Strict No-Cancellation Policy once paid. Instant mobile QR entry issued upon payment, valid 30 days from purchase. Unused QR voucher may be transferred/resold before turnstile scan.',
     importantInfo: 'Includes 90m underwater tunnel with moving walkway, shark feeding sessions at 3:00 PM, and touch pool interactions.',
@@ -767,11 +791,32 @@ export const INITIAL_TICKETS: Ticket[] = [
     childPolicy: 'Child entry applies for height 90cm–120cm or under age 12. Children below 90cm enter free.',
     termsAndConditions: 'Strict No-Cancellation Policy once paid (100% Full Payment or Bank Transfer only). Instant QR wristband exchange issued immediately and valid for 15 days on open operating days. Non-transferable.',
     importantInfo: 'Full all-day access to all 6 theme parks including the world’s largest surf pool and Vuvuzela water ride.',
+    supplierProvider: 'globaltix',
+    supplierProductId: 'GTX-MY-1003',
+    supplierOptionId: 'OPT-1003-A',
+    supplierTicketTypeId: 'TT-1003-STD',
+    supplierCountryCode: 'MY',
+    wholesaleNetMyr: 138,
+    supplierCurrency: 'MYR',
+    dynamicPricingEnabled: true,
+    instantApiFulfillment: true,
+    isCancellable: true,
+    redemptionMethod: 'DIRECT_QR',
+    questionList: [
+      {
+        id: 'q-visitor-type',
+        question: 'Visitor Residency Category',
+        type: 'OPTION',
+        required: true,
+        optionList: ['International Tourist', 'Malaysian MyKad Holder']
+      }
+    ],
+    supplierPublished: true,
     ticketCategories: [
-      { name: 'Malaysian Citizen (MyKad) - Adult', price: 125, description: 'Requires MyKad at turnstile' },
-      { name: 'International Visitor - Adult Pass', price: 165, description: 'All-inclusive 6-park admission' },
-      { name: 'Quack Xpress (Skip-The-Line Fast Track)', price: 245, description: 'Dedicated express lane access to 21 top rides' },
-      { name: 'Child / Senior Pass (Under 12 / 60+)', price: 110, description: 'Covers children above 90cm and seniors' }
+      { name: 'Malaysian Citizen (MyKad) - Adult', price: 125, wholesaleNetMyr: 104, supplierOptionId: 'OPT-SL-ALL6', supplierTicketTypeId: 'TT-SL-MYKAD-ADULT', description: 'Requires MyKad at turnstile' },
+      { name: 'International Visitor - Adult Pass', price: 165, wholesaleNetMyr: 138, supplierOptionId: 'OPT-SL-ALL6', supplierTicketTypeId: 'TT-SL-ALL6-ADULT', description: 'All-inclusive 6-park admission' },
+      { name: 'Quack Xpress (Skip-The-Line Fast Track)', price: 245, wholesaleNetMyr: 204, supplierOptionId: 'OPT-SL-QX', supplierTicketTypeId: 'TT-SL-QX-ADULT', description: 'Dedicated express lane access to 21 top rides' },
+      { name: 'Child / Senior Pass (Under 12 / 60+)', price: 110, wholesaleNetMyr: 92, supplierOptionId: 'OPT-SL-ALL6', supplierTicketTypeId: 'TT-SL-ALL6-CHILD', description: 'Covers children above 90cm and seniors' }
     ]
   },
   {
@@ -823,10 +868,30 @@ export const INITIAL_TICKETS: Ticket[] = [
     childPolicy: 'Children under 90cm enter free. Child ticket applies for 90cm–110cm.',
     termsAndConditions: 'Strict No-Cancellation Policy once paid (100% Full Payment or Bank Transfer only). Instant QR turnstile entry valid strictly on selected date (non-transferable). Rainy Day Guarantee per park operator rules.',
     importantInfo: 'Includes unlimited access to 26 rides across 9 movie & adventure-themed worlds, plus 6 free Virtual Queue reservations via mobile app.',
+    supplierProvider: 'globaltix',
+    supplierProductId: 'GTX-MY-1004',
+    supplierOptionId: 'OPT-1004-A',
+    supplierTicketTypeId: 'TT-1004-PARK',
+    supplierCountryCode: 'MY',
+    wholesaleNetMyr: 119,
+    supplierCurrency: 'MYR',
+    dynamicPricingEnabled: true,
+    instantApiFulfillment: true,
+    isCancellable: true,
+    redemptionMethod: 'PDF_VOUCHER',
+    questionList: [
+      {
+        id: 'q-lead-guest-dob',
+        question: 'Lead Guest Date of Birth (for SkyWorlds VQ Registration)',
+        type: 'DATE',
+        required: true
+      }
+    ],
+    supplierPublished: true,
     ticketCategories: [
-      { name: 'Standard 1-Day Pass (Adult)', price: 143, description: 'Full access to all 9 themed worlds' },
-      { name: 'Combo: SkyWorlds + Skytropolis Indoor Pass', price: 185, description: 'Both outdoor SkyWorlds & multi-level indoor park' },
-      { name: 'Child / Senior / Pregnant Guest Pass', price: 115, description: 'Height 90-110cm or seniors aged 60+' }
+      { name: 'Standard 1-Day Pass (Adult)', price: 143, wholesaleNetMyr: 119, supplierOptionId: 'OPT-GSW-1DAY', supplierTicketTypeId: 'TT-GSW-1DAY-ADULT', description: 'Full access to all 9 themed worlds' },
+      { name: 'Combo: SkyWorlds + Skytropolis Indoor Pass', price: 185, wholesaleNetMyr: 154, supplierOptionId: 'OPT-GSW-COMBO', supplierTicketTypeId: 'TT-GSW-COMBO-ADULT', description: 'Both outdoor SkyWorlds & multi-level indoor park' },
+      { name: 'Child / Senior / Pregnant Guest Pass', price: 115, wholesaleNetMyr: 96, supplierOptionId: 'OPT-GSW-1DAY', supplierTicketTypeId: 'TT-GSW-1DAY-CHILD', description: 'Height 90-110cm or seniors aged 60+' }
     ]
   },
   {
@@ -856,11 +921,39 @@ export const INITIAL_TICKETS: Ticket[] = [
     childPolicy: 'Children under 3 enter free. Child rate applies for ages 3–12.',
     termsAndConditions: 'Timed-quota slot verified with Petronas Twin Towers desk BEFORE payment link is unlocked (RM 0 charged upfront). Strict No-Cancellation Policy once payment is completed. Fixed date/time entry; non-transferable.',
     importantInfo: 'Guaranteed entry allotment to the world\'s tallest twin towers. Includes high-speed double-deck elevator, Skybridge walk at 170m, and 86th-floor observation gallery.',
+    supplierProvider: 'globaltix',
+    supplierProductId: 'GTX-MY-1001',
+    supplierOptionId: 'OPT-1001-A',
+    supplierTicketTypeId: 'TT-1001-ADULT',
+    supplierCountryCode: 'MY',
+    wholesaleNetMyr: 121,
+    supplierCurrency: 'MYR',
+    dynamicPricingEnabled: true,
+    instantApiFulfillment: true,
+    isCancellable: false,
+    redemptionMethod: 'PDF_VOUCHER',
+    questionList: [
+      {
+        id: 'q-passport-no',
+        question: 'Lead Guest Passport or MyKad / NRIC Number',
+        type: 'TEXT',
+        required: true,
+        placeholder: 'e.g. A12345678 or 900101-14-5678'
+      },
+      {
+        id: 'q-nationality',
+        question: 'Guest Nationality',
+        type: 'OPTION',
+        required: true,
+        optionList: ['India', 'Malaysia', 'Singapore', 'United Kingdom', 'Australia', 'United States', 'Other']
+      }
+    ],
+    supplierPublished: true,
     ticketCategories: [
-      { name: 'Malaysian Citizen (MyKad) - Adult', price: 35, description: 'Requires valid MyKad at registration desk' },
-      { name: 'International Visitor - Adult Pass', price: 145, description: 'Guaranteed slot reservation' },
-      { name: 'Child Ticket (Ages 3-12)', price: 80, description: 'Requires birth certificate or passport' },
-      { name: 'VIP Fast Track Escort Pass', price: 195, description: 'Skip all lines with dedicated host' }
+      { name: 'Malaysian Citizen (MyKad) - Adult', price: 35, wholesaleNetMyr: 29, supplierOptionId: 'OPT-PET-STD', supplierTicketTypeId: 'TT-PET-MYKAD-ADULT', description: 'Requires valid MyKad at registration desk' },
+      { name: 'International Visitor - Adult Pass', price: 145, wholesaleNetMyr: 121, supplierOptionId: 'OPT-PET-STD', supplierTicketTypeId: 'TT-PET-STD-ADULT', description: 'Guaranteed slot reservation' },
+      { name: 'Child Ticket (Ages 3-12)', price: 80, wholesaleNetMyr: 67, supplierOptionId: 'OPT-PET-STD', supplierTicketTypeId: 'TT-PET-STD-CHILD', description: 'Requires birth certificate or passport' },
+      { name: 'VIP Fast Track Escort Pass', price: 195, wholesaleNetMyr: 162, supplierOptionId: 'OPT-PET-VIP', supplierTicketTypeId: 'TT-PET-VIP-ADULT', description: 'Skip all lines with dedicated host' }
     ]
   },
   {
@@ -1517,8 +1610,8 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   mediaSlideDirection: 'left',
   partnerAnimationStyle: 'grid',
   hotelContractsStyle: 'grid',
-  hotelContractsTitle: 'Direct Malaysia Hotel Contracts & Resort Allotments',
-  hotelContractsSubtitle: 'Pre-negotiated net & retail contract rates across Kuala Lumpur, Langkawi, Genting Highlands & Penang with guaranteed room allotments.',
+  hotelContractsTitle: 'Top Malaysia Hotels & Resorts',
+  hotelContractsSubtitle: 'Direct hotel rates across Kuala Lumpur, Langkawi, Genting Highlands & Penang.',
   partnerReelStyle: 'live-video-sequence',
   partnerReelStageDuration: 7,
   partnerReelBgVideoUrl: 'https://cdn.pixabay.com/video/2020/05/11/38891-421731607_large.mp4',
@@ -1551,12 +1644,60 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   partnerMarqueeDirection: 'right',
   partnerMarqueeSpeed: 'normal',
   partnerMarqueeLogos: [
-    { id: 'pm-1', category: 'ota', name: 'GetYourGuide', logoUrl: 'https://ui-avatars.com/api/?name=GetYourGuide&background=10b981&color=ffffff&size=120&bold=true', subtitle: 'Global OTA Supplier', badgeText: 'Verified', verified: true },
-    { id: 'pm-2', category: 'ota', name: 'Trip.com', logoUrl: 'https://ui-avatars.com/api/?name=Trip.com&background=2563eb&color=ffffff&size=120&bold=true', subtitle: 'Global Travel Partner', badgeText: 'Verified', verified: true },
-    { id: 'pm-3', category: 'ota', name: 'Viator', logoUrl: 'https://ui-avatars.com/api/?name=Viator&background=7c3aed&color=ffffff&size=120&bold=true', subtitle: 'TripAdvisor Experience', badgeText: 'Verified', verified: true },
-    { id: 'pm-4', category: 'ota', name: 'Klook', logoUrl: 'https://ui-avatars.com/api/?name=Klook&background=f97316&color=ffffff&size=120&bold=true', subtitle: 'Asia Activities Partner', badgeText: 'Verified', verified: true },
-    { id: 'pm-5', category: 'hotel', name: 'Shangri-La Hotels', logoUrl: 'https://ui-avatars.com/api/?name=Shangri-La&background=991b1b&color=ffffff&size=120&bold=true', subtitle: 'Luxury Hotel Allotment', badgeText: 'Contracted', verified: true },
-    { id: 'pm-6', category: 'flight', name: 'Malaysia Airlines', logoUrl: 'https://ui-avatars.com/api/?name=Malaysia+Airlines&background=1e3a8a&color=ffffff&size=120&bold=true', subtitle: 'Official Aviation Partner', badgeText: 'Aviation', verified: true }
+    {
+      id: 'pm-1',
+      category: 'ota',
+      name: 'GetYourGuide',
+      logoUrl: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 56" width="220" height="56"><text x="110" y="36" text-anchor="middle" fill="#FF5533" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="22" letter-spacing="-0.5">GetYourGuide</text></svg>')}`,
+      subtitle: 'Global OTA Supplier',
+      badgeText: 'Verified',
+      verified: true
+    },
+    {
+      id: 'pm-2',
+      category: 'ota',
+      name: 'Trip.com',
+      logoUrl: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 56" width="180" height="56"><text x="90" y="37" text-anchor="middle" fill="#287DFA" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="26" letter-spacing="-0.6">Trip<tspan fill="#FF9500">.com</tspan></text></svg>')}`,
+      subtitle: 'Global Travel Partner',
+      badgeText: 'Verified',
+      verified: true
+    },
+    {
+      id: 'pm-3',
+      category: 'ota',
+      name: 'Viator',
+      logoUrl: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 170 56" width="170" height="56"><text x="85" y="37" text-anchor="middle" fill="#008768" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="27" letter-spacing="-0.6">viator</text></svg>')}`,
+      subtitle: 'TripAdvisor Experience',
+      badgeText: 'Verified',
+      verified: true
+    },
+    {
+      id: 'pm-4',
+      category: 'ota',
+      name: 'Klook',
+      logoUrl: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 56" width="160" height="56"><text x="80" y="37" text-anchor="middle" fill="#FF5B00" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="27" letter-spacing="-0.4">klook</text></svg>')}`,
+      subtitle: 'Asia Activities Partner',
+      badgeText: 'Verified',
+      verified: true
+    },
+    {
+      id: 'pm-5',
+      category: 'hotel',
+      name: 'Shangri-La Hotels',
+      logoUrl: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 56" width="220" height="56"><text x="110" y="35" text-anchor="middle" fill="#8C6D3F" font-family="Playfair Display, Georgia, serif" font-weight="700" font-size="22" letter-spacing="2">SHANGRI-LA</text></svg>')}`,
+      subtitle: 'Luxury Hotel Allotment',
+      badgeText: 'Contracted',
+      verified: true
+    },
+    {
+      id: 'pm-6',
+      category: 'flight',
+      name: 'Malaysia Airlines',
+      logoUrl: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 230 56" width="230" height="56"><text x="115" y="35" text-anchor="middle" fill="#0C2340" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="20" letter-spacing="-0.2">malaysia<tspan fill="#C8102E">airlines</tspan></text></svg>')}`,
+      subtitle: 'Official Aviation Partner',
+      badgeText: 'Aviation',
+      verified: true
+    }
   ],
   fxMarkupInr: 1,
   fxMarkupPercent: 0,

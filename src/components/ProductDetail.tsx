@@ -22,16 +22,30 @@ import {
   ChevronLeft,
   ChevronRight,
   Sparkles,
-  Users
+  Users,
+  UtensilsCrossed,
+  X
 } from 'lucide-react';
+import {
+  extractInclusionsExclusions,
+  formatDaysNights,
+  formatItineraryDayDetails
+} from '../lib/editorialCopy';
 import {
   Allotment,
   BookingAddonSelection,
   BookingCustomisations,
+  GlobalSettings,
   Hotel,
   Ticket,
   TransportRoute
 } from '../types';
+import {
+  getMergedSupplierConfig,
+  resolveEffectiveTicketPrice,
+  resolveEffectiveOptionPrice,
+  applyMarkupToLiveNetRate
+} from '../lib/supplierPricing';
 import { useCurrencyRate } from '../lib/currency';
 import { resolveCatalogGallery, resolveCatalogPhoto } from '../lib/photoStorage';
 import {
@@ -65,6 +79,7 @@ interface ProductDetailProps {
   imageMap: Record<string, string>;
   stripeFeePercent?: number;
   stripeGrossUpEnabled?: boolean;
+  globalSettings?: Partial<GlobalSettings>;
   showToast: (msg: string) => void;
 }
 
@@ -94,6 +109,7 @@ export default function ProductDetail({
   imageMap,
   stripeFeePercent = 8,
   stripeGrossUpEnabled = true,
+  globalSettings,
   showToast
 }: ProductDetailProps) {
   const { formatPrice, geoInfo } = useCurrencyRate();
@@ -164,6 +180,104 @@ export default function ProductDetail({
     return getNormalizedItem(pkgId);
   }, [pkgId, getNormalizedItem]);
 
+  const supplierCfg = useMemo(
+    () => getMergedSupplierConfig(globalSettings),
+    [globalSettings]
+  );
+
+  const isSupplierTicket = Boolean(product?.supplierProvider && product?.supplierProductId);
+
+  const [liveSupplierAvail, setLiveSupplierAvail] = useState<{
+    loading: boolean;
+    available: boolean;
+    reason?: string;
+    dynamicPricingApplied?: boolean;
+    slots: Array<{
+      timeSlot: string;
+      spotsLeft: number;
+      available: boolean;
+      wholesaleNetMyr: number;
+      dynamicRateLabel?: string;
+    }>;
+  }>({ loading: false, available: true, slots: [] });
+
+  useEffect(() => {
+    if (!isSupplierTicket || !travelDate || !product?.supplierProductId) {
+      setLiveSupplierAvail({ loading: false, available: true, slots: [] });
+      return;
+    }
+    let cancelled = false;
+    const chosenCat =
+      selectedOption >= 0 && product.ticketCategories?.[selectedOption]
+        ? product.ticketCategories[selectedOption]
+        : product.ticketCategories?.[0];
+    const fallbackNet =
+      Number(chosenCat?.wholesaleNetMyr || product.wholesaleNetMyr || (product.price || 80) * 0.8) || 80;
+
+    setLiveSupplierAvail((prev) => ({ ...prev, loading: true, reason: undefined }));
+    fetch('/api/suppliers/availability', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: supplierCfg.mode,
+        supplierProductId: product.supplierProductId,
+        supplierTicketTypeId: chosenCat?.supplierTicketTypeId || product.supplierTicketTypeId,
+        travelDate,
+        quantity: Math.max(1, adults + children),
+        fallbackNetMyr: fallbackNet
+      })
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        const slots = Array.isArray(data?.slots) ? data.slots : [];
+        const available = Boolean(data?.available) && slots.some((s: any) => s.available);
+        setLiveSupplierAvail({
+          loading: false,
+          available,
+          reason: data?.rateNote || data?.error,
+          dynamicPricingApplied: Boolean(data?.dynamicPricingApplied),
+          slots
+        });
+        if (available) {
+          const firstAvail = slots.find((s: any) => s.available);
+          if (firstAvail) {
+            setSelectedSlot((prev) =>
+              slots.some((s: any) => s.timeSlot === prev && s.available) ? prev : firstAvail.timeSlot
+            );
+          }
+        } else {
+          setSelectedSlot('');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLiveSupplierAvail({
+            loading: false,
+            available: true,
+            reason: 'Live rate feed temporarily unavailable; standard contracted rate applied.',
+            slots: []
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isSupplierTicket,
+    product?.supplierProductId,
+    product?.supplierTicketTypeId,
+    product?.wholesaleNetMyr,
+    product?.price,
+    product?.ticketCategories,
+    selectedOption,
+    travelDate,
+    adults,
+    children,
+    supplierCfg.mode
+  ]);
+
   const activeAllotments = useMemo(() => {
     if (!product) return [];
     return allotments.filter((al) => al.itemId === product.id);
@@ -221,6 +335,7 @@ export default function ProductDetail({
 
   let basePrice = product.base_price || product.price || 0;
   let optionName = '';
+  let chosenTicketCategory: any = null;
   if (isTransport) {
     basePrice = product[transportType] || 0;
     const typeNames = {
@@ -235,18 +350,49 @@ export default function ProductDetail({
       basePrice = product.roomCategories[selectedOption].price;
       optionName = product.roomCategories[selectedOption].name;
     } else if (product.ticketCategories && product.ticketCategories.length > selectedOption) {
-      basePrice = product.ticketCategories[selectedOption].price;
-      optionName = product.ticketCategories[selectedOption].name;
+      chosenTicketCategory = product.ticketCategories[selectedOption];
+      basePrice = chosenTicketCategory.price;
+      optionName = chosenTicketCategory.name;
     }
   }
 
-  const displayPrice = isAgent
+  const matchedLiveSlot = isSupplierTicket
+    ? liveSupplierAvail.slots.find((s) => s.timeSlot === selectedSlot && s.available) ||
+      liveSupplierAvail.slots.find((s) => s.available)
+    : undefined;
+
+  let displayPrice = isAgent
     ? Math.round(basePrice * (1 - agentCommission / 100))
     : basePrice;
 
+  if (isSupplierTicket) {
+    if (matchedLiveSlot && matchedLiveSlot.wholesaleNetMyr > 0) {
+      displayPrice = applyMarkupToLiveNetRate(
+        matchedLiveSlot.wholesaleNetMyr,
+        product,
+        userRole,
+        supplierCfg
+      ).sellMyr;
+    } else if (chosenTicketCategory) {
+      displayPrice = resolveEffectiveOptionPrice(
+        chosenTicketCategory,
+        product,
+        userRole,
+        agentCommission,
+        supplierCfg
+      );
+    } else {
+      displayPrice = resolveEffectiveTicketPrice(product, userRole, agentCommission, supplierCfg);
+    }
+  }
+
   const childPrice = product.childPrice !== undefined ? product.childPrice : Math.round(displayPrice * 0.75);
-  const childDisplayPrice = isAgent ? Math.round(childPrice * (1 - agentCommission / 100)) : childPrice;
-  const b2bDiscount = basePrice - displayPrice;
+  const childDisplayPrice = isSupplierTicket
+    ? Math.round(displayPrice * 0.75)
+    : isAgent
+    ? Math.round(childPrice * (1 - agentCommission / 100))
+    : childPrice;
+  const b2bDiscount = Math.max(0, basePrice - displayPrice);
   const basePaxTotalMyr = displayPrice * adults + childDisplayPrice * children;
   const totalDiscount = b2bDiscount * adults + Math.round(b2bDiscount * 0.75) * children;
   const totalPax = adults + children + infants;
@@ -428,6 +574,32 @@ export default function ProductDetail({
         }`
       : optionName;
 
+    if (isSupplierTicket && !liveSupplierAvail.loading && !liveSupplierAvail.available) {
+      showToast(
+        liveSupplierAvail.reason ||
+          'Selected date is closed or sold out at the attraction. Please choose another date.'
+      );
+      return;
+    }
+
+    const supplierQuote =
+      isSupplierTicket && product.supplierProductId
+        ? {
+            supplierProvider: product.supplierProvider,
+            supplierProductId: product.supplierProductId,
+            supplierOptionId: chosenTicketCategory?.supplierOptionId || product.supplierOptionId,
+            supplierTicketTypeId:
+              chosenTicketCategory?.supplierTicketTypeId || product.supplierTicketTypeId,
+            wholesaleNetUnitMyr:
+              matchedLiveSlot?.wholesaleNetMyr ||
+              chosenTicketCategory?.wholesaleNetMyr ||
+              product.wholesaleNetMyr ||
+              Math.round(displayPrice * 0.8),
+            dynamicPricingApplied: Boolean(liveSupplierAvail.dynamicPricingApplied),
+            mode: supplierCfg.mode
+          }
+        : undefined;
+
     onNavigate('/checkout', {
       product,
       pax: totalPax,
@@ -445,7 +617,8 @@ export default function ProductDetail({
       pricingBreakdown,
       matchedAllotmentId,
       total: pricingBreakdown.grandTotalMyr,
-      commission: totalDiscount
+      commission: totalDiscount,
+      supplierQuote
     });
   };
 
@@ -494,10 +667,80 @@ export default function ProductDetail({
       {/* Dynamic Time Slot Selector */}
       {travelDate && (
         <div>
-          <label className="block text-[11px] font-bold text-zinc-600 uppercase tracking-wider mb-1">
-            Session / Departure Time
-          </label>
-          {slotsForSelectedDate.length > 0 ? (
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <label className="block text-[11px] font-bold text-zinc-600 uppercase tracking-wider">
+              {isSupplierTicket ? 'Live Supplier Entry Slots' : 'Session / Departure Time'}
+            </label>
+            {isSupplierTicket && (
+              <span className="text-[11px] font-semibold text-emerald-700">
+                {liveSupplierAvail.loading
+                  ? 'Checking live inventory...'
+                  : liveSupplierAvail.available
+                  ? liveSupplierAvail.dynamicPricingApplied
+                    ? 'Live Rate · Peak / Weekend'
+                    : 'Live Inventory Confirmed'
+                  : 'Date Unavailable'}
+              </span>
+            )}
+          </div>
+
+          {isSupplierTicket ? (
+            liveSupplierAvail.loading ? (
+              <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200 text-xs font-semibold text-zinc-600">
+                Checking live GlobalTix availability &amp; rates for {travelDate}...
+              </div>
+            ) : !liveSupplierAvail.available ? (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
+                {liveSupplierAvail.reason ||
+                  'No available slots on this date. Please select another visit date.'}
+              </div>
+            ) : liveSupplierAvail.slots.length > 0 ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {liveSupplierAvail.slots.map((slot) => {
+                  const isSelected = selectedSlot === slot.timeSlot;
+                  const slotSelling = applyMarkupToLiveNetRate(
+                    slot.wholesaleNetMyr,
+                    product,
+                    userRole,
+                    supplierCfg
+                  ).sellMyr;
+                  return (
+                    <button
+                      key={slot.timeSlot}
+                      type="button"
+                      disabled={!slot.available}
+                      onClick={() => setSelectedSlot(slot.timeSlot)}
+                      className={`p-2 rounded-xl border text-xs font-semibold text-center transition-colors cursor-pointer tabular-nums ${
+                        isSelected
+                          ? 'bg-zinc-950 text-white border-zinc-950'
+                          : !slot.available
+                          ? 'bg-zinc-100 text-zinc-400 border-zinc-200 cursor-not-allowed'
+                          : 'bg-zinc-50 hover:bg-zinc-100 text-zinc-800 border-zinc-200'
+                      }`}
+                    >
+                      <div className="truncate">{slot.timeSlot}</div>
+                      <div className={`text-[10px] ${isSelected ? 'text-emerald-300' : 'text-zinc-500'}`}>
+                        {slot.available
+                          ? `${slot.spotsLeft} spots · ${formatPrice(slotSelling)}`
+                          : 'Sold Out'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <select
+                value={selectedSlot}
+                onChange={(e) => setSelectedSlot(e.target.value)}
+                className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2 text-xs font-semibold text-zinc-900 outline-none focus:border-emerald-600"
+              >
+                <option value="">Standard Admission Hours</option>
+                <option value="09:30 AM">Morning Entry (09:30 AM)</option>
+                <option value="01:00 PM">Afternoon Entry (01:00 PM)</option>
+                <option value="04:00 PM">Late Afternoon Entry (04:00 PM)</option>
+              </select>
+            )
+          ) : slotsForSelectedDate.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {slotsForSelectedDate.map((al) => {
                 const spotsLeft = al.totalSlots - al.bookedSlots;
@@ -785,9 +1028,19 @@ export default function ProductDetail({
 
       {/* Title + Interactive 3-Page Package Journey Stepper */}
       <div className="mb-5 space-y-3">
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-zinc-950 tracking-tight leading-tight">
-          {displayTitle}
-        </h1>
+        <div className="space-y-1">
+          {isPackage && (
+            <p className="font-accent text-sm text-emerald-700">
+              {formatDaysNights(durationDays)} · {product.destination || 'Malaysia'}
+            </p>
+          )}
+          <h1
+            className="font-editorial font-bold text-zinc-950 tracking-tight leading-[1.15]"
+            style={{ fontSize: 'clamp(1.65rem, 3vw, 2.35rem)' }}
+          >
+            {displayTitle}
+          </h1>
+        </div>
 
         {isPackage && (
           <div className="grid grid-cols-3 gap-2 bg-zinc-100/90 p-1.5 rounded-2xl border border-zinc-200">
@@ -1040,16 +1293,21 @@ export default function ProductDetail({
 
               {/* Interactive Day-by-Day Story Explorer (Packages) */}
               {itineraryDays.length > 0 && (
-                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-extrabold text-zinc-950 flex items-center gap-2">
-                      <MapPin className="w-4 h-4 text-emerald-700" />
-                      <span>Interactive Day-by-Day Plan ({itineraryDays.length} Days)</span>
-                    </h3>
+                <div className="bg-white p-5 sm:p-6 rounded-2xl border border-zinc-200 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-100">
+                    <div>
+                      <p className="font-accent text-xs text-emerald-700">
+                        Structured Day-by-Day Schedule
+                      </p>
+                      <h3 className="font-editorial text-lg sm:text-xl font-bold text-zinc-950 flex items-center gap-2 mt-0.5">
+                        <MapPin className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span>Day-by-Day Itinerary ({formatDaysNights(itineraryDays.length)})</span>
+                      </h3>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setShowAllDays((v) => !v)}
-                      className="text-xs font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                      className="text-xs font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer whitespace-nowrap"
                     >
                       {showAllDays ? 'Focus Single Day' : 'Expand All Days'}
                     </button>
@@ -1066,143 +1324,245 @@ export default function ProductDetail({
                               key={idx}
                               type="button"
                               onClick={() => setActiveDayIdx(idx)}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold shrink-0 transition-colors cursor-pointer ${
+                              className={`px-3.5 py-2 rounded-lg text-xs font-bold shrink-0 transition-colors cursor-pointer whitespace-nowrap ${
                                 active
                                   ? 'bg-zinc-950 text-white'
                                   : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-950'
                               }`}
                             >
-                              Day {day.day}
+                              Day {day.day || idx + 1}
                             </button>
                           );
                         })}
                       </div>
 
                       {/* Focused Active Day Card */}
-                      {activeDay && (
-                        <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-4 space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
-                              Day {activeDay.day} of {itineraryDays.length}
-                            </span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={safeDayIdx === 0}
-                                onClick={() => setActiveDayIdx((d) => Math.max(0, d - 1))}
-                                className="p-1 rounded-md bg-white border border-zinc-200 disabled:opacity-40 cursor-pointer"
-                              >
-                                <ChevronLeft className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={safeDayIdx >= itineraryDays.length - 1}
-                                onClick={() =>
-                                  setActiveDayIdx((d) => Math.min(itineraryDays.length - 1, d + 1))
-                                }
-                                className="p-1 rounded-md bg-white border border-zinc-200 disabled:opacity-40 cursor-pointer"
-                              >
-                                <ChevronRight className="w-3.5 h-3.5" />
-                              </button>
+                      {activeDay && (() => {
+                        const formatted = formatItineraryDayDetails(
+                          activeDay,
+                          safeDayIdx,
+                          itineraryDays.length,
+                          product
+                        );
+                        return (
+                          <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-5 space-y-4">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-emerald-700 tabular-nums">
+                                Day {formatted.day} of {itineraryDays.length}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={safeDayIdx === 0}
+                                  onClick={() => setActiveDayIdx((d) => Math.max(0, d - 1))}
+                                  aria-label="Previous day"
+                                  className="p-1.5 rounded-md bg-white border border-zinc-200 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <ChevronLeft className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={safeDayIdx >= itineraryDays.length - 1}
+                                  onClick={() =>
+                                    setActiveDayIdx((d) => Math.min(itineraryDays.length - 1, d + 1))
+                                  }
+                                  aria-label="Next day"
+                                  className="p-1.5 rounded-md bg-white border border-zinc-200 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <h4 className="font-editorial text-lg font-bold text-zinc-950 leading-snug">
+                              Day {formatted.day}: {formatted.title}
+                            </h4>
+
+                            <ul className="space-y-2 text-sm text-zinc-700 leading-[1.68]">
+                              {formatted.bullets.map((b, bIdx) => (
+                                <li key={bIdx} className="flex items-start gap-2.5">
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-1.5 h-1.5 rounded-full bg-emerald-600 mt-2.5 shrink-0"
+                                  />
+                                  <span>{b}</span>
+                                </li>
+                              ))}
+                            </ul>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-zinc-200/80 text-xs">
+                              <div className="flex items-start gap-2 text-zinc-700">
+                                <UtensilsCrossed className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+                                <div>
+                                  <span className="font-bold text-zinc-900 block">Meals</span>
+                                  <span className="text-zinc-600">{formatted.meals}</span>
+                                </div>
+                              </div>
+                              <div className="flex items-start gap-2 text-zinc-700">
+                                <Car className="w-4 h-4 text-emerald-700 mt-0.5 shrink-0" />
+                                <div>
+                                  <span className="font-bold text-zinc-900 block">Transport</span>
+                                  <span className="text-zinc-600">{formatted.transport}</span>
+                                </div>
+                              </div>
                             </div>
                           </div>
-                          <h4 className="text-sm font-extrabold text-zinc-950">{activeDay.title}</h4>
-                          <p className="text-xs text-zinc-600 leading-relaxed">{activeDay.activities}</p>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </>
                   ) : (
-                    <div className="space-y-3">
-                      {itineraryDays.map((day, idx) => (
-                        <div key={idx} className="relative pl-6 border-l-2 border-zinc-200 pb-1">
-                          <div className="absolute w-3 h-3 rounded-full bg-emerald-600 -left-[7px] top-1" />
-                          <span className="text-[11px] font-extrabold text-emerald-700 uppercase">
-                            Day {day.day}
-                          </span>
-                          <h4 className="font-bold text-xs text-zinc-950">{day.title}</h4>
-                          <p className="text-xs text-zinc-600 mt-0.5 leading-relaxed">{day.activities}</p>
-                        </div>
-                      ))}
+                    <div className="divide-y divide-zinc-200">
+                      {itineraryDays.map((day, idx) => {
+                        const formatted = formatItineraryDayDetails(
+                          day,
+                          idx,
+                          itineraryDays.length,
+                          product
+                        );
+                        return (
+                          <div key={idx} className="py-4 first:pt-1 last:pb-1 space-y-2.5">
+                            <h4 className="font-editorial text-base font-bold text-zinc-950">
+                              Day {formatted.day}: {formatted.title}
+                            </h4>
+                            <ul className="space-y-1.5 text-sm text-zinc-700 leading-[1.68]">
+                              {formatted.bullets.map((b, bIdx) => (
+                                <li key={bIdx} className="flex items-start gap-2.5">
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-1.5 h-1.5 rounded-full bg-emerald-600 mt-2.5 shrink-0"
+                                  />
+                                  <span>{b}</span>
+                                </li>
+                              ))}
+                            </ul>
+                            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-1 text-xs text-zinc-600">
+                              <span className="inline-flex items-center gap-1.5">
+                                <UtensilsCrossed className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                <strong className="text-zinc-800">Meals:</strong> {formatted.meals}
+                              </span>
+                              <span className="inline-flex items-center gap-1.5">
+                                <Car className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                <strong className="text-zinc-800">Transport:</strong> {formatted.transport}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Compact Tabbed Overview & Policies (replaces 6 stacked cards!) */}
-              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
-                <div className="flex items-center gap-4 border-b border-zinc-100 pb-2.5 text-xs font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() => setInfoTab('overview')}
-                    className={`pb-1 border-b-2 transition-colors cursor-pointer ${
-                      infoTab === 'overview'
-                        ? 'border-emerald-700 text-zinc-950'
-                        : 'border-transparent text-zinc-400 hover:text-zinc-700'
-                    }`}
-                  >
-                    Overview &amp; Highlights
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInfoTab('policies')}
-                    className={`pb-1 border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
-                      infoTab === 'policies'
-                        ? 'border-emerald-700 text-zinc-950'
-                        : 'border-transparent text-zinc-400 hover:text-zinc-700'
-                    }`}
-                  >
-                    <Info className="w-3.5 h-3.5" />
-                    <span>Policies, Timings &amp; Terms</span>
-                  </button>
-                </div>
+              {/* Compact Tabbed Overview, Inclusions vs Exclusions & Plain-Language Policies */}
+              {(() => {
+                const { inclusions, exclusions } = extractInclusionsExclusions(product);
+                return (
+                  <div className="bg-white p-5 sm:p-6 rounded-2xl border border-zinc-200 space-y-4">
+                    <div className="flex items-center gap-5 border-b border-zinc-100 pb-3 text-xs sm:text-sm font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setInfoTab('overview')}
+                        className={`pb-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                          infoTab === 'overview'
+                            ? 'border-emerald-700 text-zinc-950'
+                            : 'border-transparent text-zinc-400 hover:text-zinc-700'
+                        }`}
+                      >
+                        Overview &amp; Inclusions
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInfoTab('policies')}
+                        className={`pb-1.5 border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                          infoTab === 'policies'
+                            ? 'border-emerald-700 text-zinc-950'
+                            : 'border-transparent text-zinc-400 hover:text-zinc-700'
+                        }`}
+                      >
+                        <Info className="w-3.5 h-3.5" />
+                        <span>Booking &amp; Cancellation Terms</span>
+                      </button>
+                    </div>
 
-                {infoTab === 'overview' ? (
-                  <div className="space-y-2.5 text-xs text-zinc-600 leading-relaxed">
-                    <p>{product.description}</p>
-                    {product.importantInfo && (
-                      <div className="bg-zinc-50 border border-zinc-200/80 rounded-xl p-3 text-zinc-700">
-                        <strong className="text-zinc-900 block mb-0.5">Key Notes:</strong>
-                        <span className="whitespace-pre-line">{product.importantInfo}</span>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-2.5 text-xs text-zinc-600 leading-relaxed">
-                    {product.timings && (
-                      <div>
-                        <strong className="text-zinc-900">Timings: </strong>
-                        <span>{product.timings}</span>
-                      </div>
-                    )}
-                    {product.childPolicy && (
-                      <div>
-                        <strong className="text-zinc-900">Child Policy: </strong>
-                        <span>{product.childPolicy}</span>
-                      </div>
-                    )}
-                    {product.termsAndConditions && (
-                      <div>
-                        <strong className="text-zinc-900">Terms &amp; Conditions: </strong>
-                        <span className="whitespace-pre-line">{product.termsAndConditions}</span>
-                      </div>
-                    )}
-                    {product.instructions && (
-                      <div>
-                        <strong className="text-zinc-900">Guidelines: </strong>
-                        <span className="whitespace-pre-line">{product.instructions}</span>
-                      </div>
-                    )}
-                    {!product.timings &&
-                      !product.childPolicy &&
-                      !product.termsAndConditions &&
-                      !product.instructions && (
-                        <p>
-                          All bookings with GFK Holidays follow our Strict No-Cancellation &amp; Settlement Safeguard Policy.
+                    {infoTab === 'overview' ? (
+                      <div className="space-y-5">
+                        <p className="text-sm sm:text-[15px] text-zinc-700 leading-[1.72] prose-travel">
+                          {product.description}
                         </p>
-                      )}
+
+                        {/* Clear Inclusions vs Exclusions Grid */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                          <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-4 space-y-2.5">
+                            <h4 className="text-xs font-bold text-emerald-800">What’s Included</h4>
+                            <ul className="space-y-2 text-xs sm:text-[13px] text-zinc-700 leading-relaxed">
+                              {inclusions.map((inc, idx) => (
+                                <li key={idx} className="flex items-start gap-2">
+                                  <Check className="w-3.5 h-3.5 text-emerald-600 mt-0.5 shrink-0" />
+                                  <span>{inc}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+
+                          <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-4 space-y-2.5">
+                            <h4 className="text-xs font-bold text-zinc-800">What’s Excluded</h4>
+                            <ul className="space-y-2 text-xs sm:text-[13px] text-zinc-600 leading-relaxed">
+                              {exclusions.map((exc, idx) => (
+                                <li key={idx} className="flex items-start gap-2">
+                                  <X className="w-3.5 h-3.5 text-rose-500 mt-0.5 shrink-0" />
+                                  <span>{exc}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+
+                        {product.importantInfo && (
+                          <div className="bg-zinc-50 border border-zinc-200/80 rounded-xl p-4 text-xs sm:text-[13px] text-zinc-700 leading-relaxed">
+                            <strong className="text-zinc-900 block mb-1">Traveler Notes</strong>
+                            <span className="whitespace-pre-line">{product.importantInfo}</span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-3.5 text-sm text-zinc-600 leading-[1.7]">
+                        {product.timings && (
+                          <div>
+                            <strong className="text-zinc-950 block text-xs mb-0.5">Departure &amp; Timings</strong>
+                            <span>{product.timings}</span>
+                          </div>
+                        )}
+                        {product.childPolicy && (
+                          <div>
+                            <strong className="text-zinc-950 block text-xs mb-0.5">Child &amp; Family Policy</strong>
+                            <span>{product.childPolicy}</span>
+                          </div>
+                        )}
+                        {product.termsAndConditions && (
+                          <div>
+                            <strong className="text-zinc-950 block text-xs mb-0.5">Cancellation &amp; Booking Terms</strong>
+                            <span className="whitespace-pre-line">{product.termsAndConditions}</span>
+                          </div>
+                        )}
+                        {product.instructions && (
+                          <div>
+                            <strong className="text-zinc-950 block text-xs mb-0.5">Practical Guidelines</strong>
+                            <span className="whitespace-pre-line">{product.instructions}</span>
+                          </div>
+                        )}
+                        {!product.timings &&
+                          !product.childPolicy &&
+                          !product.termsAndConditions &&
+                          !product.instructions && (
+                            <p>
+                              All paid bookings are confirmed directly with local partners at wholesale Malaysian rates and follow our transparent no-cancellation and reschedule-support policy.
+                            </p>
+                          )}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                );
+              })()}
 
               {/* Next Step Bar for Holiday Packages */}
               {isPackage && (
@@ -1793,15 +2153,22 @@ export default function ProductDetail({
             ) : (
               <button
                 type="button"
+                disabled={
+                  isSupplierTicket &&
+                  Boolean(travelDate) &&
+                  (liveSupplierAvail.loading || !liveSupplierAvail.available)
+                }
                 onClick={handleBooking}
-                className="w-full bg-zinc-950 hover:bg-zinc-800 text-white py-3.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer"
+                className="w-full bg-zinc-950 hover:bg-zinc-800 disabled:bg-zinc-300 disabled:text-zinc-500 text-white py-3.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer disabled:cursor-not-allowed"
               >
                 <span>
-                  {isAgent
+                  {isSupplierTicket && travelDate && !liveSupplierAvail.loading && !liveSupplierAvail.available
+                    ? 'Selected Date Unavailable'
+                    : isAgent
                     ? 'Secure B2B Allocation'
-                    : needsAvailabilityCheck
+                    : needsAvailabilityCheck && !isSupplierTicket
                     ? 'Check Availability (RM 0 Now)'
-                    : isInstantVoucher
+                    : isInstantVoucher || isSupplierTicket
                     ? 'Proceed to Instant E-Voucher'
                     : isPackage
                     ? 'Proceed to Pay & Deposit Options'

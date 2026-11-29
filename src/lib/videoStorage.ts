@@ -11,6 +11,7 @@ import {
   getFirebaseStorage,
   inspectFirebaseStorage
 } from './firebase';
+import { getAdminAuthHeaders } from './adminSession';
 
 const DB_NAME = 'gfk_video_storage_db';
 const DB_VERSION = 2;
@@ -1578,7 +1579,10 @@ export async function deleteStoredVideoItem(
   if (wasActive) {
     setVideoSourceMode('url');
     try {
-      await fetch('/api/cms-video/hero_background_video', { method: 'DELETE' });
+      await fetch('/api/cms-video/hero_background_video', {
+        method: 'DELETE',
+        headers: getAdminAuthHeaders()
+      });
     } catch (_e) {}
     try {
       localStorage.removeItem(`gfk_video_cached_${storageKey}`);
@@ -1645,7 +1649,10 @@ export async function clearAllStoredVideos(
   } catch (_e) {}
 
   try {
-    await fetch('/api/cms-video/hero_background_video', { method: 'DELETE' });
+    await fetch('/api/cms-video/hero_background_video', {
+      method: 'DELETE',
+      headers: getAdminAuthHeaders()
+    });
   } catch (_e) {}
 
   setVideoSourceMode('url');
@@ -1668,7 +1675,10 @@ export async function purgeAllVideoStorage(): Promise<{ purgedCount: number }> {
   if (typeof window === 'undefined') return { purgedCount: 0 };
 
   try {
-    await fetch('/api/cms-video/hero_background_video', { method: 'DELETE' });
+    await fetch('/api/cms-video/hero_background_video', {
+      method: 'DELETE',
+      headers: getAdminAuthHeaders()
+    });
   } catch (_e) {}
 
   try {

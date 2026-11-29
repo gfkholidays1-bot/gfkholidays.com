@@ -37,7 +37,10 @@ import {
   ArrowLeft,
   CreditCard,
   Globe,
-  AlertCircle
+  AlertCircle,
+  ExternalLink,
+  RefreshCw,
+  XCircle
 } from 'lucide-react';
 
 interface OfficialVoucherCardProps {
@@ -51,6 +54,7 @@ interface OfficialVoucherCardProps {
   bankAccountName?: string;
   bankPartner?: string;
   bankAccountNumber?: string;
+  onRefreshSupplierTicket?: (booking: Booking) => Promise<void>;
 }
 
 export function OfficialVoucherCard({
@@ -63,8 +67,10 @@ export function OfficialVoucherCard({
   serviceHierarchyLabel,
   bankAccountName,
   bankPartner,
-  bankAccountNumber
+  bankAccountNumber,
+  onRefreshSupplierTicket
 }: OfficialVoucherCardProps) {
+  const [refreshingSupplier, setRefreshingSupplier] = useState(false);
   const settledCurrency = (booking.currency as SupportedCurrency) || 'INR';
   const productTitle = product?.title || product?.name || booking.pkgId || 'Malaysia Travel Service';
   const destination = product?.destination || product?.location || 'Malaysia';
@@ -164,9 +170,14 @@ export function OfficialVoucherCard({
               <span className="text-base font-black font-mono tracking-wide text-white tabular-nums">
                 {booking.id}
               </span>
-              {booking.supplierRef && (
+              {(booking.supplierBookingRef || booking.supplierRef) && (
                 <span className="text-[10px] font-bold text-emerald-400 block mt-0.5 font-mono">
-                  Supplier Ref: {booking.supplierRef}
+                  Supplier Ref: {booking.supplierBookingRef || booking.supplierRef}
+                </span>
+              )}
+              {booking.supplierVoucherCode && (
+                <span className="text-[10px] font-bold text-zinc-300 block font-mono">
+                  Voucher: {booking.supplierVoucherCode}
                 </span>
               )}
             </div>
@@ -236,6 +247,102 @@ export function OfficialVoucherCard({
 
         {/* Body Content */}
         <div className="p-6 sm:p-7 space-y-6">
+          {isPaidAndSettled &&
+            booking.supplierProvider &&
+            (booking.supplierFulfillmentStatus === 'ISSUED' ||
+              booking.supplierFulfillmentStatus === 'MANUALLY_RESOLVED' ||
+              booking.supplierFulfillmentStatus === 'PROCESSING_TICKET' ||
+              booking.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED' ||
+              booking.supplierFulfillmentStatus === 'CANCELLED') && (() => {
+              const st = booking.supplierFulfillmentStatus;
+              const pdfUrl = booking.supplierTicketPdfUrl || booking.supplierVoucherUrl;
+              const safePdf = Boolean(
+                pdfUrl &&
+                  (/^https:\/\//i.test(pdfUrl) || pdfUrl.startsWith('/api/suppliers/ticket-pdf/'))
+              );
+              return (
+                <div
+                  className={`rounded-2xl border p-4 text-xs flex flex-wrap items-center justify-between gap-3 ${
+                    st === 'CANCELLED'
+                      ? 'bg-rose-50 border-rose-200 text-rose-950'
+                      : st === 'OPS_FALLBACK_REQUIRED'
+                      ? 'bg-amber-50 border-amber-200 text-amber-950'
+                      : st === 'PROCESSING_TICKET'
+                      ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
+                      : 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                  }`}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-extrabold flex items-center gap-1.5">
+                      {st === 'CANCELLED' ? (
+                        <XCircle className="w-4 h-4 shrink-0 text-rose-700" />
+                      ) : st === 'PROCESSING_TICKET' ? (
+                        <Clock className="w-4 h-4 shrink-0 text-indigo-700" />
+                      ) : (
+                        <QrCode className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>
+                        {st === 'CANCELLED'
+                          ? `Cancelled via GlobalTix · Ref ${booking.supplierReferenceNumber || booking.supplierBookingRef || booking.id}`
+                          : st === 'PROCESSING_TICKET'
+                          ? `Preparing Official GlobalTix PDF · Ref ${booking.supplierReferenceNumber || booking.supplierBookingRef || booking.id}`
+                          : st === 'OPS_FALLBACK_REQUIRED'
+                          ? 'Supplier E-Ticket Queued for Operations Desk Dispatch'
+                          : `GlobalTix Gate E-Ticket Issued · Ref ${booking.supplierReferenceNumber || booking.supplierBookingRef || booking.supplierRef}`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] opacity-90">
+                      {st === 'CANCELLED'
+                        ? booking.supplierCancellationReason || 'This ticket has been cancelled with GlobalTix.'
+                        : st === 'PROCESSING_TICKET'
+                        ? 'Your attraction generates official PDF passes asynchronously. Click Refresh Ticket Status to fetch your PDF.'
+                        : st === 'OPS_FALLBACK_REQUIRED'
+                        ? 'Your booking is paid and confirmed. Our operations team is finalizing your attraction QR pass.'
+                        : booking.supplierRedemptionInfo ||
+                          'Present your QR voucher code or official GlobalTix PDF directly at the attraction entrance.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {st === 'PROCESSING_TICKET' && onRefreshSupplierTicket && (
+                      <button
+                        type="button"
+                        disabled={refreshingSupplier}
+                        onClick={async () => {
+                          setRefreshingSupplier(true);
+                          try {
+                            await onRefreshSupplierTicket(booking);
+                          } finally {
+                            setRefreshingSupplier(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${refreshingSupplier ? 'animate-spin' : ''}`} />
+                        <span>{refreshingSupplier ? 'Checking...' : 'Refresh Ticket Status'}</span>
+                      </button>
+                    )}
+                    {(st === 'ISSUED' || st === 'MANUALLY_RESOLVED') && safePdf && pdfUrl && (
+                      <a
+                        href={pdfUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white font-bold inline-flex items-center gap-1.5"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>GlobalTix Ticket PDF</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    {booking.supplierVoucherCode && st !== 'CANCELLED' && (
+                      <div className="font-mono font-extrabold text-xs bg-white border border-emerald-200 px-3 py-1.5 rounded-xl text-zinc-950">
+                        {booking.supplierVoucherCode}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
           {/* Core Booking Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
             <div className="bg-zinc-50 border border-zinc-200/80 rounded-2xl p-3.5">
@@ -546,6 +653,7 @@ interface TripVoucherCenterProps {
   initialBookingId?: string;
   autoOpenStripe?: boolean;
   onPayUnlockedBooking?: (booking: Booking, payload: UnlockedBookingPaymentPayload) => Promise<void>;
+  onRefreshSupplierTicket?: (booking: Booking) => Promise<void>;
   onNavigate: (path: string, params?: any) => void;
 }
 
@@ -556,6 +664,7 @@ export default function TripVoucherCenter({
   initialBookingId,
   autoOpenStripe = false,
   onPayUnlockedBooking,
+  onRefreshSupplierTicket,
   onNavigate
 }: TripVoucherCenterProps) {
   const {
@@ -1120,6 +1229,7 @@ export default function TripVoucherCenter({
           bankAccountName={globalSettings.bankAccountName}
           bankPartner={globalSettings.bankPartner}
           bankAccountNumber={globalSettings.bankAccountNumber}
+          onRefreshSupplierTicket={onRefreshSupplierTicket}
         />
       ) : (
         <div className="bg-white border border-zinc-200 rounded-3xl p-10 text-center space-y-3">

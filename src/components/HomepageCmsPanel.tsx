@@ -559,7 +559,14 @@ export default function HomepageCmsPanel({
     // Reset input value so picking the same file again still triggers onChange
     e.target.value = '';
 
-    if (file.type.startsWith('image/')) {
+    if (file.type === 'image/svg+xml') {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const res = ev.target?.result as string;
+        if (res) onResult(res, cleanFileName);
+      };
+      reader.readAsDataURL(file);
+    } else if (file.type.startsWith('image/')) {
       const reader = new FileReader();
       reader.onload = (ev) => {
         const img = new Image();
@@ -580,10 +587,10 @@ export default function HomepageCmsPanel({
           if (ctx) {
             ctx.clearRect(0, 0, width, height);
             ctx.drawImage(img, 0, 0, width, height);
-            // Use image/webp to preserve transparency while compressing ~20x smaller than PNG
-            let dataUrl = canvas.toDataURL('image/webp', 0.82);
+            // Preserve full alpha transparency (never fall back to JPEG which turns transparency black)
+            let dataUrl = canvas.toDataURL('image/webp', 0.9);
             if (!dataUrl.startsWith('data:image/webp')) {
-              dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+              dataUrl = canvas.toDataURL('image/png');
             }
             onResult(dataUrl, cleanFileName);
           }
@@ -2965,30 +2972,33 @@ service firebase.storage {
                 className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
               />
             </div>
-            <div className="sm:col-span-3">
-              <label className="block text-[11px] font-bold text-zinc-700 mb-1">Subtitle / Role</label>
-              <input
-                type="text"
-                value={newMarqueeLogo.subtitle || ''}
-                onChange={(e) => setNewMarqueeLogo({ ...newMarqueeLogo, subtitle: e.target.value })}
-                placeholder="Global Accommodation Partner"
-                className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs text-zinc-800"
-              />
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-zinc-700 mb-1">Category</label>
+              <select
+                value={newMarqueeLogo.category || 'ota'}
+                onChange={(e) => setNewMarqueeLogo({ ...newMarqueeLogo, category: e.target.value as any })}
+                className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
+              >
+                <option value="ota">OTA / Platform</option>
+                <option value="hotel">Hotel</option>
+                <option value="flight">Airline</option>
+                <option value="transport">Transport</option>
+              </select>
             </div>
-            <div className="sm:col-span-3">
-              <label className="block text-[11px] font-bold text-zinc-700 mb-1">Upload Logo Photo</label>
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] font-bold text-zinc-700 mb-1">Upload Transparent / White Logo (PNG, SVG, WebP)</label>
               <div className="flex items-center gap-2">
                 {newMarqueeLogo.logoUrl && (
-                  <div className="w-10 h-10 rounded-lg bg-zinc-900 p-1 flex items-center justify-center shrink-0">
-                    <img src={newMarqueeLogo.logoUrl} alt="Preview" className="max-h-full max-w-full object-contain" />
+                  <div className="w-16 h-10 rounded-lg bg-white border border-zinc-200 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                    <img src={newMarqueeLogo.logoUrl} alt="Preview" className="max-h-full max-w-full object-contain mix-blend-multiply" />
                   </div>
                 )}
                 <label className="flex-1 flex items-center justify-center gap-1.5 p-2.5 bg-white border border-dashed border-emerald-400 hover:border-emerald-600 rounded-xl text-xs font-bold text-emerald-700 cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  <span className="truncate">{newMarqueeLogo.logoUrl ? 'Change' : 'Upload'}</span>
+                  <span className="truncate">{newMarqueeLogo.logoUrl ? 'Change Logo' : 'Upload Logo'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/png,image/svg+xml,image/webp,image/*"
                     className="hidden"
                     onChange={(e) =>
                       handleFileUpload(e, (dataUrl, cleanName) => {
@@ -2997,7 +3007,7 @@ service firebase.storage {
                           name: prev.name || cleanName,
                           logoUrl: dataUrl
                         }));
-                        showToast('Logo photo loaded! Click "+ Add to Ticker".');
+                        showToast('Transparent/white logo loaded! Click "+ Add to Ticker".');
                       })
                     }
                   />
@@ -3013,10 +3023,10 @@ service firebase.storage {
                     return;
                   }
                   const name = newMarqueeLogo.name || 'Verified Partner';
-                  const fallback = `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=047857&color=ffffff&size=120&bold=true`;
+                  const fallback = `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 56" width="220" height="56"><text x="110" y="36" text-anchor="middle" fill="#18181b" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="22">${name.replace(/[<>&"']/g, '')}</text></svg>`)}`;
                   const item: PartnerLogoItem = {
                     id: `pm-${Date.now()}`,
-                    category: 'ota',
+                    category: (newMarqueeLogo.category as any) || 'ota',
                     name,
                     logoUrl: newMarqueeLogo.logoUrl || fallback,
                     subtitle: newMarqueeLogo.subtitle || 'Verified Alliance Partner',
@@ -3025,7 +3035,7 @@ service firebase.storage {
                   };
                   const updated = [...(formStateRef.current.partnerMarqueeLogos || []), item];
                   saveToFirebase({ partnerMarqueeLogos: updated }, `Added "${name}" to Partner Marquee & saved!`);
-                  setNewMarqueeLogo({ name: '', logoUrl: '', subtitle: 'Verified Alliance Partner', badgeText: 'Verified' });
+                  setNewMarqueeLogo({ name: '', category: 'ota', logoUrl: '', subtitle: 'Verified Alliance Partner', badgeText: 'Verified' });
                 }}
                 className="w-full bg-zinc-950 hover:bg-zinc-800 text-white p-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
               >
@@ -3034,31 +3044,45 @@ service firebase.storage {
             </div>
           </div>
 
-          {/* Marquee Logos List */}
+          {/* Marquee Logos List (White Background Preview — Only Logos Appear on Website) */}
           <div className="space-y-3">
             {(formState.partnerMarqueeLogos || []).map((logo, idx) => (
               <div key={logo.id} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center p-3.5 bg-zinc-50 rounded-2xl border border-zinc-200">
-                <div className="md:col-span-2 flex items-center gap-2.5">
-                  <div className="w-14 h-10 rounded-xl bg-zinc-900 border border-zinc-300 flex items-center justify-center p-1 shrink-0 overflow-hidden">
-                    <img src={logo.logoUrl} alt={logo.name} className="max-h-full max-w-full object-contain" />
+                <div className="md:col-span-3 flex items-center gap-2.5">
+                  <div className="w-24 h-12 rounded-xl bg-white border border-zinc-200 flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
+                    <img src={logo.logoUrl} alt={logo.name} className="max-h-full max-w-full object-contain mix-blend-multiply" />
                   </div>
-                  <label className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-800 cursor-pointer flex items-center gap-1">
-                    <Upload className="w-3 h-3" />
-                    <span>Photo</span>
+                  <label className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-zinc-300 text-[11px] font-bold text-zinc-800 cursor-pointer flex items-center gap-1 shrink-0">
+                    <Upload className="w-3 h-3 text-emerald-700" />
+                    <span>Logo</span>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept="image/png,image/svg+xml,image/webp,image/*"
                       className="hidden"
                       onChange={(e) =>
                         handleFileUpload(e, (dataUrl) => {
                           const list = [...(formStateRef.current.partnerMarqueeLogos || [])];
                           list[idx] = { ...list[idx], logoUrl: dataUrl };
-                          saveToFirebase({ partnerMarqueeLogos: list }, `Updated photo for "${logo.name}"!`);
+                          saveToFirebase({ partnerMarqueeLogos: list }, `Updated logo for "${logo.name}"!`);
                         })
                       }
                     />
                   </label>
                 </div>
+                <select
+                  value={logo.category || 'ota'}
+                  onChange={(e) => {
+                    const list = [...(formStateRef.current.partnerMarqueeLogos || [])];
+                    list[idx] = { ...list[idx], category: e.target.value as any };
+                    updateFieldWithAutoSave({ partnerMarqueeLogos: list });
+                  }}
+                  className="md:col-span-2 bg-white border border-zinc-200 rounded-xl px-2.5 py-2 text-xs font-bold text-zinc-800"
+                >
+                  <option value="ota">OTA</option>
+                  <option value="hotel">Hotel</option>
+                  <option value="flight">Airline</option>
+                  <option value="transport">Transport</option>
+                </select>
                 <input
                   type="text"
                   value={logo.name}
@@ -3067,8 +3091,8 @@ service firebase.storage {
                     list[idx] = { ...list[idx], name: e.target.value };
                     updateFieldWithAutoSave({ partnerMarqueeLogos: list });
                   }}
-                  className="md:col-span-4 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-black text-zinc-900"
-                  placeholder="Partner Name"
+                  className="md:col-span-3 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-zinc-900"
+                  placeholder="Partner Name (tooltip/modal only)"
                 />
                 <input
                   type="text"
@@ -3078,8 +3102,8 @@ service firebase.storage {
                     list[idx] = { ...list[idx], subtitle: e.target.value };
                     updateFieldWithAutoSave({ partnerMarqueeLogos: list });
                   }}
-                  className="md:col-span-5 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs text-zinc-700"
-                  placeholder="Subtitle / Role"
+                  className="md:col-span-3 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs text-zinc-700"
+                  placeholder="Subtitle (modal only)"
                 />
                 <div className="md:col-span-1 flex justify-end">
                   <button

@@ -19,6 +19,11 @@ import {
   cacheHttpVideoInBackground,
   saveHeroPosterCache
 } from '../lib/videoStorage';
+import {
+  getAdminAuthHeaders,
+  hasActiveAdminToken,
+  subscribeAdminSession
+} from '../lib/adminSession';
 
 export enum OperationType {
   CREATE = 'create',
@@ -367,9 +372,14 @@ export async function pushCollectionToServer(
   try {
     const res = await fetch(`/api/cms/${collectionName}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ data, updatedAt }),
     });
+    if (res.status === 401 || res.status === 403) {
+      // Backend is reachable; unauthenticated storefront visitors are expected to be rejected on admin-only collections
+      cmsBackendAvailable = true;
+      return;
+    }
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok || !contentType.includes('application/json')) {
       cmsBackendAvailable = false;
@@ -798,7 +808,7 @@ export function useFirestoreCollection<T extends { id: string }>(
       const restDocs = await fetchCollectionFromFirestoreRest(collectionName);
       if (isMounted && restDocs && (restDocs.length > 0 || collectionName !== 'settings')) {
         applyIncomingState(restDocs, 'firestore-rest');
-        if (cmsBackendAvailable !== false) {
+        if (cmsBackendAvailable !== false && hasActiveAdminToken()) {
           pushCollectionToServer(collectionName, restDocs, Date.now());
         }
       }
@@ -806,7 +816,10 @@ export function useFirestoreCollection<T extends { id: string }>(
       // B) Express SSE stream only inside Google AI Studio / localhost dev container
       if (cmsBackendAvailable !== false) {
         try {
-          const res = await fetch(`/api/cms/${collectionName}`, { cache: 'no-store' });
+          const res = await fetch(`/api/cms/${collectionName}`, {
+            cache: 'no-store',
+            headers: getAdminAuthHeaders()
+          });
           const contentType = res.headers.get('content-type') || '';
           if (res.ok && contentType.includes('application/json')) {
             cmsBackendAvailable = true;
@@ -889,6 +902,12 @@ export function useFirestoreCollection<T extends { id: string }>(
       }
     }, pollIntervalMs);
 
+    const unsubscribeAdmin = subscribeAdminSession(() => {
+      if (hasActiveAdminToken()) {
+        syncInitialAndFocus();
+      }
+    });
+
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
@@ -896,6 +915,7 @@ export function useFirestoreCollection<T extends { id: string }>(
       isMounted = false;
       clearInterval(pollTimer);
       unsubscribeStream();
+      unsubscribeAdmin();
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };

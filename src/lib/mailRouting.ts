@@ -5,6 +5,7 @@ import {
   TransactionalEmailTemplateConfig,
   TransactionalEmailTemplateId
 } from '../types';
+import { getAdminAuthHeaders } from './adminSession';
 
 export const CORE_SERVICE_HIERARCHY_KEYS: ServiceHierarchyKey[] = [
   'attractions',
@@ -780,12 +781,12 @@ export async function dispatchTransactionalEmail(
   authToken?: string
 ): Promise<EmailSendResult> {
   try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json'
-    };
-    if (authToken) {
-      headers.Authorization = `Bearer ${authToken}`;
-    }
+    const headers: Record<string, string> = authToken
+      ? {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        }
+      : getAdminAuthHeaders({ 'Content-Type': 'application/json' });
 
     const htmlWithPngLogo = await ensureEmailHtmlImagesArePngDataUrls(payload.html);
 

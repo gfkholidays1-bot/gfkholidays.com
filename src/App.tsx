@@ -1,17 +1,8 @@
 import { useState, useEffect, FormEvent } from 'react';
-import { Agent, Booking, Package, TransportRoute, Hotel, Ticket, Allotment, GlobalSettings, FlightInquiry } from './types';
-import { useFirestoreCollection } from './hooks/useFirestore';
-import {
-  INITIAL_PACKAGES,
-  INITIAL_TRANSPORT,
-  INITIAL_HOTELS,
-  INITIAL_TICKETS,
-  INITIAL_AGENTS,
-  INITIAL_BOOKINGS,
-  INITIAL_ALLOTMENTS,
-  DEFAULT_GLOBAL_SETTINGS,
-  IMAGE_MAP
-} from './data';
+import { Agent, Booking, FlightInquiry } from './types';
+import { IMAGE_MAP } from './data';
+import { useBrowserGeolocationCurrency } from './hooks/useBrowserGeolocationCurrency';
+import { useStorefrontData } from './hooks/useStorefrontData';
 import Header from './components/Header';
 import AuthModal from './components/AuthModal';
 import Footer from './components/Footer';
@@ -21,6 +12,7 @@ import ProductDetail from './components/ProductDetail';
 import { CheckoutForm, BookingSuccess, StripeCheckoutMeta } from './components/CheckoutAndSuccess';
 import AgentPortal from './components/AgentPortal';
 import AdminPortal from './components/AdminPortal';
+import AdminAuthGate from './components/AdminAuthGate';
 import MobileBottomNav from './components/MobileBottomNav';
 import MarketplaceBookingSection from './components/MarketplaceBookingSection';
 import TripVoucherCenter, { UnlockedBookingPaymentPayload } from './components/TripVoucherCenter';
@@ -30,8 +22,6 @@ import {
   formatCurrencyValue,
   SupportedCurrency,
   setDefaultCurrencyByCountry,
-  resolveCountryFromCoordinates,
-  detectGeoCurrency,
   useCurrencyRate
 } from './lib/currency';
 import { isHomeSectionId, scrollToHomeSection } from './lib/homeSections';
@@ -52,6 +42,8 @@ import {
   renderTransactionalEmail
 } from './lib/mailRouting';
 import { formatMyr, generateInvoicePdfBase64, resolveInvoiceModel } from './lib/invoicePdf';
+import { getMergedSupplierConfig } from './lib/supplierPricing';
+import { clearAdminToken, getAdminAuthHeaders, hasActiveAdminToken } from './lib/adminSession';
 import { Sparkles } from 'lucide-react';
 
 const PUBLIC_SEO_PATHS = new Set([
@@ -69,71 +61,32 @@ const PUBLIC_SEO_PATHS = new Set([
   '/my-bookings'
 ]);
 
-function useBrowserGeolocationCurrency() {
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    let cancelled = false;
-
-    if (!('geolocation' in navigator) || !navigator.geolocation) {
-      detectGeoCurrency().catch(() => {});
-      return;
-    }
-
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        if (cancelled) return;
-        const { latitude, longitude } = position.coords;
-        const resolved = await resolveCountryFromCoordinates(latitude, longitude);
-        if (cancelled) return;
-
-        if (resolved?.countryCode) {
-          setDefaultCurrencyByCountry(
-            resolved.countryCode,
-            resolved.countryName,
-            'browser-geolocation'
-          );
-        } else {
-          detectGeoCurrency().catch(() => {});
-        }
-      },
-      () => {
-        if (!cancelled) {
-          detectGeoCurrency().catch(() => {});
-        }
-      },
-      {
-        enableHighAccuracy: false,
-        timeout: 6000,
-        maximumAge: 300000
-      }
-    );
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-}
-
 export default function App() {
   // Automatically determine user country via Browser Geolocation API and set site-wide default currency
   useBrowserGeolocationCurrency();
 
-  // 1. Core Persistent State Engines using Firestore
-  const [packages, setPackages] = useFirestoreCollection<Package>('packages', INITIAL_PACKAGES);
-  const [transport, setTransport] = useFirestoreCollection<TransportRoute>('transport', INITIAL_TRANSPORT);
-  const [hotels, setHotels] = useFirestoreCollection<Hotel>('hotels', INITIAL_HOTELS);
-  const [tickets, setTickets] = useFirestoreCollection<Ticket>('tickets', INITIAL_TICKETS);
-  const [agents, setAgents] = useFirestoreCollection<Agent>('agents', INITIAL_AGENTS);
-  const [bookings, setBookings] = useFirestoreCollection<Booking>('bookings', INITIAL_BOOKINGS);
-  const [allotments, setAllotments] = useFirestoreCollection<Allotment>('allotments', INITIAL_ALLOTMENTS);
-  const [flightInquiries, setFlightInquiries] = useFirestoreCollection<FlightInquiry>('flight_inquiries', []);
-  const [settings, setSettings] = useFirestoreCollection<GlobalSettings>('settings', [DEFAULT_GLOBAL_SETTINGS]);
-
-  const rawGlobalSettings = settings.find(s => s.id === 'global');
-  const globalSettings: GlobalSettings = {
-    ...DEFAULT_GLOBAL_SETTINGS,
-    ...(rawGlobalSettings || {})
-  };
+  // 1. Core Persistent State Engine (Firestore Collections + Merged Global Settings)
+  const {
+    packages,
+    setPackages,
+    transport,
+    setTransport,
+    hotels,
+    setHotels,
+    tickets,
+    setTickets,
+    agents,
+    setAgents,
+    bookings,
+    setBookings,
+    allotments,
+    setAllotments,
+    flightInquiries,
+    setFlightInquiries,
+    settings,
+    setSettings,
+    globalSettings
+  } = useStorefrontData();
 
   // Track current region/currency for localized SEO & JSON-LD
   const { currency, geoInfo } = useCurrencyRate();
@@ -171,12 +124,8 @@ export default function App() {
   const [navHistory, setNavHistory] = useState<Array<{ path: string; params?: any }>>([]);
 
   // 3. Authentication & Sessions State Engine
-  const [userRole, setUserRole] = useState<'guest' | 'customer' | 'agent' | 'admin'>(() => {
-    if (typeof window !== 'undefined' && (window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/'))) {
-      return 'admin';
-    }
-    return 'guest';
-  });
+  const [userRole, setUserRole] = useState<'guest' | 'customer' | 'agent' | 'admin'>('guest');
+  const [adminAuthenticated, setAdminAuthenticated] = useState<boolean>(() => hasActiveAdminToken());
   const [currentAgent, setCurrentAgent] = useState<Agent | null>(null);
 
   // 4. Custom Inline Toast Alert
@@ -255,7 +204,6 @@ export default function App() {
         hash === '#admin-panel' ||
         searchParams.get('admin') === 'true'
       ) {
-        setUserRole('admin');
         setCurrentPath('/admin');
         return;
       }
@@ -280,6 +228,116 @@ export default function App() {
       window.removeEventListener('popstate', syncRouteFromLocation);
     };
   }, []);
+
+  const fulfillSupplierBookingIfApplicable = async (
+    paidBooking: Booking,
+    item: any
+  ): Promise<Booking> => {
+    const provider = paidBooking.supplierProvider || item?.supplierProvider;
+    const supplierProductId = paidBooking.supplierProductId || item?.supplierProductId;
+    if (!provider || !supplierProductId) return paidBooking;
+    if (
+      paidBooking.supplierFulfillmentStatus === 'ISSUED' ||
+      paidBooking.supplierFulfillmentStatus === 'MANUALLY_RESOLVED'
+    ) {
+      return paidBooking;
+    }
+
+    const supplierCfg = getMergedSupplierConfig(globalSettings);
+    if (!supplierCfg.autoIssueOnStripePaid) {
+      return {
+        ...paidBooking,
+        supplierProvider: provider,
+        supplierProductId,
+        supplierFulfillmentStatus: 'OPS_FALLBACK_REQUIRED',
+        supplierErrorMessage: 'Auto-issuance paused in Supplier API Hub — Ops manual issue required.',
+        supplierMode: supplierCfg.mode
+      };
+    }
+
+    try {
+      const paxQty = Math.max(1, Number(paidBooking.pax) || Number(paidBooking.adults) || 1);
+      const estimatedUnitNet =
+        paidBooking.supplierNetCostMyr && paxQty > 0
+          ? Math.round(paidBooking.supplierNetCostMyr / paxQty)
+          : Number(item?.wholesaleNetMyr) || Math.round((Number(paidBooking.total) || 0) * 0.8 / paxQty);
+
+      const res = await fetch('/api/suppliers/book', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: supplierCfg.mode,
+          bookingId: paidBooking.id,
+          supplierProductId,
+          supplierTicketTypeId: paidBooking.supplierTicketTypeId || item?.supplierTicketTypeId,
+          travelDate: paidBooking.date || new Date().toISOString().split('T')[0],
+          timeSlot: paidBooking.timeSlot || '10:00 AM',
+          quantity: paxQty,
+          customerName: paidBooking.client || 'Traveler',
+          customerEmail: paidBooking.email,
+          customerPhone: paidBooking.phone,
+          netUnitMyr: estimatedUnitNet,
+          questionAnswers: paidBooking.supplierQuestionAnswers || []
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && (data?.supplierReferenceNumber || data?.supplierBookingRef)) {
+        const totalSellingMyr = Number(paidBooking.total) || 0;
+        const totalNetMyr =
+          Number(data.wholesaleNetTotalMyr || data.supplierNetCostMyr || paidBooking.supplierNetCostMyr) || 0;
+        const resolvedStatus =
+          data.fulfillmentStatus === 'PROCESSING_TICKET' ? 'PROCESSING_TICKET' : 'ISSUED';
+        return {
+          ...paidBooking,
+          supplierProvider: provider,
+          supplierProductId,
+          supplierName: 'GlobalTix Live Inventory',
+          supplierRef: data.supplierReferenceNumber || data.supplierBookingRef,
+          supplierBookingRef: data.supplierBookingRef || data.supplierReferenceNumber,
+          supplierReferenceNumber: data.supplierReferenceNumber || data.supplierBookingRef,
+          supplierReservationId: data.supplierReservationId,
+          supplierVoucherCode: data.supplierVoucherCode,
+          supplierVoucherUrl: data.supplierVoucherUrl || data.supplierTicketPdfUrl,
+          supplierTicketPdfUrl: data.supplierTicketPdfUrl || data.supplierVoucherUrl,
+          supplierQrData: data.supplierQrData,
+          supplierRedemptionInfo: data.supplierRedemptionInfo,
+          supplierCancellable:
+            data.supplierCancellable !== undefined
+              ? Boolean(data.supplierCancellable)
+              : paidBooking.supplierCancellable,
+          supplierNetCostMyr: totalNetMyr || paidBooking.supplierNetCostMyr,
+          gfkMarginMyr:
+            totalNetMyr > 0
+              ? Math.max(0, totalSellingMyr - totalNetMyr)
+              : paidBooking.gfkMarginMyr,
+          supplierFulfillmentStatus: resolvedStatus,
+          supplierFulfilledAt: data.fulfilledAt || new Date().toISOString(),
+          supplierErrorMessage: undefined,
+          supplierMode: data.mode || supplierCfg.mode,
+          instantVoucherIssued: resolvedStatus === 'ISSUED'
+        };
+      }
+      return {
+        ...paidBooking,
+        supplierProvider: provider,
+        supplierProductId,
+        supplierFulfillmentStatus: 'OPS_FALLBACK_REQUIRED',
+        supplierErrorMessage:
+          data?.error || 'Supplier API rejected or timed out — queued for Ops Fallback.',
+        supplierMode: supplierCfg.mode
+      };
+    } catch (err: any) {
+      return {
+        ...paidBooking,
+        supplierProvider: provider,
+        supplierProductId,
+        supplierFulfillmentStatus: 'OPS_FALLBACK_REQUIRED',
+        supplierErrorMessage:
+          err?.message || 'Network timeout contacting GlobalTix — queued for Ops Fallback.',
+        supplierMode: supplierCfg.mode
+      };
+    }
+  };
 
   // Handle Stripe Checkout redirect return (?stripe_status=success|cancelled&booking_id=...&session_id=...)
   useEffect(() => {
@@ -353,7 +411,7 @@ export default function App() {
           : totalMyr;
         const nextBalanceDueMyr = isDepositPlan ? Math.max(0, totalMyr - paidDepositMyr) : 0;
 
-        const updatedBooking: Booking = {
+        const basePaidBooking: Booking = {
           ...matched,
           stripeSessionId: sessionToVerify || matched.stripeSessionId,
           paymentPlan: isDepositPlan ? 'deposit_30' : 'full',
@@ -389,6 +447,12 @@ export default function App() {
               : `CONF-${bookingId}`)
         };
 
+        const updatedBooking = await fulfillSupplierBookingIfApplicable(
+          basePaidBooking,
+          productItem
+        );
+        if (cancelled) return;
+
         const updated = bookings.map((b) => (b.id === bookingId ? updatedBooking : b));
         setBookings(updated);
         saveRecentBookingId(bookingId);
@@ -398,7 +462,11 @@ export default function App() {
         });
         setCurrentPath('/booking-success');
         showToast(
-          isDepositPlan
+          updatedBooking.supplierFulfillmentStatus === 'ISSUED'
+            ? `Payment verified & GlobalTix e-ticket ${updatedBooking.supplierBookingRef} issued!`
+            : updatedBooking.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED'
+            ? `Booking #${bookingId} Confirmed & Paid. Ops Desk notified to finalize supplier e-ticket.`
+            : isDepositPlan
             ? `30% Booking Deposit confirmed via Stripe for ${bookingId}.`
             : `Payment successful! Booking #${bookingId} Confirmed — Invoice Paid & Settled.`
         );
@@ -546,31 +614,54 @@ export default function App() {
     }
   };
 
-  const handleAuthLogin = async (email: string, role: 'customer' | 'agent', isGoogle: boolean) => {
+  const handleAdminLogout = async () => {
+    try {
+      await fetch('/api/admin/auth/logout', {
+        method: 'POST',
+        headers: getAdminAuthHeaders()
+      });
+    } catch {
+      // Ignore network errors on logout
+    }
+    clearAdminToken();
+    setAdminAuthenticated(false);
+    setUserRole('guest');
+    showToast('Admin Portal locked.');
+  };
+
+  const handleAuthLogin = async (
+    email: string,
+    role: 'customer' | 'agent',
+    isGoogle: boolean,
+    password?: string
+  ) => {
     if (isGoogle) {
       try {
         const { signInWithGoogle } = await import('./lib/firebase');
         const { user } = await signInWithGoogle();
 
         if (role === 'agent') {
-          let agentUser = agents.find(a => a.email === user.email);
-          if (!agentUser) {
-            agentUser = agents.length > 0 ? agents[0] : undefined;
-          }
-          if (agentUser) {
-            setCurrentAgent(agentUser);
+          const idToken = await user.getIdToken();
+          const res = await fetch('/api/auth/agent-login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ firebaseIdToken: idToken })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data?.ok && data?.agent) {
+            setCurrentAgent(data.agent as Agent);
             setUserRole('agent');
             handleNavigate('/agent');
             showToast('Agent Google Sign In successful.');
           } else {
-            showToast('No agent profile found for this Google account.');
+            showToast(data?.error || 'No approved agent profile found for this Google account.');
             return;
           }
         } else {
           setUserRole('customer');
           showToast('Client Google Sign In successful.');
         }
-      } catch (err: any) {
+      } catch (_err: any) {
         showToast('Google Sign In failed.');
         return;
       }
@@ -581,14 +672,24 @@ export default function App() {
           setAuthModalRole(null);
           return;
         }
-        const agentUser = agents.find(a => a.email === email);
-        if (agentUser) {
-          setCurrentAgent(agentUser);
-          setUserRole('agent');
-          handleNavigate('/agent');
-          showToast('Agent logged in successfully.');
-        } else {
-          showToast('Agent account not found. Document verification pending.');
+        try {
+          const res = await fetch('/api/auth/agent-login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: email.trim(), password: password || '' })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data?.ok && data?.agent) {
+            setCurrentAgent(data.agent as Agent);
+            setUserRole('agent');
+            handleNavigate('/agent');
+            showToast('Agent logged in successfully.');
+          } else {
+            showToast(data?.error || 'Invalid agent email or password.');
+            return;
+          }
+        } catch {
+          showToast('Unable to verify agent credentials right now.');
           return;
         }
       } else {
@@ -640,6 +741,14 @@ export default function App() {
       const flightsDispatch = resolveBookingMailDispatch({ category: 'Flight', isFlight: true }, globalSettings);
       const effectiveFlightsEmail = flightsDispatch.primaryRecipient || flightsDeskEmail;
 
+      const escapeHtml = (val: any) =>
+        String(val ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+
       await dispatchTransactionalEmail(
         {
           to: effectiveFlightsEmail,
@@ -650,17 +759,17 @@ export default function App() {
           bookingId: newInquiry.id,
           subject: `[FLIGHT INQUIRY ${newInquiry.id}] ${payload.airline}${payload.flightCode ? ` (${payload.flightCode})` : ''} · ${payload.origin} → ${payload.destination}`,
           html: `<div style="font-family: sans-serif; max-width: 600px; padding: 20px; border: 1px solid #e4e4e7; border-radius: 12px;">
-          <h2 style="margin-top: 0; color: #0369a1;">New Website Flight Fare / Desk Inquiry (${newInquiry.id})</h2>
-          <p><strong>Service Tier:</strong> ${flightsDispatch.rule.label}</p>
-          <p><strong>Routed To:</strong> ${effectiveFlightsEmail}</p>
-          <p><strong>Inquiry Type:</strong> ${payload.inquiryType}</p>
-          <p><strong>Airline:</strong> ${payload.airline} ${payload.flightCode ? `(${payload.flightCode})` : ''}</p>
-          <p><strong>Route:</strong> ${payload.origin} → ${payload.destination}</p>
-          <p><strong>Travel Date:</strong> ${payload.departureDate} · <strong>Passengers:</strong> ${payload.pax}</p>
+          <h2 style="margin-top: 0; color: #0369a1;">New Website Flight Fare / Desk Inquiry (${escapeHtml(newInquiry.id)})</h2>
+          <p><strong>Service Tier:</strong> ${escapeHtml(flightsDispatch.rule.label)}</p>
+          <p><strong>Routed To:</strong> ${escapeHtml(effectiveFlightsEmail)}</p>
+          <p><strong>Inquiry Type:</strong> ${escapeHtml(payload.inquiryType)}</p>
+          <p><strong>Airline:</strong> ${escapeHtml(payload.airline)} ${payload.flightCode ? `(${escapeHtml(payload.flightCode)})` : ''}</p>
+          <p><strong>Route:</strong> ${escapeHtml(payload.origin)} → ${escapeHtml(payload.destination)}</p>
+          <p><strong>Travel Date:</strong> ${escapeHtml(payload.departureDate)} · <strong>Passengers:</strong> ${escapeHtml(payload.pax)}</p>
           <hr style="border: 0; border-top: 1px solid #e4e4e7; margin: 16px 0;" />
-          <p><strong>Customer:</strong> ${payload.customerName} (${payload.customerEmail})</p>
-          <p><strong>Phone / WhatsApp:</strong> ${payload.customerPhone}</p>
-          <p><strong>Notes:</strong> ${payload.notes || '-'}</p>
+          <p><strong>Customer:</strong> ${escapeHtml(payload.customerName)} (${escapeHtml(payload.customerEmail)})</p>
+          <p><strong>Phone / WhatsApp:</strong> ${escapeHtml(payload.customerPhone)}</p>
+          <p><strong>Notes:</strong> ${escapeHtml(payload.notes || '-')}</p>
         </div>`
         },
         token
@@ -765,13 +874,27 @@ export default function App() {
       globalSettings?.invoiceMessage ||
       `Payment confirmations & e-vouchers are coordinated via ${paymentsDeskEmail}.`;
 
+    const supplierCfg = getMergedSupplierConfig(globalSettings);
+    const supplierQuote = routeParams.supplierQuote;
+    const isSupplierTicket = Boolean(
+      supplierQuote?.supplierProductId ||
+        (productItem?.supplierProvider && productItem?.supplierProductId)
+    );
+    const supplierNetUnitMyr = Number(
+      supplierQuote?.wholesaleNetUnitMyr || productItem?.wholesaleNetMyr || 0
+    );
+    const estimatedSupplierNetTotalMyr =
+      isSupplierTicket && supplierNetUnitMyr > 0
+        ? Math.round(supplierNetUnitMyr * paxCount)
+        : undefined;
+
     const isHotelOnly = isHotelProduct(productItem);
     const isAvailabilityInquiry = Boolean(
       stripeMeta?.isAvailabilityInquiry ||
         stripeMeta?.isHotelAvailabilityRequest ||
-        requiresAvailabilityCheckFirst(productItem)
+        (!isSupplierTicket && requiresAvailabilityCheckFirst(productItem))
     );
-    const isInstantTicket = !isAvailabilityInquiry && isInstantVoucherProduct(productItem);
+    const isInstantTicket = !isAvailabilityInquiry && (isSupplierTicket || isInstantVoucherProduct(productItem));
     const isInstantPaid = !isAvailabilityInquiry && paymentMethod === 'credit';
     const issueInstantVoucherNow = isInstantPaid && (isInstantTicket || hasGuaranteedAllotment);
     const nowIso = new Date().toISOString();
@@ -866,7 +989,25 @@ export default function App() {
           : undefined,
       createdAt: nowIso.split('T')[0],
       phone: phone,
-      email: email
+      email: email,
+      ...(isSupplierTicket
+        ? {
+            supplierProvider: (supplierQuote?.supplierProvider || productItem.supplierProvider) as any,
+            supplierProductId: supplierQuote?.supplierProductId || productItem.supplierProductId,
+            supplierOptionId: supplierQuote?.supplierOptionId || productItem.supplierOptionId,
+            supplierTicketTypeId:
+              supplierQuote?.supplierTicketTypeId || productItem.supplierTicketTypeId,
+            supplierNetCostMyr: estimatedSupplierNetTotalMyr,
+            gfkMarginMyr:
+              estimatedSupplierNetTotalMyr !== undefined
+                ? Math.max(0, checkoutTotal - estimatedSupplierNetTotalMyr)
+                : undefined,
+            supplierFulfillmentStatus: 'PENDING_PAYMENT' as const,
+            supplierMode: supplierQuote?.mode || supplierCfg.mode,
+            supplierQuestionAnswers: stripeMeta?.supplierQuestionAnswers,
+            supplierCancellable: productItem?.isCancellable
+          }
+        : {})
     };
 
     let stripeRedirectUrl: string | null = null;
@@ -910,7 +1051,12 @@ export default function App() {
       }
     }
 
-    setBookings([...bookings, newBooking]);
+    const finalCheckoutBooking =
+      isInstantPaid && isSupplierTicket
+        ? await fulfillSupplierBookingIfApplicable(newBooking, productItem)
+        : newBooking;
+
+    setBookings([...bookings, finalCheckoutBooking]);
     saveRecentBookingId(voucherCode);
 
     if (matchedAllotment && hasGuaranteedAllotment) {
@@ -1080,7 +1226,7 @@ export default function App() {
       return;
     }
 
-    handleNavigate('/booking-success', { booking: newBooking, product: productItem });
+    handleNavigate('/booking-success', { booking: finalCheckoutBooking, product: productItem });
   };
 
   const handlePayUnlockedBooking = async (
@@ -1188,7 +1334,7 @@ export default function App() {
         }
       : undefined;
 
-    const updatedBooking: Booking = {
+    const baseUpdatedBooking: Booking = {
       ...targetBooking,
       total: totalMyr,
       pricingBreakdown: updatedBreakdown,
@@ -1225,6 +1371,10 @@ export default function App() {
       invoicePdfSentAt: nowIso
     };
 
+    const updatedBooking = isStripePaid
+      ? await fulfillSupplierBookingIfApplicable(baseUpdatedBooking, productItem)
+      : baseUpdatedBooking;
+
     setBookings((prev) => prev.map((b) => (b.id === targetBooking.id ? updatedBooking : b)));
     saveRecentBookingId(targetBooking.id);
 
@@ -1255,6 +1405,13 @@ export default function App() {
         const settledBlockHtml = `<div style="border-top:1px solid #e5e7eb;padding:12px 0;margin:12px 0;font-size:13px;color:#111827;line-height:1.6;">
           <div><strong>Status:</strong> BOOKING CONFIRMED &middot; INVOICE #${paidInvModel.invoiceNumber} PAID &amp; SETTLED</div>
           <div><strong>Amount Paid via Stripe:</strong> ${formatMyr(depositAmountMyr)} &middot; <strong>Balance Due:</strong> ${formatMyr(balanceDueMyr)}</div>
+          ${
+            updatedBooking.supplierFulfillmentStatus === 'ISSUED' && updatedBooking.supplierBookingRef
+              ? `<div><strong>Attraction E-Ticket Locator:</strong> ${updatedBooking.supplierBookingRef} &middot; <strong>Gate Voucher:</strong> ${updatedBooking.supplierVoucherCode || updatedBooking.supplierBookingRef}</div>`
+              : updatedBooking.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED'
+              ? `<div><strong>E-Ticket Note:</strong> Payment is confirmed. Our Kuala Lumpur Operations Desk is finalizing your supplier e-ticket and will email it shortly.</div>`
+              : ''
+          }
           <div>Your official Paid &amp; Settled PDF Invoice (${pdfPayload.filename}) is attached.</div>
         </div>`;
 
@@ -1312,14 +1469,30 @@ export default function App() {
       handleNavigate('/booking-success', { booking: updatedBooking, product: productItem });
     } else {
       showToast(
-        `Payment successful! Booking #${targetBooking.id} Confirmed — Invoice Paid & Settled.`
+        updatedBooking.supplierFulfillmentStatus === 'ISSUED'
+          ? `Payment settled & GlobalTix e-ticket ${updatedBooking.supplierBookingRef} issued!`
+          : updatedBooking.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED'
+          ? `Booking #${targetBooking.id} Paid & Confirmed — Ops Desk notified to issue supplier e-ticket.`
+          : `Payment successful! Booking #${targetBooking.id} Confirmed — Invoice Paid & Settled.`
       );
       handleNavigate('/booking-success', { booking: updatedBooking, product: productItem });
     }
   };
 
-  // If browser navigated to /admin, render the standalone Admin Portal directly
+  // If browser navigated to /admin, require verified Admin authentication before rendering AdminPortal
   if (currentPath === '/admin') {
+    if (!adminAuthenticated) {
+      return (
+        <AdminAuthGate
+          onAuthenticated={() => {
+            setAdminAuthenticated(true);
+            setUserRole('admin');
+            showToast('Admin Portal unlocked.');
+          }}
+          onExitToSite={() => handleNavigate('/')}
+        />
+      );
+    }
     return (
       <div className="min-h-screen flex flex-col bg-zinc-950 font-sans text-zinc-900">
         {toastMsg && (
@@ -1362,6 +1535,7 @@ export default function App() {
             getNormalizedItem={getNormalizedItem}
             showToast={showToast}
             onNavigate={handleNavigate}
+            onAdminLogout={handleAdminLogout}
           />
         </main>
       </div>
@@ -1399,7 +1573,7 @@ export default function App() {
       />
 
       {/* Main Container */}
-      <main className="flex-grow w-full max-w-full overflow-x-clip pt-[calc(68px+env(safe-area-inset-top,0px))] lg:pt-20 pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] md:pb-0 flex flex-col">
+      <main className="flex-grow w-full max-w-full overflow-x-clip pt-[calc(68px+env(safe-area-inset-top,0px))] lg:pt-20 pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] md:pb-0 flex flex-col bg-white">
         {/* Path: HOME — Flagship Malaysia B2C Experience & Activities Hub */}
         {currentPath === '/' && (
           <MalaysiaHome
@@ -1596,6 +1770,7 @@ export default function App() {
                 : 8
             }
             stripeGrossUpEnabled={globalSettings.stripeGrossUpEnabled !== false}
+            globalSettings={globalSettings}
             showToast={showToast}
           />
         )}
@@ -1647,6 +1822,54 @@ export default function App() {
         {/* Path: SUCCESS CONFIRMATION VOUCHER */}
         {currentPath === '/booking-success' && (() => {
           const successDispatch = resolveBookingMailDispatch(routeParams.product, globalSettings);
+          const handleRefreshTicket = async (targetBooking: Booking) => {
+            try {
+              const supplierCfg = getMergedSupplierConfig(globalSettings);
+              const res = await fetch('/api/suppliers/booking-details', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  mode: targetBooking.supplierMode || supplierCfg.mode,
+                  bookingId: targetBooking.id,
+                  referenceNumber:
+                    targetBooking.supplierReferenceNumber || targetBooking.supplierBookingRef
+                })
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok || !data?.ok) {
+                showToast(data?.error || 'Ticket PDF is still preparing. Try again shortly.');
+                return;
+              }
+              const updatedTarget: Booking = {
+                ...targetBooking,
+                supplierFulfillmentStatus:
+                  data.fulfillmentStatus || targetBooking.supplierFulfillmentStatus,
+                supplierReferenceNumber:
+                  data.supplierReferenceNumber || targetBooking.supplierReferenceNumber,
+                supplierBookingRef: data.supplierBookingRef || targetBooking.supplierBookingRef,
+                supplierVoucherCode: data.supplierVoucherCode || targetBooking.supplierVoucherCode,
+                supplierVoucherUrl:
+                  data.supplierTicketPdfUrl || data.supplierVoucherUrl || targetBooking.supplierVoucherUrl,
+                supplierTicketPdfUrl:
+                  data.supplierTicketPdfUrl || data.supplierVoucherUrl || targetBooking.supplierTicketPdfUrl,
+                supplierQrData: data.supplierQrData || targetBooking.supplierQrData,
+                supplierWebhookUpdatedAt: data.webhookUpdatedAt || new Date().toISOString()
+              };
+              setBookings((prev) =>
+                prev.map((b) => (b.id === updatedTarget.id ? updatedTarget : b))
+              );
+              setRouteParams((prev: any) =>
+                prev?.booking?.id === updatedTarget.id ? { ...prev, booking: updatedTarget } : prev
+              );
+              showToast(
+                updatedTarget.supplierFulfillmentStatus === 'ISSUED'
+                  ? 'Official GlobalTix Ticket PDF is ready!'
+                  : 'Ticket status refreshed.'
+              );
+            } catch {
+              showToast('Could not reach GlobalTix status endpoint right now.');
+            }
+          };
           return (
             <BookingSuccess
               booking={routeParams.booking}
@@ -1660,6 +1883,7 @@ export default function App() {
               bankAccountName={globalSettings.bankAccountName}
               bankPartner={globalSettings.bankPartner}
               bankAccountNumber={globalSettings.bankAccountNumber}
+              onRefreshSupplierTicket={handleRefreshTicket}
               onNavigate={handleNavigate}
             />
           );
@@ -1683,6 +1907,51 @@ export default function App() {
             initialBookingId={routeParams?.bookingId}
             autoOpenStripe={Boolean(routeParams?.autoOpenStripe)}
             onPayUnlockedBooking={handlePayUnlockedBooking}
+            onRefreshSupplierTicket={async (targetBooking: Booking) => {
+              try {
+                const supplierCfg = getMergedSupplierConfig(globalSettings);
+                const res = await fetch('/api/suppliers/booking-details', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    mode: targetBooking.supplierMode || supplierCfg.mode,
+                    bookingId: targetBooking.id,
+                    referenceNumber:
+                      targetBooking.supplierReferenceNumber || targetBooking.supplierBookingRef
+                  })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data?.ok) {
+                  showToast(data?.error || 'Ticket PDF is still preparing.');
+                  return;
+                }
+                const updatedTarget: Booking = {
+                  ...targetBooking,
+                  supplierFulfillmentStatus:
+                    data.fulfillmentStatus || targetBooking.supplierFulfillmentStatus,
+                  supplierReferenceNumber:
+                    data.supplierReferenceNumber || targetBooking.supplierReferenceNumber,
+                  supplierBookingRef: data.supplierBookingRef || targetBooking.supplierBookingRef,
+                  supplierVoucherCode: data.supplierVoucherCode || targetBooking.supplierVoucherCode,
+                  supplierVoucherUrl:
+                    data.supplierTicketPdfUrl || data.supplierVoucherUrl || targetBooking.supplierVoucherUrl,
+                  supplierTicketPdfUrl:
+                    data.supplierTicketPdfUrl || data.supplierVoucherUrl || targetBooking.supplierTicketPdfUrl,
+                  supplierQrData: data.supplierQrData || targetBooking.supplierQrData,
+                  supplierWebhookUpdatedAt: data.webhookUpdatedAt || new Date().toISOString()
+                };
+                setBookings((prev) =>
+                  prev.map((b) => (b.id === updatedTarget.id ? updatedTarget : b))
+                );
+                showToast(
+                  updatedTarget.supplierFulfillmentStatus === 'ISSUED'
+                    ? 'Official GlobalTix Ticket PDF is ready!'
+                    : 'Ticket status updated.'
+                );
+              } catch {
+                showToast('Unable to refresh GlobalTix ticket status right now.');
+              }
+            }}
             onNavigate={handleNavigate}
           />
         )}
@@ -1703,10 +1972,11 @@ export default function App() {
         )}
       </main>
 
-      {/* Footer shortlinks (Strictly no Admin Portal links) */}
+      {/* Editorial Footer */}
       <Footer
         onNavigate={handleNavigate}
         onLoginAs={handleRoleLogin}
+        onRequestLogin={setAuthModalRole}
         logoUrl={globalSettings.logoUrl}
         socialChannels={globalSettings.socialChannels}
       />
