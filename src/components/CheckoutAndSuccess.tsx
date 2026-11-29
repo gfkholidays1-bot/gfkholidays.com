@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Agent,
   Booking,
@@ -40,8 +40,18 @@ import {
   QrCode,
   Clock,
   RefreshCw,
-  XCircle
+  XCircle,
+  Lock,
+  AlertTriangle
 } from 'lucide-react';
+import {
+  ActiveInventoryHold,
+  CHECKOUT_HOLD_DURATION_SECONDS,
+  acquireInventoryHold,
+  formatHoldCountdown,
+  getRemainingHoldMs,
+  releaseInventoryHold
+} from '../lib/inventoryHold';
 
 export interface StripeCheckoutMeta {
   currency: SupportedCurrency;
@@ -61,6 +71,7 @@ export interface StripeCheckoutMeta {
   isHotelAvailabilityRequest?: boolean;
   isAvailabilityInquiry?: boolean;
   supplierQuestionAnswers?: SupplierQuestionAnswer[];
+  activeHold?: ActiveInventoryHold | null;
 }
 
 interface CheckoutFormProps {
@@ -96,10 +107,15 @@ interface CheckoutFormProps {
     phone: string,
     paymentMethod: 'stripe' | 'credit' | 'bank_transfer',
     stripeMeta: StripeCheckoutMeta
-  ) => void | Promise<void>;
+  ) => void | boolean | Promise<void | boolean>;
   onCancel: () => void;
   onOpenFullTerms?: () => void;
   backLabel?: string;
+  activeHold?: ActiveInventoryHold | null;
+  matchedAllotmentId?: string;
+  reportedSpotsLeft?: number;
+  onHoldChange?: (hold: ActiveInventoryHold | null) => void;
+  onTimerExpiredRefresh?: () => void;
   showToast: (msg: string) => void;
 }
 
@@ -130,6 +146,11 @@ export function CheckoutForm({
   onCancel,
   onOpenFullTerms,
   backLabel = 'Back',
+  activeHold: initialActiveHold = null,
+  matchedAllotmentId,
+  reportedSpotsLeft,
+  onHoldChange,
+  onTimerExpiredRefresh,
   showToast
 }: CheckoutFormProps) {
   const {
@@ -162,6 +183,35 @@ export function CheckoutForm({
   const [showTermsModal, setShowTermsModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  // Authoritative 5-minute checkout reservation hold state
+  const [currentHold, setCurrentHold] = useState<ActiveInventoryHold | null>(initialActiveHold);
+  const [remainingMs, setRemainingMs] = useState<number>(() =>
+    getRemainingHoldMs(initialActiveHold)
+  );
+  const [reacquiringHold, setReacquiringHold] = useState(false);
+  const [holdError, setHoldError] = useState<string | null>(null);
+  const [conflictReleaseAt, setConflictReleaseAt] = useState<number | null>(null);
+  const [conflictServerOffsetMs, setConflictServerOffsetMs] = useState<number>(0);
+  const [conflictCountdownMs, setConflictCountdownMs] = useState<number>(0);
+
+  const completedRef = useRef(false);
+  const latestHoldRef = useRef<ActiveInventoryHold | null>(currentHold);
+  const expiredNotifiedRef = useRef(false);
+
+  useEffect(() => {
+    latestHoldRef.current = currentHold;
+  }, [currentHold]);
+
+  useEffect(() => {
+    if (initialActiveHold && initialActiveHold.holdId !== currentHold?.holdId) {
+      setCurrentHold(initialActiveHold);
+      setRemainingMs(getRemainingHoldMs(initialActiveHold));
+      setHoldError(null);
+      setConflictReleaseAt(null);
+      expiredNotifiedRef.current = false;
+    }
+  }, [initialActiveHold]);
+
   useEffect(() => {
     if (!hasCustomCurrencyChoice && detectedCurrency) {
       setPaymentCurrency(detectedCurrency);
@@ -181,6 +231,141 @@ export function CheckoutForm({
   const isInstantVoucher = isSupplierConnected || isInstantVoucherProduct(product);
   const ticketPolicy = getTicketPolicyBadge(product);
   const activityTermsText = (product?.termsAndConditions || '').trim();
+
+  const handleAcquireOrRefreshHold = async (silentToast = false) => {
+    if (!product?.id || !date) return;
+    setReacquiringHold(true);
+    setHoldError(null);
+    setConflictReleaseAt(null);
+    try {
+      const res = await acquireInventoryHold({
+        itemId: String(product.id),
+        itemTitle: productTitle,
+        date,
+        timeSlot: timeSlot || 'Standard Admission Slot',
+        optionName: optionName || '',
+        allotmentId: matchedAllotmentId,
+        quantity: Math.max(1, Number(pax) || 1),
+        reportedSpotsLeft,
+        existingHold: currentHold
+          ? { holdId: currentHold.holdId, holdToken: currentHold.holdToken }
+          : null
+      });
+      if (res.ok && res.hold) {
+        setCurrentHold(res.hold);
+        setRemainingMs(getRemainingHoldMs(res.hold));
+        expiredNotifiedRef.current = false;
+        onHoldChange?.(res.hold);
+        if (!silentToast) {
+          showToast('Fresh 5:00 reservation hold confirmed! Complete payment before the timer ends.');
+        }
+      } else {
+        setCurrentHold(null);
+        setRemainingMs(0);
+        const errMsg = res.error || 'Unable to lock tickets right now.';
+        setHoldError(errMsg);
+        onHoldChange?.(null);
+        if (res.nextReleaseAt) {
+          setConflictReleaseAt(res.nextReleaseAt);
+          setConflictServerOffsetMs(res.serverOffsetMs || 0);
+        }
+        if (!silentToast) {
+          showToast(errMsg);
+        }
+      }
+    } finally {
+      setReacquiringHold(false);
+    }
+  };
+
+  // If user reached checkout without an active hold, automatically lock one on mount
+  useEffect(() => {
+    if (!initialActiveHold && product?.id && date) {
+      handleAcquireOrRefreshHold(true);
+    }
+  }, []);
+
+  // Tick 5-minute checkout timer once per second; when it hits 00:00, reset & refresh checkout so customer starts payment fresh
+  useEffect(() => {
+    if (!currentHold) {
+      setRemainingMs(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const left = getRemainingHoldMs(currentHold);
+      setRemainingMs(left);
+      if (left <= 0 && !expiredNotifiedRef.current && !completedRef.current) {
+        expiredNotifiedRef.current = true;
+        releaseInventoryHold(currentHold);
+        latestHoldRef.current = null;
+        setCurrentHold(null);
+        setFirstName('');
+        setLastName('');
+        setEmail('');
+        setPhone('');
+        setAcceptedTerms(false);
+        onHoldChange?.(null);
+        showToast(
+          'Your 5:00 checkout timer expired. Session refreshed — please select your tickets and complete payment again.'
+        );
+        if (onTimerExpiredRefresh) {
+          onTimerExpiredRefresh();
+        }
+      }
+    };
+    updateRemaining();
+    const timer = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(timer);
+  }, [currentHold]);
+
+  // Tick conflict auto-release countdown if another traveler grabbed the tickets after expiry
+  useEffect(() => {
+    if (!conflictReleaseAt) {
+      setConflictCountdownMs(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, conflictReleaseAt - (Date.now() + conflictServerOffsetMs));
+      setConflictCountdownMs(left);
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [conflictReleaseAt, conflictServerOffsetMs]);
+
+  // Release temporary hold ONLY when the browser tab actually closes (never inside React StrictMode unmount cleanup!)
+  useEffect(() => {
+    const releaseOnPageClose = () => {
+      if (!completedRef.current && latestHoldRef.current && getRemainingHoldMs(latestHoldRef.current) > 0) {
+        releaseInventoryHold(latestHoldRef.current);
+      }
+    };
+    window.addEventListener('beforeunload', releaseOnPageClose);
+    window.addEventListener('pagehide', releaseOnPageClose);
+    return () => {
+      window.removeEventListener('beforeunload', releaseOnPageClose);
+      window.removeEventListener('pagehide', releaseOnPageClose);
+    };
+  }, []);
+
+  const isHoldExpired = Boolean(!reacquiringHold && (!currentHold || remainingMs <= 0));
+  const isHoldUrgent = Boolean(currentHold && remainingMs > 0 && remainingMs <= 90_000);
+  const holdProgressPercent = currentHold
+    ? Math.max(
+        0,
+        Math.min(100, (remainingMs / (CHECKOUT_HOLD_DURATION_SECONDS * 1000)) * 100)
+      )
+    : 0;
+
+  const handleCancelCheckout = () => {
+    if (!completedRef.current && latestHoldRef.current) {
+      releaseInventoryHold(latestHoldRef.current);
+      latestHoldRef.current = null;
+      setCurrentHold(null);
+      onHoldChange?.(null);
+    }
+    onCancel();
+  };
 
   // Resolve mandatory GlobalTix attraction-specific questionList (option-level overrides product-level)
   const supplierQuestions: SupplierQuestionField[] = useMemo(() => {
@@ -339,6 +524,15 @@ export function CheckoutForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (!currentHold || getRemainingHoldMs(currentHold) <= 0) {
+      setRemainingMs(0);
+      showToast(
+        'Your 5-minute ticket reservation timer has expired. Please re-reserve to lock availability before paying.'
+      );
+      return;
+    }
+
     if (!firstName.trim() || !lastName.trim() || !email.trim() || !phone.trim()) {
       showToast('Please fill out all mandatory traveler fields');
       return;
@@ -388,7 +582,7 @@ export function CheckoutForm({
               .filter((a) => a.answer.length > 0)
           : undefined;
 
-      await onConfirm(
+      const confirmResult = await onConfirm(
         leadName,
         email.trim(),
         phone.trim(),
@@ -410,9 +604,13 @@ export function CheckoutForm({
           optionName,
           isHotelAvailabilityRequest: isAvailabilityInquiry,
           isAvailabilityInquiry,
-          supplierQuestionAnswers: compiledQuestionAnswers
+          supplierQuestionAnswers: compiledQuestionAnswers,
+          activeHold: currentHold
         }
       );
+      if (confirmResult !== false) {
+        completedRef.current = true;
+      }
     } finally {
       setSubmitting(false);
     }
@@ -425,7 +623,7 @@ export function CheckoutForm({
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={handleCancelCheckout}
             className="inline-flex items-center gap-1 text-xs font-bold text-zinc-600 hover:text-zinc-950 bg-white hover:bg-zinc-100 border border-zinc-200 px-3 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -448,10 +646,144 @@ export function CheckoutForm({
         </span>
       </div>
 
+      {/* Clean 5-Minute Checkout Timer Banner */}
+      {reacquiringHold ? (
+        <div className="mb-4 bg-zinc-50 border border-zinc-200 rounded-2xl px-4 py-3 flex items-center gap-3 text-xs text-zinc-700">
+          <RefreshCw className="w-4 h-4 text-emerald-700 animate-spin shrink-0" />
+          <span className="font-semibold">
+            Starting your 5:00 checkout session...
+          </span>
+        </div>
+      ) : isHoldExpired ? (
+        <div className="mb-5 bg-rose-50 border border-rose-300 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm sm:text-base font-extrabold text-rose-950">
+                  {holdError ? 'Availability Changed' : 'Checkout Timer Expired'}
+                </h2>
+                <span className="font-mono text-xs font-black text-rose-700 bg-white border border-rose-200 px-2.5 py-0.5 rounded-lg tabular-nums">
+                  00:00
+                </span>
+              </div>
+              <p className="text-xs text-rose-900 leading-relaxed">
+                {holdError ||
+                  'Your 5-minute checkout session expired and was refreshed. Start a fresh checkout to proceed with payment.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => handleAcquireOrRefreshHold(false)}
+              className="px-4 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Start Fresh 5:00 Checkout</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelCheckout}
+              className="px-4 py-2 rounded-xl bg-white hover:bg-rose-100 text-rose-900 border border-rose-200 text-xs font-bold cursor-pointer"
+            >
+              Return to Ticket Selection
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div
+          className={`mb-5 rounded-2xl border px-4 py-3 space-y-2 transition-colors ${
+            isHoldUrgent
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              : 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  isHoldUrgent
+                    ? 'bg-amber-200/80 text-amber-900'
+                    : 'bg-emerald-200/70 text-emerald-800'
+                }`}
+              >
+                <Clock className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold leading-tight">
+                  {isHoldUrgent
+                    ? 'Complete your payment before the timer runs out'
+                    : 'Complete your booking within 5 minutes'}
+                </p>
+                <p
+                  className={`text-[11px] leading-snug ${
+                    isHoldUrgent ? 'text-amber-800' : 'text-emerald-800'
+                  }`}
+                >
+                  If the timer expires, this checkout will automatically refresh and you will need to start payment again.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className={`text-[10px] font-bold uppercase tracking-wider hidden sm:inline ${
+                  isHoldUrgent ? 'text-amber-800' : 'text-emerald-700'
+                }`}
+              >
+                Time Left
+              </span>
+              <span
+                className={`font-mono text-sm sm:text-base font-black px-3 py-1 rounded-xl border tabular-nums ${
+                  isHoldUrgent
+                    ? 'bg-white border-amber-300 text-amber-900'
+                    : 'bg-white border-emerald-200 text-emerald-900'
+                }`}
+              >
+                {formatHoldCountdown(remainingMs)}
+              </span>
+            </div>
+          </div>
+          <div
+            className={`w-full h-1.5 rounded-full overflow-hidden ${
+              isHoldUrgent ? 'bg-amber-200/80' : 'bg-emerald-200/70'
+            }`}
+          >
+            <div
+              className={`h-full rounded-full transition-all duration-1000 ease-linear ${
+                isHoldUrgent ? 'bg-amber-600' : 'bg-emerald-600'
+              }`}
+              style={{ width: `${holdProgressPercent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Summary Column */}
         <div className="lg:col-span-5 order-first lg:order-last">
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 lg:sticky lg:top-20 shadow-xs space-y-3">
+            {/* Compact Sticky Hold Countdown inside Order Summary */}
+            <div
+              className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs ${
+                isHoldExpired
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : isHoldUrgent
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-zinc-50 border-zinc-200 text-zinc-700'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 font-bold">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>{isHoldExpired ? 'Hold Expired' : 'Reservation Hold'}</span>
+              </span>
+              <span className="font-mono font-black tabular-nums">
+                {reacquiringHold ? '...' : isHoldExpired ? '00:00' : formatHoldCountdown(remainingMs)}
+              </span>
+            </div>
+
             <div className="border-b border-zinc-100 pb-3 space-y-1">
               <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide text-emerald-700">
                 <span>{product?.category || 'Malaysia Experience'}</span>
@@ -996,16 +1328,20 @@ export function CheckoutForm({
             {/* Confirm Action */}
             <button
               type="submit"
-              disabled={submitting || !acceptedTerms}
+              disabled={submitting || !acceptedTerms || isHoldExpired || reacquiringHold}
               className={`w-full ${
                 isAvailabilityInquiry
                   ? 'bg-emerald-700 hover:bg-emerald-800'
                   : 'bg-indigo-600 hover:bg-indigo-700'
-              } disabled:bg-zinc-400 text-white py-3 px-5 rounded-xl font-bold text-sm shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer`}
+              } disabled:bg-zinc-400 text-white py-3 px-5 rounded-xl font-bold text-sm shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer disabled:cursor-not-allowed`}
             >
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>
-                {submitting
+                {isHoldExpired
+                  ? 'Reservation Timer Expired — Re-Reserve Above to Continue'
+                  : reacquiringHold
+                  ? 'Locking Live Inventory...'
+                  : submitting
                   ? isAvailabilityInquiry
                     ? 'Submitting Inquiry...'
                     : 'Processing...'

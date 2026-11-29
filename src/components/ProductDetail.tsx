@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   Star,
@@ -26,6 +26,21 @@ import {
   UtensilsCrossed,
   X
 } from 'lucide-react';
+import {
+  acquireInventoryHold,
+  fetchSlotHoldStatus,
+  SlotHoldStatus
+} from '../lib/inventoryHold';
+import {
+  buildUnifiedTimeSlots,
+  getProductAllotments,
+  UnifiedTimeSlot
+} from '../lib/availabilityEngine';
+import {
+  AvailabilitySidebarCard,
+  AvailableOptionsSection,
+  ProductOptionCardItem
+} from './AvailabilityBookingPanel';
 import {
   extractInclusionsExclusions,
   formatDaysNights,
@@ -72,6 +87,7 @@ interface ProductDetailProps {
   initialOriginCountry?: string;
   initialPax?: number;
   initialDate?: string;
+  initialTab?: 'overview' | 'policies';
   getNormalizedItem: (id: string) => any;
   onNavigate: (path: string, params?: any) => void;
   onBack?: () => void;
@@ -102,6 +118,7 @@ export default function ProductDetail({
   initialOriginCountry = 'India',
   initialPax,
   initialDate,
+  initialTab,
   getNormalizedItem,
   onNavigate,
   onBack,
@@ -130,7 +147,9 @@ export default function ProductDetail({
   const [customTab, setCustomTab] = useState<'stay' | 'addons' | 'transport'>('stay');
   const [activeDayIdx, setActiveDayIdx] = useState(0);
   const [showAllDays, setShowAllDays] = useState(false);
-  const [infoTab, setInfoTab] = useState<'overview' | 'policies'>('overview');
+  const [infoTab, setInfoTab] = useState<'overview' | 'policies'>(
+    initialTab === 'policies' ? 'policies' : 'overview'
+  );
 
   // Customise State
   const [originCountry, setOriginCountry] = useState<string>(() => {
@@ -145,6 +164,9 @@ export default function ProductDetail({
   const [selectedTransportTierId, setSelectedTransportTierId] = useState<
     'shared_included' | 'private_sedan' | 'private_mpv' | 'private_van' | 'luxury_coach'
   >('shared_included');
+  const [selectedLanguage, setSelectedLanguage] = useState('English');
+  const [availabilityChecked, setAvailabilityChecked] = useState(Boolean(initialDate));
+  const optionsSectionRef = useRef<HTMLDivElement | null>(null);
   const [specialRequests, setSpecialRequests] = useState('');
 
   useEffect(() => {
@@ -154,15 +176,27 @@ export default function ProductDetail({
     setCustomTab('stay');
     setActiveDayIdx(0);
     setShowAllDays(false);
-    setInfoTab('overview');
-  }, [pkgId]);
+    setInfoTab(initialTab === 'policies' ? 'policies' : 'overview');
+    setAvailabilityChecked(Boolean(initialDate));
+    if (initialTab === 'policies' && typeof document !== 'undefined') {
+      const timer = setTimeout(() => {
+        document
+          .getElementById('product-info-tabs')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+  }, [pkgId, initialDate, initialTab]);
 
   useEffect(() => {
     if (initialOriginCountry) setOriginCountry(initialOriginCountry);
   }, [initialOriginCountry]);
 
   useEffect(() => {
-    if (initialDate) setTravelDate(initialDate);
+    if (initialDate) {
+      setTravelDate(initialDate);
+      setAvailabilityChecked(true);
+    }
   }, [initialDate]);
 
   useEffect(() => {
@@ -280,7 +314,7 @@ export default function ProductDetail({
 
   const activeAllotments = useMemo(() => {
     if (!product) return [];
-    return allotments.filter((al) => al.itemId === product.id);
+    return getProductAllotments(allotments, product.id);
   }, [allotments, product]);
 
   const slotsForSelectedDate = useMemo(() => {
@@ -293,6 +327,12 @@ export default function ProductDetail({
     today.setDate(today.getDate() + 1);
     return today.toISOString().split('T')[0];
   }, []);
+
+  // Server-authoritative 5-minute reservation hold awareness & concurrency tracking
+  const [slotHoldStatus, setSlotHoldStatus] = useState<SlotHoldStatus | null>(null);
+  const [holdConflictMsg, setHoldConflictMsg] = useState<string | null>(null);
+  const [lockingHold, setLockingHold] = useState(false);
+  const [holdRefreshNonce, setHoldRefreshNonce] = useState(0);
 
   if (!product) {
     return (
@@ -325,6 +365,13 @@ export default function ProductDetail({
   const isPackage = isCompletePackageProduct(product);
   const isHotel = isHotelProduct(product);
   const isTransport = pkgId.startsWith('tr-');
+  const isDining =
+    !isPackage &&
+    !isHotel &&
+    !isTransport &&
+    /rest|dining|tea|buffet|lunch|dinner|cafe/i.test(
+      `${product.category || ''} ${product.id || ''} ${displayTitle}`
+    );
   const needsAvailabilityCheck = requiresAvailabilityCheckFirst(product);
   const isInstantVoucher = isInstantVoucherProduct(product);
   const ticketPolicyBadge = getTicketPolicyBadge(product);
@@ -516,10 +563,327 @@ export default function ProductDetail({
   const handleSelectPresetAllotment = (al: Allotment) => {
     setTravelDate(al.date);
     setSelectedSlot(al.timeSlot);
+    setHoldConflictMsg(null);
     showToast(`Selected slot: ${al.date} at ${al.timeSlot}`);
   };
 
-  const handleBooking = () => {
+  const effectiveTimeSlot = selectedSlot || 'Standard Admission Slot';
+  const effectiveHoldOptionName = isPackage
+    ? `${durationDays}D/${packageNights}N · ${selectedHotelTier.shortLabel}${
+        selectedAddons.length > 0 ? ` + ${selectedAddons.length} Add-on` : ''
+      }`
+    : optionName;
+  const activeMatchedAllotment = useMemo(() => {
+    if (!travelDate || activeAllotments.length === 0) return undefined;
+    const dateAllots = activeAllotments.filter((al) => al.date === travelDate);
+    if (dateAllots.length === 0) return undefined;
+    if (selectedSlot) {
+      return dateAllots.find((al) => al.timeSlot === selectedSlot);
+    }
+    return dateAllots.length === 1 ? dateAllots[0] : undefined;
+  }, [activeAllotments, travelDate, selectedSlot]);
+
+  const reportedLiveSpots =
+    isSupplierTicket && matchedLiveSlot && typeof matchedLiveSlot.spotsLeft === 'number'
+      ? matchedLiveSlot.spotsLeft
+      : undefined;
+
+  // Fetch real-time server hold status whenever date/slot/option changes
+  useEffect(() => {
+    if (!product?.id || !travelDate) {
+      setSlotHoldStatus(null);
+      setHoldConflictMsg(null);
+      return;
+    }
+    let cancelled = false;
+    setHoldConflictMsg(null);
+    fetchSlotHoldStatus({
+      itemId: product.id,
+      date: travelDate,
+      timeSlot: effectiveTimeSlot,
+      optionName: effectiveHoldOptionName,
+      allotmentId: activeMatchedAllotment?.id,
+      reportedSpotsLeft: reportedLiveSpots
+    }).then((status) => {
+      if (cancelled) return;
+      setSlotHoldStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    product?.id,
+    travelDate,
+    effectiveTimeSlot,
+    effectiveHoldOptionName,
+    activeMatchedAllotment?.id,
+    reportedLiveSpots,
+    holdRefreshNonce
+  ]);
+
+  // Listen to real-time SSE hold_update events so concurrent shoppers see locks/releases instantly
+  useEffect(() => {
+    if (typeof window === 'undefined' || !product?.id || !travelDate) return;
+    let source: EventSource | null = null;
+    try {
+      source = new EventSource('/api/cms-stream');
+      source.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(evt.data);
+          if (parsed?.type === 'hold_update' && String(parsed.itemId || '') === String(product.id)) {
+            setHoldRefreshNonce((n) => n + 1);
+          }
+        } catch {
+          // Ignore non-JSON heartbeat payloads
+        }
+      };
+    } catch {
+      // EventSource unsupported fallback: status still refreshes on interaction
+    }
+    return () => {
+      source?.close();
+    };
+  }, [product?.id, travelDate]);
+
+  // Build GYG-style unified option cards merging Manual Allotments + Live Supplier API simultaneously
+  const unifiedOptionCards: ProductOptionCardItem[] = useMemo(() => {
+    const computeCardTotal = (adultUnitMyr: number, childUnitMyr: number) => {
+      const baseSum = adultUnitMyr * adults + childUnitMyr * children;
+      return calculateTripPricing({
+        baseAmountMyr: baseSum,
+        hotelUpgradeMyr: isPackage ? hotelUpgradeMyr : 0,
+        addonsTotalMyr: isPackage ? addonsTotalMyr : 0,
+        transportTotalMyr: isPackage ? transportUpgradeMyr : 0,
+        nights: packageNights,
+        rooms: roomsNeeded,
+        originCountry,
+        isHotelStay: isHotel,
+        includeTaxes: true,
+        paymentMethod: 'stripe',
+        stripeFeePercent,
+        stripeGrossUpEnabled
+      }).grandTotalMyr;
+    };
+
+    const sourceLabel =
+      isSupplierTicket && slotsForSelectedDate.length > 0
+        ? 'API + Manual synced'
+        : isSupplierTicket
+        ? 'Live Supplier API'
+        : slotsForSelectedDate.length > 0
+        ? 'Manual Allotment'
+        : 'Instant Availability';
+
+    const buildCardForPrice = (cfg: {
+      id: string;
+      optionIndex: number;
+      transportKey?: 'car' | 'mpv' | 'van7' | 'van13';
+      title: string;
+      description: string;
+      rawAdultMyr: number;
+      rawChildMyr?: number;
+      isActiveForApiSlots: boolean;
+    }): ProductOptionCardItem => {
+      const adultUnit = isAgent
+        ? Math.round(cfg.rawAdultMyr * (1 - agentCommission / 100))
+        : cfg.rawAdultMyr;
+      const childUnit =
+        cfg.rawChildMyr !== undefined
+          ? isAgent
+            ? Math.round(cfg.rawChildMyr * (1 - agentCommission / 100))
+            : cfg.rawChildMyr
+          : Math.round(adultUnit * 0.75);
+
+      const slots = buildUnifiedTimeSlots({
+        date: travelDate,
+        manualSlotsForDate: slotsForSelectedDate,
+        apiSlots: cfg.isActiveForApiSlots ? liveSupplierAvail.slots : [],
+        isSupplierTicket,
+        apiAvailable: liveSupplierAvail.available,
+        defaultUnitPriceMyr: adultUnit,
+        requestedPax: totalPax,
+        product,
+        userRole,
+        supplierCfg,
+        isHotel,
+        isTransport
+      });
+
+      const availableSlots = slots.filter((s) => s.available);
+      const isSoldOut = availableSlots.length === 0;
+      const bestSlotPrice = availableSlots[0]?.unitPriceMyr || adultUnit;
+      const effectiveAdult = isSupplierTicket && cfg.isActiveForApiSlots ? bestSlotPrice : adultUnit;
+      const effectiveChild = isSupplierTicket ? Math.round(effectiveAdult * 0.75) : childUnit;
+
+      const finiteSpots = availableSlots
+        .filter((s) => s.source !== 'standard')
+        .map((s) => s.spotsLeft);
+      const spotsLeftSummary =
+        finiteSpots.length > 0 ? Math.max(...finiteSpots) : null;
+
+      return {
+        id: cfg.id,
+        optionIndex: cfg.optionIndex,
+        transportKey: cfg.transportKey,
+        title: cfg.title,
+        description: cfg.description,
+        adultPriceMyr: effectiveAdult,
+        childPriceMyr: effectiveChild,
+        totalEstimatedMyr: computeCardTotal(effectiveAdult, effectiveChild),
+        slots,
+        isSoldOut,
+        spotsLeftSummary,
+        sourceLabel
+      };
+    };
+
+    if (isTransport) {
+      const rawVehicles: Array<{
+        key: 'car' | 'mpv' | 'van7' | 'van13';
+        title: string;
+        desc: string;
+        price: number;
+      }> = [
+        { key: 'car', title: 'Private Sedan (1–3 Pax)', desc: 'Air-conditioned private sedan with professional driver & hotel/airport pickup.', price: Number(product.car || 0) },
+        { key: 'mpv', title: 'Private MPV (4–5 Pax)', desc: 'Spacious family MPV with generous luggage space & direct door-to-door transfer.', price: Number(product.mpv || 0) },
+        { key: 'van7', title: 'Executive Van (6–7 Pax)', desc: 'Comfortable tourist van ideal for small groups and family luggage.', price: Number(product.van7 || 0) },
+        { key: 'van13', title: 'Large Group Van (8–13 Pax)', desc: 'High-roof commuter van with dedicated chauffeur and luggage compartment.', price: Number(product.van13 || 0) }
+      ];
+      const vehicles = rawVehicles.filter((v) => v.price > 0);
+
+      return vehicles.map((v, idx) =>
+        buildCardForPrice({
+          id: `veh-${v.key}`,
+          optionIndex: idx,
+          transportKey: v.key,
+          title: v.title,
+          description: v.desc,
+          rawAdultMyr: v.price,
+          rawChildMyr: 0,
+          isActiveForApiSlots: false
+        })
+      );
+    }
+
+    if (Array.isArray(product.ticketCategories) && product.ticketCategories.length > 0) {
+      return product.ticketCategories.map((cat: any, idx: number) => {
+        const effPrice = isSupplierTicket
+          ? resolveEffectiveOptionPrice(cat, product, userRole, agentCommission, supplierCfg)
+          : Number(cat.price || basePrice);
+        return buildCardForPrice({
+          id: `tcat-${idx}`,
+          optionIndex: idx,
+          title: cat.name || `${displayTitle} — Option ${idx + 1}`,
+          description:
+            cat.description ||
+            `Official entry ticket for ${displayTitle}. Instant mobile QR e-voucher with confirmed entry slot.`,
+          rawAdultMyr: effPrice,
+          isActiveForApiSlots: selectedOption === idx || (selectedOption === -1 && idx === 0)
+        });
+      });
+    }
+
+    if (Array.isArray(product.roomCategories) && product.roomCategories.length > 0) {
+      return product.roomCategories.map((room: any, idx: number) =>
+        buildCardForPrice({
+          id: `rcat-${idx}`,
+          optionIndex: idx,
+          title: room.name || `Room Category ${idx + 1}`,
+          description:
+            room.description ||
+            `Verified hotel stay at ${displayTitle} with daily housekeeping & concierge support.`,
+          rawAdultMyr: Number(room.price || basePrice),
+          isActiveForApiSlots: false
+        })
+      );
+    }
+
+    return [
+      buildCardForPrice({
+        id: 'default-standard',
+        optionIndex: -1,
+        title: `${displayTitle} — Standard Admission`,
+        description:
+          product.shortDescription ||
+          product.description ||
+          `Confirmed entry & full local operator support in ${displayLocation}.`,
+        rawAdultMyr: isSupplierTicket
+          ? resolveEffectiveTicketPrice(product, userRole, agentCommission, supplierCfg)
+          : Number(product.base_price || product.price || 0),
+        isActiveForApiSlots: true
+      })
+    ];
+  }, [
+    adults,
+    children,
+    isPackage,
+    hotelUpgradeMyr,
+    addonsTotalMyr,
+    transportUpgradeMyr,
+    packageNights,
+    roomsNeeded,
+    originCountry,
+    isHotel,
+    stripeFeePercent,
+    stripeGrossUpEnabled,
+    isSupplierTicket,
+    slotsForSelectedDate,
+    isAgent,
+    agentCommission,
+    travelDate,
+    liveSupplierAvail.slots,
+    liveSupplierAvail.available,
+    totalPax,
+    product,
+    userRole,
+    supplierCfg,
+    isTransport,
+    selectedOption,
+    displayTitle,
+    displayLocation,
+    basePrice
+  ]);
+
+  // Auto-select first available time slot when date changes so customers never hit a missing-slot snag
+  useEffect(() => {
+    if (!travelDate || unifiedOptionCards.length === 0) return;
+    const activeCard =
+      unifiedOptionCards.find((c) =>
+        c.transportKey ? c.transportKey === transportType : c.optionIndex === selectedOption
+      ) || unifiedOptionCards[0];
+    if (!activeCard) return;
+    const availableSlots = activeCard.slots.filter((s) => s.available);
+    if (availableSlots.length === 0) return;
+    const stillValid = availableSlots.some((s) => s.timeSlot === selectedSlot);
+    if (!stillValid) {
+      setSelectedSlot(availableSlots[0].timeSlot);
+    }
+  }, [travelDate, unifiedOptionCards, selectedOption, transportType, selectedSlot]);
+
+  const handleSelectDateFromCalendar = (isoDate: string) => {
+    setTravelDate(isoDate);
+    setSelectedSlot('');
+    setHoldConflictMsg(null);
+    setAvailabilityChecked(true);
+    if (!isPackage) {
+      setTimeout(() => {
+        optionsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+    }
+  };
+
+  const handleCheckAvailabilityAction = () => {
+    setAvailabilityChecked(true);
+    setHoldRefreshNonce((n) => n + 1);
+    setTimeout(() => {
+      optionsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
+
+  const handleBooking = async (override?: {
+    optionCard?: ProductOptionCardItem;
+    slotObj?: UnifiedTimeSlot;
+  }) => {
     if (!travelDate) {
       if (isPackage && pkgStep !== 3) {
         goToPackageStep(3);
@@ -530,25 +894,70 @@ export default function ProductDetail({
       return;
     }
 
-    let matchedAllotmentId: string | undefined;
-    if (activeAllotments.length > 0) {
+    const chosenCard =
+      override?.optionCard ||
+      unifiedOptionCards.find((c) =>
+        c.transportKey ? c.transportKey === transportType : c.optionIndex === selectedOption
+      ) ||
+      unifiedOptionCards[0];
+
+    const chosenSlotObj =
+      override?.slotObj ||
+      chosenCard?.slots.find((s) => s.timeSlot === selectedSlot && s.available) ||
+      chosenCard?.slots.find((s) => s.available);
+
+    const finalTimeSlot =
+      chosenSlotObj?.timeSlot || selectedSlot || 'Standard Admission Slot';
+
+    let matchedAllotmentId: string | undefined = chosenSlotObj?.allotmentId;
+    if (!matchedAllotmentId && activeAllotments.length > 0) {
       const dateAllotments = activeAllotments.filter((al) => al.date === travelDate);
       if (dateAllotments.length > 0) {
-        if (!selectedSlot) {
-          showToast('Please select one of the available time slots for this date');
-          return;
-        }
-        const selectedAllotmentObj = dateAllotments.find((al) => al.timeSlot === selectedSlot);
+        const selectedAllotmentObj =
+          dateAllotments.find((al) => al.timeSlot === finalTimeSlot) ||
+          (dateAllotments.length === 1 ? dateAllotments[0] : undefined);
         if (selectedAllotmentObj) {
           const spotsLeft = selectedAllotmentObj.totalSlots - selectedAllotmentObj.bookedSlots;
           if (totalPax > spotsLeft) {
-            showToast(`Only ${spotsLeft} spots are left for this slot. Adjust your travelers count.`);
+            showToast(
+              `Only ${spotsLeft} spots are left for this slot. Adjust your travelers count or pick another time.`
+            );
             return;
           }
           matchedAllotmentId = selectedAllotmentObj.id;
         }
       }
     }
+
+    const finalDisplayPrice = chosenCard?.adultPriceMyr ?? displayPrice;
+    const finalChildPrice = chosenCard?.childPriceMyr ?? childDisplayPrice;
+    const finalBasePaxTotal = finalDisplayPrice * adults + finalChildPrice * children;
+    const finalPricingBreakdown =
+      override?.optionCard
+        ? calculateTripPricing({
+            baseAmountMyr: finalBasePaxTotal,
+            hotelUpgradeMyr,
+            addonsTotalMyr,
+            transportTotalMyr: transportUpgradeMyr,
+            nights: packageNights,
+            rooms: roomsNeeded,
+            originCountry,
+            isHotelStay: isHotel,
+            includeTaxes: true,
+            paymentMethod: 'stripe',
+            stripeFeePercent,
+            stripeGrossUpEnabled
+          })
+        : pricingBreakdown;
+
+    const finalOptionName = isPackage
+      ? effectiveHoldOptionName
+      : override?.optionCard?.title || effectiveHoldOptionName || chosenCard?.title || '';
+
+    const finalReportedSpots =
+      typeof chosenSlotObj?.spotsLeft === 'number' && chosenSlotObj.source !== 'standard'
+        ? chosenSlotObj.spotsLeft
+        : reportedLiveSpots;
 
     const customisations: BookingCustomisations = {
       originCountry,
@@ -562,19 +971,23 @@ export default function ProductDetail({
       transportName: isPackage
         ? selectedTransportOption.label
         : isTransport
-        ? `${optionName} · ${bags} Bags`
+        ? `${finalOptionName} · ${bags} Bags`
         : undefined,
       transportPriceMyr: transportUpgradeMyr,
-      specialRequests: specialRequests.trim() || undefined
+      specialRequests: [
+        selectedLanguage ? `Language: ${selectedLanguage}` : '',
+        specialRequests.trim()
+      ]
+        .filter(Boolean)
+        .join(' · ') || undefined
     };
 
-    const resolvedOptionName = isPackage
-      ? `${durationDays}D/${packageNights}N · ${selectedHotelTier.shortLabel}${
-          selectedAddons.length > 0 ? ` + ${selectedAddons.length} Add-on` : ''
-        }`
-      : optionName;
-
-    if (isSupplierTicket && !liveSupplierAvail.loading && !liveSupplierAvail.available) {
+    if (
+      isSupplierTicket &&
+      slotsForSelectedDate.length === 0 &&
+      !liveSupplierAvail.loading &&
+      !liveSupplierAvail.available
+    ) {
       showToast(
         liveSupplierAvail.reason ||
           'Selected date is closed or sold out at the attraction. Please choose another date.'
@@ -582,19 +995,70 @@ export default function ProductDetail({
       return;
     }
 
+    // Acquire a 5-minute reservation hold before entering checkout
+    setLockingHold(true);
+    setHoldConflictMsg(null);
+    let acquiredHold = null;
+    try {
+      const holdResult = await acquireInventoryHold({
+        itemId: product.id,
+        itemTitle: displayTitle,
+        date: travelDate,
+        timeSlot: finalTimeSlot,
+        optionName: finalOptionName,
+        allotmentId: matchedAllotmentId,
+        quantity: totalPax,
+        reportedSpotsLeft: finalReportedSpots
+      });
+
+      if (!holdResult.ok || !holdResult.hold) {
+        const errMsg = holdResult.error || 'Selected slot is sold out. Please pick another time slot.';
+        setHoldConflictMsg(errMsg);
+        if (holdResult.code === 'INSUFFICIENT_HOLD_CAPACITY') {
+          setSlotHoldStatus((prev) => ({
+            resourceKey: prev?.resourceKey || '',
+            baseCapacity:
+              prev?.baseCapacity ||
+              (holdResult.availableSpots || 0) + (holdResult.heldByOthersQty || 0),
+            capacitySource: prev?.capacitySource || 'default_pool',
+            heldByOthersQty: holdResult.heldByOthersQty ?? prev?.heldByOthersQty ?? 0,
+            activeOtherHolders: holdResult.activeOtherHolders ?? prev?.activeOtherHolders ?? 1,
+            availableSpots: holdResult.availableSpots ?? 0,
+            nextReleaseAt: holdResult.nextReleaseAt ?? null,
+            nextReleaseInSeconds: holdResult.nextReleaseInSeconds ?? null,
+            serverOffsetMs: holdResult.serverOffsetMs
+          }));
+        }
+        showToast(errMsg);
+        return;
+      }
+
+      acquiredHold = holdResult.hold;
+    } finally {
+      setLockingHold(false);
+    }
+
+    const activeCatForQuote =
+      override?.optionCard &&
+      override.optionCard.optionIndex >= 0 &&
+      product.ticketCategories?.[override.optionCard.optionIndex]
+        ? product.ticketCategories[override.optionCard.optionIndex]
+        : chosenTicketCategory;
+
     const supplierQuote =
       isSupplierTicket && product.supplierProductId
         ? {
             supplierProvider: product.supplierProvider,
             supplierProductId: product.supplierProductId,
-            supplierOptionId: chosenTicketCategory?.supplierOptionId || product.supplierOptionId,
+            supplierOptionId: activeCatForQuote?.supplierOptionId || product.supplierOptionId,
             supplierTicketTypeId:
-              chosenTicketCategory?.supplierTicketTypeId || product.supplierTicketTypeId,
+              activeCatForQuote?.supplierTicketTypeId || product.supplierTicketTypeId,
             wholesaleNetUnitMyr:
+              chosenSlotObj?.wholesaleNetMyr ||
               matchedLiveSlot?.wholesaleNetMyr ||
-              chosenTicketCategory?.wholesaleNetMyr ||
+              activeCatForQuote?.wholesaleNetMyr ||
               product.wholesaleNetMyr ||
-              Math.round(displayPrice * 0.8),
+              Math.round(finalDisplayPrice * 0.8),
             dynamicPricingApplied: Boolean(liveSupplierAvail.dynamicPricingApplied),
             mode: supplierCfg.mode
           }
@@ -609,14 +1073,16 @@ export default function ProductDetail({
       originCountry,
       durationDays,
       date: travelDate,
-      timeSlot: selectedSlot || 'Standard Admission Slot',
-      optionName: resolvedOptionName,
-      displayPrice,
-      childDisplayPrice,
+      timeSlot: finalTimeSlot,
+      optionName: finalOptionName,
+      displayPrice: finalDisplayPrice,
+      childDisplayPrice: finalChildPrice,
       customisations,
-      pricingBreakdown,
+      pricingBreakdown: finalPricingBreakdown,
       matchedAllotmentId,
-      total: pricingBreakdown.grandTotalMyr,
+      reportedSpotsLeft: finalReportedSpots,
+      activeHold: acquiredHold,
+      total: finalPricingBreakdown.grandTotalMyr,
       commission: totalDiscount,
       supplierQuote
     });
@@ -1094,7 +1560,7 @@ export default function ProductDetail({
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:items-stretch">
         {/* Main Interactive Stage (Left 8 Columns) */}
         <div className="lg:col-span-8 space-y-5">
           {/* ================================================================= */}
@@ -1203,39 +1669,99 @@ export default function ProductDetail({
                 )}
               </div>
 
-              {/* Options Selector for Hotels / Tickets / Transfers */}
-              {hasOptions && !isTransport && (product.roomCategories || product.ticketCategories) && (
-                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
-                  <h3 className="text-sm font-extrabold text-zinc-950 flex items-center gap-2">
-                    <Check className="w-4 h-4 text-emerald-700" />
-                    <span>Select Option / Category</span>
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {(product.roomCategories || product.ticketCategories).map((opt: any, idx: number) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setSelectedOption(idx)}
-                        className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
-                          selectedOption === idx
-                            ? 'border-emerald-600 bg-emerald-50/50'
-                            : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
-                        }`}
-                      >
-                        <div className="flex justify-between items-start gap-2">
-                          <span className="font-bold text-xs text-zinc-950">{opt.name}</span>
-                          <span className="font-black text-xs text-emerald-700 tabular-nums shrink-0">
-                            {formatPrice(opt.price)}
-                          </span>
-                        </div>
-                        {opt.description && (
-                          <p className="text-[11px] text-zinc-500 mt-1">{opt.description}</p>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              {/* GetYourGuide-Inspired Live Available Options & Time Slots (Dual API + Manual Inventory) */}
+              {!isPackage && travelDate && availabilityChecked && (
+                <AvailableOptionsSection
+                  sectionRef={optionsSectionRef}
+                  travelDate={travelDate}
+                  adults={adults}
+                  childrenCount={children}
+                  language={selectedLanguage}
+                  locationLabel={displayLocation}
+                  policyShortLine={
+                    needsAvailabilityCheck
+                      ? 'Availability confirmed before payment'
+                      : isInstantVoucher || isSupplierTicket
+                      ? 'Instant mobile QR E-Voucher'
+                      : 'Verified local operator confirmation'
+                  }
+                  options={unifiedOptionCards}
+                  selectedOptionIndex={selectedOption}
+                  selectedTransportKey={transportType}
+                  selectedSlot={selectedSlot}
+                  loading={isSupplierTicket && liveSupplierAvail.loading}
+                  lockingHold={lockingHold}
+                  onSelectOption={(opt, defaultSlot) => {
+                    if (opt.transportKey) {
+                      setTransportType(opt.transportKey);
+                    } else {
+                      setSelectedOption(opt.optionIndex);
+                    }
+                    if (defaultSlot) setSelectedSlot(defaultSlot);
+                  }}
+                  onSelectTimeSlot={(opt, slot) => {
+                    if (opt.transportKey) {
+                      setTransportType(opt.transportKey);
+                    } else {
+                      setSelectedOption(opt.optionIndex);
+                    }
+                    setSelectedSlot(slot.timeSlot);
+                  }}
+                  onContinueWithOption={(opt, slotObj) => {
+                    if (opt.transportKey) {
+                      setTransportType(opt.transportKey);
+                    } else {
+                      setSelectedOption(opt.optionIndex);
+                    }
+                    if (slotObj?.timeSlot) setSelectedSlot(slotObj.timeSlot);
+                    handleBooking({ optionCard: opt, slotObj });
+                  }}
+                  formatPrice={formatPrice}
+                />
               )}
+
+              {/* Pre-Date Quick Options Selector for Hotels / Tickets */}
+              {(!travelDate || !availabilityChecked) &&
+                hasOptions &&
+                !isTransport &&
+                (product.roomCategories || product.ticketCategories) && (
+                  <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+                    <h3 className="text-sm font-extrabold text-zinc-950 flex items-center gap-2">
+                      <Check className="w-4 h-4 text-emerald-700" />
+                      <span>
+                        {isHotel
+                          ? 'Available Room Categories'
+                          : isDining
+                          ? 'Available Dining & Table Options'
+                          : 'Available Ticket & Option Tiers'}
+                      </span>
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {(product.roomCategories || product.ticketCategories).map((opt: any, idx: number) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setSelectedOption(idx)}
+                          className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                            selectedOption === idx
+                              ? 'border-emerald-600 bg-emerald-50/50'
+                              : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                          }`}
+                        >
+                          <div className="flex justify-between items-start gap-2">
+                            <span className="font-bold text-xs text-zinc-950">{opt.name}</span>
+                            <span className="font-black text-xs text-emerald-700 tabular-nums shrink-0">
+                              {formatPrice(opt.price)}
+                            </span>
+                          </div>
+                          {opt.description && (
+                            <p className="text-[11px] text-zinc-500 mt-1">{opt.description}</p>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
               {isTransport && (
                 <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
@@ -1457,7 +1983,10 @@ export default function ProductDetail({
               {(() => {
                 const { inclusions, exclusions } = extractInclusionsExclusions(product);
                 return (
-                  <div className="bg-white p-5 sm:p-6 rounded-2xl border border-zinc-200 space-y-4">
+                  <div
+                    id="product-info-tabs"
+                    className="scroll-mt-24 bg-white p-5 sm:p-6 rounded-2xl border border-zinc-200 space-y-4"
+                  >
                     <div className="flex items-center gap-5 border-b border-zinc-100 pb-3 text-xs sm:text-sm font-bold">
                       <button
                         type="button"
@@ -2042,212 +2571,165 @@ export default function ProductDetail({
           )}
         </div>
 
-        {/* Right Sticky Live Summary & Quick Action Sidebar (4 Columns) */}
-        <div className="lg:col-span-4">
-          <div className="bg-white p-5 rounded-2xl shadow-xs border border-zinc-200 lg:sticky lg:top-20 space-y-4">
-            <div className="flex items-baseline justify-between gap-2">
-              <div>
-                <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider block">
-                  Base Rate / Adult
-                </span>
-                <div className="text-2xl font-black text-zinc-950 tracking-tight tabular-nums">
-                  {formatPrice(displayPrice)}
-                </div>
-              </div>
-              {isPackage && (
-                <span className="text-xs font-bold text-emerald-700">
-                  Step {pkgStep} of 3
-                </span>
-              )}
-            </div>
+        {/* Right Sticky Availability & Booking Card (GYG-inspired compact selector + 2-month Green/Red calendar) */}
+        <div className="lg:col-span-4 lg:self-stretch">
+          <AvailabilitySidebarCard
+            baseAdultPriceMyr={displayPrice}
+            childPriceMyr={childDisplayPrice}
+            adults={adults}
+            childrenCount={children}
+            infants={infants}
+            onChangeAdults={setAdults}
+            onChangeChildren={setChildren}
+            onChangeInfants={setInfants}
+            travelDate={travelDate}
+            tomorrowStr={tomorrowStr}
+            onSelectDate={handleSelectDateFromCalendar}
+            language={selectedLanguage}
+            onChangeLanguage={setSelectedLanguage}
+            originCountry={originCountry}
+            onChangeOriginCountry={setOriginCountry}
+            productAllotments={activeAllotments}
+            isSupplierTicket={isSupplierTicket}
+            needsAvailabilityCheck={needsAvailabilityCheck}
+            liveSupplierLoading={liveSupplierAvail.loading}
+            liveSupplierAvailable={
+              liveSupplierAvail.available || slotsForSelectedDate.length > 0
+            }
+            availabilityChecked={availabilityChecked}
+            onCheckAvailability={handleCheckAvailabilityAction}
+            onDirectCheckout={() => handleBooking()}
+            lockingHold={lockingHold}
+            holdConflictMsg={holdConflictMsg}
+            onRefreshHold={() => {
+              setHoldConflictMsg(null);
+              setHoldRefreshNonce((n) => n + 1);
+            }}
+            policyTitle={
+              needsAvailabilityCheck
+                ? 'Verified before charging'
+                : isInstantVoucher || isSupplierTicket
+                ? 'Instant mobile E-Voucher'
+                : 'Guaranteed local support'
+            }
+            policySubtitle={
+              needsAvailabilityCheck
+                ? 'RM 0 upfront — we verify live availability before sending payment link.'
+                : 'Confirmed digital voucher delivered to your email & WhatsApp right after checkout.'
+            }
+            onViewPolicy={() => onNavigate('/terms')}
+            formatPrice={formatPrice}
+            isPackage={isPackage}
+            pkgStep={pkgStep}
+            onNextPackageStep={() => goToPackageStep((pkgStep + 1) as 2 | 3)}
+            selectedOptionLabel={optionName || (isPackage ? selectedHotelTier.shortLabel : '')}
+            selectedSlot={selectedSlot}
+            unitLabel={
+              isHotel ? 'per room / night' : isTransport ? 'per vehicle' : 'per person'
+            }
+            priceBreakdownSlot={
+              <>
+                {isAgent && (
+                  <div className="bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs">
+                    <span className="font-bold text-indigo-800 inline-flex items-center gap-1.5">
+                      <Briefcase className="w-3.5 h-3.5" /> B2B Net Margin
+                    </span>
+                    <span className="font-extrabold text-emerald-700 tabular-nums">
+                      +RM {b2bDiscount} / pax
+                    </span>
+                  </div>
+                )}
 
-            {isAgent && (
-              <div className="bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs">
-                <span className="font-bold text-indigo-800 inline-flex items-center gap-1.5">
-                  <Briefcase className="w-3.5 h-3.5" /> B2B Net Margin
-                </span>
-                <span className="font-extrabold text-emerald-700 tabular-nums">
-                  +RM {b2bDiscount} / pax
-                </span>
-              </div>
-            )}
+                {isPackage && (
+                  <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-zinc-500">Hotel Tier</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomTab('stay');
+                          goToPackageStep(2);
+                        }}
+                        className="font-bold text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        {selectedHotelTier.shortLabel}
+                      </button>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-zinc-500">Add-Ons &amp; Ride</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomTab('addons');
+                          goToPackageStep(2);
+                        }}
+                        className="font-bold text-zinc-900 hover:text-emerald-700 cursor-pointer"
+                      >
+                        {selectedAddons.length} passes · {selectedTransportOption.label.split(' ')[0]}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-            {/* For Non-Packages, render compact Date & Travelers directly here */}
-            {!isPackage && renderDateAndTravelers(true)}
-
-            {/* For Packages, render compact summary of current selections */}
-            {isPackage && (
-              <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-zinc-500">Departure</span>
-                  <button
-                    type="button"
-                    onClick={() => goToPackageStep(3)}
-                    className="font-bold text-zinc-900 hover:text-emerald-700 cursor-pointer tabular-nums"
-                  >
-                    {travelDate || 'Select date →'}
-                  </button>
+                {(Boolean(travelDate) || isPackage) && renderPriceBreakdown()}
+              </>
+            }
+            extraFooterSlot={
+              pkgId.startsWith('tk-') &&
+              Boolean(product?.marketplaceEnabled || product?.trending) ? (
+                <div className="pt-3 border-t border-zinc-100 space-y-2">
+                  <div className="text-[11px] font-bold text-emerald-700 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>Also Available on Marketplace</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <a
+                      href={
+                        product.getyourguideUrl ||
+                        `https://www.getyourguide.com/s/?q=${encodeURIComponent(
+                          `${product.title || product.name || 'Malaysia'} Malaysia`
+                        )}`
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="py-1.5 px-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[10px] font-bold inline-flex items-center justify-center gap-1"
+                    >
+                      <span className="truncate">GYG</span>
+                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                    </a>
+                    <a
+                      href={
+                        product.viatorUrl ||
+                        `https://www.viator.com/searchResults/all?text=${encodeURIComponent(
+                          `${product.title || product.name || 'Malaysia'} Malaysia`
+                        )}`
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="py-1.5 px-2 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-[#34E0A1] text-[10px] font-bold inline-flex items-center justify-center gap-1"
+                    >
+                      <span className="truncate">Viator</span>
+                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                    </a>
+                    <a
+                      href={
+                        product.tripadvisorUrl ||
+                        `https://www.tripadvisor.com/Search?q=${encodeURIComponent(
+                          `${product.title || product.name || 'Malaysia'} Malaysia`
+                        )}`
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="py-1.5 px-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-[#34E0A1] text-[10px] font-bold inline-flex items-center justify-center gap-1"
+                    >
+                      <span className="truncate">TripAdv</span>
+                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                    </a>
+                  </div>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-zinc-500">Travelers</span>
-                  <button
-                    type="button"
-                    onClick={() => goToPackageStep(3)}
-                    className="font-bold text-zinc-900 hover:text-emerald-700 cursor-pointer tabular-nums"
-                  >
-                    {adults}A{children > 0 ? `, ${children}C` : ''}{infants > 0 ? `, ${infants}I` : ''} · {roomsNeeded}R
-                  </button>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-zinc-500">Hotel Tier</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomTab('stay');
-                      goToPackageStep(2);
-                    }}
-                    className="font-bold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    {selectedHotelTier.shortLabel}
-                  </button>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-zinc-500">Add-Ons &amp; Ride</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomTab('addons');
-                      goToPackageStep(2);
-                    }}
-                    className="font-bold text-zinc-900 hover:text-emerald-700 cursor-pointer"
-                  >
-                    {selectedAddons.length} passes · {selectedTransportOption.label.split(' ')[0]}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {renderPriceBreakdown()}
-
-            {/* Context-Aware Action Button */}
-            {isPackage && pkgStep < 3 ? (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => goToPackageStep((pkgStep + 1) as 2 | 3)}
-                  className="w-full bg-emerald-700 hover:bg-emerald-800 text-white py-3.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer"
-                >
-                  <span>
-                    {pkgStep === 1 ? 'Step 2: Customise Hotel & Passes' : 'Step 3: Pick Dates & Review'}
-                  </span>
-                  <ArrowRight className="w-4 h-4 shrink-0" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleBooking}
-                  className="w-full py-2 text-xs font-bold text-zinc-500 hover:text-zinc-950 cursor-pointer"
-                >
-                  Skip Customisation → Direct Checkout
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={
-                  isSupplierTicket &&
-                  Boolean(travelDate) &&
-                  (liveSupplierAvail.loading || !liveSupplierAvail.available)
-                }
-                onClick={handleBooking}
-                className="w-full bg-zinc-950 hover:bg-zinc-800 disabled:bg-zinc-300 disabled:text-zinc-500 text-white py-3.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer disabled:cursor-not-allowed"
-              >
-                <span>
-                  {isSupplierTicket && travelDate && !liveSupplierAvail.loading && !liveSupplierAvail.available
-                    ? 'Selected Date Unavailable'
-                    : isAgent
-                    ? 'Secure B2B Allocation'
-                    : needsAvailabilityCheck && !isSupplierTicket
-                    ? 'Check Availability (RM 0 Now)'
-                    : isInstantVoucher || isSupplierTicket
-                    ? 'Proceed to Instant E-Voucher'
-                    : isPackage
-                    ? 'Proceed to Pay & Deposit Options'
-                    : 'Proceed to Payment Options'}
-                </span>
-                <ArrowRight className="w-4 h-4 shrink-0" />
-              </button>
-            )}
-
-            {/* Policy note link */}
-            <div className="text-[11px] text-zinc-500 flex items-center justify-between pt-1">
-              <span>
-                {needsAvailabilityCheck
-                  ? 'Availability verified first'
-                  : 'Strict No-Cancellation Policy'}
-              </span>
-              <button
-                type="button"
-                onClick={() => onNavigate('/terms')}
-                className="font-bold text-emerald-700 hover:underline cursor-pointer"
-              >
-                View Policy
-              </button>
-            </div>
-
-            {/* Official Marketplace Options for Trending Attraction Tickets */}
-            {pkgId.startsWith('tk-') && Boolean(product?.marketplaceEnabled || product?.trending) && (
-              <div className="pt-3 border-t border-zinc-100 space-y-2">
-                <div className="text-[11px] font-bold text-emerald-700 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span>Also Available on Marketplace</span>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <a
-                    href={
-                      product.getyourguideUrl ||
-                      `https://www.getyourguide.com/s/?q=${encodeURIComponent(
-                        `${product.title || product.name || 'Malaysia'} Malaysia`
-                      )}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="py-1.5 px-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[10px] font-bold inline-flex items-center justify-center gap-1"
-                  >
-                    <span className="truncate">GYG</span>
-                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                  </a>
-                  <a
-                    href={
-                      product.viatorUrl ||
-                      `https://www.viator.com/searchResults/all?text=${encodeURIComponent(
-                        `${product.title || product.name || 'Malaysia'} Malaysia`
-                      )}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="py-1.5 px-2 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-[#34E0A1] text-[10px] font-bold inline-flex items-center justify-center gap-1"
-                  >
-                    <span className="truncate">Viator</span>
-                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                  </a>
-                  <a
-                    href={
-                      product.tripadvisorUrl ||
-                      `https://www.tripadvisor.com/Search?q=${encodeURIComponent(
-                        `${product.title || product.name || 'Malaysia'} Malaysia`
-                      )}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="py-1.5 px-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-[#34E0A1] text-[10px] font-bold inline-flex items-center justify-center gap-1"
-                  >
-                    <span className="truncate">TripAdv</span>
-                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                  </a>
-                </div>
-              </div>
-            )}
-          </div>
+              ) : null
+            }
+          />
         </div>
       </div>
     </div>

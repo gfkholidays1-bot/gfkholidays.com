@@ -378,6 +378,17 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "dataUrl", "contentType", "updatedAt"]
+    },
+    "SecurityConfig": {
+      "title": "SecurityConfig",
+      "description": "Admin-only salted slow scrypt credential hash snapshots for Primary Admin and Company Staff accounts (never plaintext passwords)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "payloadJson": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "payloadJson", "updatedAt"]
     }
   },
   "firestore": {
@@ -392,6 +403,7 @@
     "flight_inquiries": { "schema": "FlightInquiry", "description": "Collection of flight fare quote/code requests and non-banking flight inquiries" },
     "settings": { "schema": "Setting", "description": "Collection of global settings and homepage CMS" },
     "email_config": { "schema": "EmailConfig", "description": "Persistent SMTP server credentials and sender identity" },
+    "security_config": { "schema": "SecurityConfig", "description": "Admin-only salted scrypt password hash records for Admin & Company Staff accounts" },
     "cms_snapshots": { "schema": "CmsSnapshot", "description": "Atomic collection snapshot mirrors for instant cross-device sync" },
     "cms_video_chunks": { "schema": "CmsVideoChunk", "description": "Chunked fallback video data for cross-device video playback" },
     "cms_photos": { "schema": "CmsPhoto", "description": "Uploaded catalog photos synced for cross-device display" }

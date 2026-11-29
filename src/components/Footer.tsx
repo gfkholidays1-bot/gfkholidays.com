@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { MapPin, Mail, Phone, ExternalLink } from 'lucide-react';
 import { SocialMediaChannel } from '../types';
+import { FEATURES } from '../config/features';
 
 interface FooterProps {
   onNavigate: (path: string, params?: any) => void;
@@ -189,15 +190,17 @@ export default function Footer({
                   My Bookings &amp; Voucher Center
                 </button>
               </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => (onRequestLogin ? onRequestLogin('agent') : onNavigate('/agent'))}
-                  className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
-                >
-                  B2B Travel Agent Portal
-                </button>
-              </li>
+              {FEATURES.B2B_AGENTS_ENABLED && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => (onRequestLogin ? onRequestLogin('agent') : onNavigate('/agent'))}
+                    className="hover:text-emerald-400 transition-colors text-left cursor-pointer"
+                  >
+                    B2B Travel Agent Portal
+                  </button>
+                </li>
+              )}
               <li>
                 <button
                   type="button"

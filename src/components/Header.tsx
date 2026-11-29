@@ -8,6 +8,7 @@ import {
   SupportedCurrency
 } from '../lib/currency';
 import { HOME_SECTIONS } from '../lib/homeSections';
+import { FEATURES } from '../config/features';
 
 interface HeaderProps {
   onRequestLogin?: (role: 'customer' | 'agent') => void;
@@ -224,14 +225,16 @@ export default function Header({
             <div className="hidden md:flex items-center gap-2">
               {userRole === 'guest' && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => (onRequestLogin ? onRequestLogin('agent') : handleNavClick('/agent'))}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-bold text-zinc-800 whitespace-nowrap cursor-pointer transition-colors"
-                  >
-                    <Briefcase className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>B2B Agent</span>
-                  </button>
+                  {FEATURES.B2B_AGENTS_ENABLED && (
+                    <button
+                      type="button"
+                      onClick={() => (onRequestLogin ? onRequestLogin('agent') : handleNavClick('/agent'))}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-bold text-zinc-800 whitespace-nowrap cursor-pointer transition-colors"
+                    >
+                      <Briefcase className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>B2B Agent</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => (onRequestLogin ? onRequestLogin('customer') : handleNavClick('/my-bookings'))}
@@ -264,7 +267,7 @@ export default function Header({
                 </>
               )}
 
-              {userRole === 'agent' && (
+              {FEATURES.B2B_AGENTS_ENABLED && userRole === 'agent' && (
                 <>
                   <button
                     type="button"
@@ -365,20 +368,22 @@ export default function Header({
                   >
                     Customer Sign In
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      if (onRequestLogin) onRequestLogin('agent');
-                    }}
-                    className="flex-1 py-2.5 px-4 rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-900 text-xs font-bold cursor-pointer"
-                  >
-                    B2B Agent Login
-                  </button>
+                  {FEATURES.B2B_AGENTS_ENABLED && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        if (onRequestLogin) onRequestLogin('agent');
+                      }}
+                      className="flex-1 py-2.5 px-4 rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-900 text-xs font-bold cursor-pointer"
+                    >
+                      B2B Agent Login
+                    </button>
+                  )}
                 </>
               ) : (
                 <>
-                  {userRole === 'agent' && (
+                  {FEATURES.B2B_AGENTS_ENABLED && userRole === 'agent' && (
                     <button
                       type="button"
                       onClick={() => handleNavClick('/agent')}

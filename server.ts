@@ -15,6 +15,20 @@ import {
   requireAdminAuth,
   sanitizeSettingsForPublic
 } from './server/lib/adminAuth';
+import {
+  getEffectiveRequestHost,
+  registerCsrfRoutes,
+  requireCsrfProtection
+} from './server/lib/csrfProtection';
+import {
+  HoldBroadcastEvent,
+  buildResourceKey,
+  commitInventorySlot,
+  registerInventoryHoldRoutes,
+  rollbackInventoryCommit,
+  runWithResourceLock,
+  validateActiveHold
+} from './server/lib/inventoryHolds';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -160,7 +174,8 @@ function toFirestoreFieldValue(val: any): any {
 async function saveFirestoreDocOnServer(
   collectionName: string,
   docId: string,
-  payload: Record<string, any>
+  payload: Record<string, any>,
+  firebaseIdToken?: string
 ): Promise<{ ok: boolean; error?: string }> {
   const { baseUrl, apiKey } = getFirestoreBaseUrl();
   const docUrl = `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
@@ -173,10 +188,16 @@ async function saveFirestoreDocOnServer(
     }
   }
 
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const safeToken = String(firebaseIdToken || '').trim();
+  if (safeToken && safeToken.length < 8192 && !/[\r\n]/.test(safeToken)) {
+    headers.Authorization = `Bearer ${safeToken}`;
+  }
+
   try {
     const res = await fetch(`${docUrl}${keyParam}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ fields })
     });
     if (!res.ok) {
@@ -433,6 +454,9 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  // Respect X-Forwarded-Proto & X-Forwarded-Host behind Cloud Run / AI Studio reverse proxy
+  app.set('trust proxy', 1);
+
   app.use(express.json({ limit: '50mb' }));
 
   const isAllowedOrigin = (rawOrigin: string, reqHost?: string): boolean => {
@@ -455,9 +479,9 @@ async function startServer() {
         (Boolean(appHost) && host === appHost) ||
         host === 'localhost' ||
         host === '127.0.0.1' ||
-        host.endsWith('.run.app') ||
+        host === 'gfkholidays.com' ||
         host.endsWith('.gfkholidays.com') ||
-        host.endsWith('.aistudio.google.com')
+        host === 'aistudio.google.com'
       );
     } catch {
       return false;
@@ -470,14 +494,16 @@ async function startServer() {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
 
     const origin = String(req.headers.origin || '').trim();
-    if (origin && isAllowedOrigin(origin, req.headers.host)) {
+    const effectiveHost = getEffectiveRequestHost(req);
+    if (origin && isAllowedOrigin(origin, effectiveHost)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, Range, X-Video-Type, X-Video-Name'
+      'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, X-Hold-Token, X-Firebase-Auth, Range, X-Video-Type, X-Video-Name'
     );
     res.setHeader(
       'Access-Control-Expose-Headers',
@@ -488,6 +514,25 @@ async function startServer() {
     }
     next();
   });
+
+  // Session-cookie CSRF token issuer + server-side CSRF validation for all state-changing /api routes
+  registerCsrfRoutes(app);
+  app.use(
+    '/api',
+    requireCsrfProtection({
+      isAllowedOrigin,
+      exemptPaths: [
+        '/api/webhooks/globaltix',
+        '/api/suppliers/availability',
+        '/api/suppliers/booking-details',
+        '/api/holds/acquire',
+        '/api/holds/verify',
+        '/api/holds/complete',
+        '/api/holds/release',
+        '/api/stripe-cancel-release'
+      ]
+    })
+  );
 
   const sseClients = new Set<express.Response>();
   const PRIVATE_CMS_COLLECTIONS = new Set(['agents', 'bookings', 'flight_inquiries']);
@@ -510,6 +555,20 @@ async function startServer() {
       collection,
       data: safeData,
       updatedAt: entry.updatedAt
+    })}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(payload);
+      } catch (_e) {
+        sseClients.delete(client);
+      }
+    }
+  };
+
+  const broadcastHoldUpdate = (event: HoldBroadcastEvent) => {
+    const payload = `data: ${JSON.stringify({
+      type: 'hold_update',
+      ...event
     })}\n\n`;
     for (const client of sseClients) {
       try {
@@ -980,13 +1039,19 @@ async function startServer() {
       }
 
       // Persist in Firestore cms_photos so image survives container redeploys
-      await saveFirestoreDocOnServer('cms_photos', key, {
-        id: key,
-        dataUrl,
-        contentType,
-        fileName,
-        updatedAt: version
-      }).catch(() => {});
+      const firebaseIdToken = String(req.headers['x-firebase-auth'] || '').trim() || undefined;
+      await saveFirestoreDocOnServer(
+        'cms_photos',
+        key,
+        {
+          id: key,
+          dataUrl,
+          contentType,
+          fileName,
+          updatedAt: version
+        },
+        firebaseIdToken
+      ).catch(() => {});
 
       return res.json({
         ok: true,
@@ -1779,13 +1844,31 @@ async function startServer() {
   registerAdminAuthRoutes(app, {
     dataDir: DATA_DIR,
     getFirebaseApiKey: () => getServerFirebaseConfig().apiKey,
+    getFirestoreBaseUrl: () => getFirestoreBaseUrl(),
     getAgents: () => (Array.isArray(store.collections['agents']?.data) ? store.collections['agents'].data : [])
+  });
+
+  // Server-authoritative 5-minute checkout reservation holds & concurrent access protection
+  registerInventoryHoldRoutes(app, {
+    getCollections: () => store.collections,
+    broadcastHoldUpdate
   });
 
   // Modular Domain Route Registrars (see /server/routes/*)
   registerFxGeoRoutes(app);
-  registerStripeRoutes(app, PORT);
-  registerSupplierRoutes(app);
+  registerStripeRoutes(app, PORT, {
+    validateActiveHold,
+    commitInventorySlot,
+    rollbackInventoryCommit,
+    runWithResourceLock,
+    buildResourceKey
+  });
+  registerSupplierRoutes(app, {
+    commitInventorySlot,
+    rollbackInventoryCommit,
+    runWithResourceLock,
+    buildResourceKey
+  });
   registerSeoRoutes(app, () => store.collections);
 
   if (process.env.NODE_ENV !== 'production') {

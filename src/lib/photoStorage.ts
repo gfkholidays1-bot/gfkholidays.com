@@ -1,6 +1,7 @@
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { getFirebaseStorage, inspectFirebaseStorage } from './firebase';
+import { getFirebaseAuth, getFirebaseStorage, inspectFirebaseStorage } from './firebase';
 import { getAdminAuthHeaders } from './adminSession';
+import { apiFetch } from './csrf';
 
 export interface UploadedPhotoResult {
   url: string;
@@ -72,7 +73,8 @@ export function resolveCatalogGallery(
 export async function compressImageFile(
   file: File,
   maxDimension = 1280,
-  quality = 0.82
+  quality = 0.82,
+  preserveAlpha = false
 ): Promise<{ blob: Blob; dataUrl: string; contentType: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -81,6 +83,14 @@ export async function compressImageFile(
       const src = ev.target?.result as string;
       if (!src) {
         reject(new Error('Empty image data'));
+        return;
+      }
+      if (file.type === 'image/svg+xml') {
+        resolve({
+          blob: file,
+          dataUrl: src,
+          contentType: 'image/svg+xml'
+        });
         return;
       }
       const img = new Image();
@@ -110,8 +120,8 @@ export async function compressImageFile(
         let contentType = 'image/webp';
         let dataUrl = canvas.toDataURL('image/webp', quality);
         if (!dataUrl.startsWith('data:image/webp')) {
-          contentType = 'image/jpeg';
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
+          contentType = preserveAlpha ? 'image/png' : 'image/jpeg';
+          dataUrl = canvas.toDataURL(contentType, quality);
         }
 
         canvas.toBlob(
@@ -119,7 +129,6 @@ export async function compressImageFile(
             if (blob) {
               resolve({ blob, dataUrl, contentType });
             } else {
-              // Construct Blob from dataUrl fallback
               const parts = dataUrl.split(',');
               const bstr = atob(parts[1] || '');
               const u8 = new Uint8Array(bstr.length);
@@ -141,16 +150,41 @@ export async function compressImageFile(
   });
 }
 
+async function getOptionalFirebaseIdToken(): Promise<string | null> {
+  try {
+    const user = getFirebaseAuth().currentUser;
+    if (!user) return null;
+    return await user.getIdToken();
+  } catch {
+    return null;
+  }
+}
+
 export async function uploadCatalogPhoto(
   file: File,
-  scope: 'packages' | 'attractions' | 'tours' | 'hotels' = 'packages'
+  scope: 'packages' | 'attractions' | 'tours' | 'hotels' | 'cms' | 'ota' = 'packages',
+  maxDimension = 1280,
+  preserveAlpha = false
 ): Promise<UploadedPhotoResult> {
-  const { blob, dataUrl, contentType } = await compressImageFile(file, 1280, 0.82);
-  const safeBaseName = file.name
-    .replace(/\.[^/.]+$/, '')
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 32) || 'photo';
-  const ext = contentType === 'image/jpeg' ? 'jpg' : 'webp';
+  const { blob, dataUrl, contentType } = await compressImageFile(
+    file,
+    maxDimension,
+    preserveAlpha ? 0.9 : 0.82,
+    preserveAlpha
+  );
+  const safeBaseName =
+    file.name
+      .replace(/\.[^/.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 32) || 'photo';
+  const ext =
+    contentType === 'image/svg+xml'
+      ? 'svg'
+      : contentType === 'image/png'
+      ? 'png'
+      : contentType === 'image/jpeg'
+      ? 'jpg'
+      : 'webp';
   const key = `${scope}_${Date.now()}_${Math.floor(Math.random() * 1000)}_${safeBaseName}`;
 
   // 1. Try Firebase Storage CDN when bucket is unlocked
@@ -171,11 +205,17 @@ export async function uploadCatalogPhoto(
     }
   }
 
-  // 2. Persist via backend Express + Firestore `cms_photos` (keeps collection docs tiny & survives restarts)
+  // 2. Persist via backend Express (/api/cms-photo/:key -> disk + Firestore cms_photos)
+  // Keeping images outside settings/global avoids Firestore's 1MB single-document size ceiling
   try {
-    const res = await fetch(`/api/cms-photo/${encodeURIComponent(key)}`, {
+    const firebaseToken = await getOptionalFirebaseIdToken();
+    const headers = getAdminAuthHeaders({
+      'Content-Type': 'application/json',
+      ...(firebaseToken ? { 'X-Firebase-Auth': firebaseToken } : {})
+    });
+    const res = await apiFetch(`/api/cms-photo/${encodeURIComponent(key)}`, {
       method: 'POST',
-      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      headers,
       body: JSON.stringify({
         dataUrl,
         contentType,
@@ -192,6 +232,14 @@ export async function uploadCatalogPhoto(
     // Fall through to compact compressed data URL fallback
   }
 
-  // 3. Compact WebP Data URL fallback (typically ~35-85KB)
+  // 3. Compact WebP/PNG Data URL fallback
   return { url: dataUrl, backend: 'data-url' };
+}
+
+export async function uploadCmsPhoto(
+  file: File,
+  scope: 'cms' | 'ota' = 'ota',
+  maxDimension = 440
+): Promise<UploadedPhotoResult> {
+  return uploadCatalogPhoto(file, scope, maxDimension, true);
 }

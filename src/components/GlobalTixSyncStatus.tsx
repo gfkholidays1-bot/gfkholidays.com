@@ -22,6 +22,7 @@ import {
   getMergedSupplierConfig
 } from '../lib/supplierPricing';
 import { getAdminAuthHeaders } from '../lib/adminSession';
+import { apiFetch } from '../lib/csrf';
 
 interface GlobalTixEnvStatus {
   hasBaseUrl: boolean;
@@ -160,7 +161,7 @@ export default function GlobalTixSyncStatus({
   const handleRunSyncNow = async () => {
     setSyncingNow(true);
     try {
-      const res = await fetch('/api/suppliers/sync', {
+      const res = await apiFetch('/api/suppliers/sync', {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -229,7 +230,7 @@ export default function GlobalTixSyncStatus({
 
       if (data.syncLogId) {
         try {
-          await fetch('/api/suppliers/sync-status/counts', {
+          await apiFetch('/api/suppliers/sync-status/counts', {
             method: 'POST',
             headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({

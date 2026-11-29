@@ -17,6 +17,22 @@ import {
   testGlobalTixConnection
 } from '../../src/lib/globaltixAdapter';
 import { requireAdminAuth } from '../lib/adminAuth';
+import type {
+  AtomicCommitParams,
+  AtomicCommitResult
+} from '../lib/inventoryHolds';
+
+export interface SupplierRouteConcurrencyHooks {
+  commitInventorySlot?: (params: AtomicCommitParams) => AtomicCommitResult;
+  rollbackInventoryCommit?: (bookingId: string) => boolean;
+  runWithResourceLock?: <T>(resourceKey: string, task: () => Promise<T>) => Promise<T>;
+  buildResourceKey?: (
+    itemId: string,
+    date: string,
+    timeSlot?: string,
+    optionName?: string
+  ) => string;
+}
 
 const parseSupplierMode = (val: unknown): 'sandbox_test' | 'live_production' =>
   val === 'live_production' ? 'live_production' : 'sandbox_test';
@@ -44,7 +60,10 @@ const parseCountryCodes = (val: unknown): string[] => {
   return cleaned.length > 0 ? cleaned : ['MY'];
 };
 
-export function registerSupplierRoutes(app: express.Express) {
+export function registerSupplierRoutes(
+  app: express.Express,
+  concurrencyHooks: SupplierRouteConcurrencyHooks = {}
+) {
   app.get('/api/suppliers/status', (_req, res) => {
     try {
       const globaltix = getGlobalTixEnvStatus();
@@ -187,6 +206,12 @@ export function registerSupplierRoutes(app: express.Express) {
     try {
       const mode = parseSupplierMode(req.body?.mode);
       const bookingId = String(req.body?.bookingId || '').trim().slice(0, 120);
+      const itemId = String(req.body?.itemId || '').trim().slice(0, 120);
+      const optionName = String(req.body?.optionName || '').trim().slice(0, 120);
+      const reportedSpotsLeft =
+        req.body?.reportedSpotsLeft !== undefined && req.body?.reportedSpotsLeft !== null
+          ? Number(req.body.reportedSpotsLeft)
+          : undefined;
       const supplierProductId = String(req.body?.supplierProductId || '').trim().slice(0, 120);
       const supplierTicketTypeId = req.body?.supplierTicketTypeId
         ? String(req.body.supplierTicketTypeId).trim().slice(0, 120)
@@ -228,25 +253,82 @@ export function registerSupplierRoutes(app: express.Express) {
         return res.status(400).json({ ok: false, error: 'quantity must be between 1 and 50' });
       }
 
-      const result = await createGlobalTixBooking({
-        mode,
-        bookingId,
-        supplierProductId,
-        supplierTicketTypeId,
-        travelDate: travelDate.trim(),
-        timeSlot,
-        quantity,
-        customerName,
-        customerEmail,
-        customerPhone,
-        netUnitMyr,
-        questionAnswers,
-        simulateFailure,
-        simulateAsyncTicket,
-        forceRetry
-      });
+      const lockItemKey = itemId || supplierProductId;
+      const lockOptionKey = optionName || supplierTicketTypeId || '';
+      const resourceKey = concurrencyHooks.buildResourceKey
+        ? concurrencyHooks.buildResourceKey(
+            lockItemKey,
+            travelDate.trim(),
+            timeSlot || 'Standard Admission Slot',
+            lockOptionKey
+          )
+        : `${lockItemKey}::${travelDate.trim()}::${timeSlot || 'standard'}`;
 
-      return res.status(result.ok ? 200 : 502).json(result);
+      // Serialize concurrent Supplier API bookings per ticket slot in strict millisecond FIFO order
+      const executeSerializedSupplierBooking = async () => {
+        let newlyCommitted = false;
+        if (!forceRetry && concurrencyHooks.commitInventorySlot) {
+          const commitRes = concurrencyHooks.commitInventorySlot({
+            bookingId,
+            itemId: lockItemKey,
+            date: travelDate.trim(),
+            timeSlot: timeSlot || 'Standard Admission Slot',
+            optionName: lockOptionKey,
+            quantity,
+            reportedSpotsLeft: Number.isFinite(reportedSpotsLeft) ? reportedSpotsLeft : undefined,
+            source: 'supplier_api',
+            requireActiveHold: false
+          });
+          if (!commitRes.ok) {
+            return {
+              status: commitRes.code === 'PAYMENT_BOUNCED_RACE_CONFLICT' ? 409 : 400,
+              body: {
+                ok: false,
+                bounced: commitRes.code === 'PAYMENT_BOUNCED_RACE_CONFLICT',
+                code: commitRes.code || 'PAYMENT_BOUNCED_RACE_CONFLICT',
+                error:
+                  commitRes.error ||
+                  'Another booking claimed this supplier ticket milliseconds earlier. This request was safely bounced.'
+              }
+            };
+          }
+          newlyCommitted = !commitRes.alreadyCommitted;
+        }
+
+        const result = await createGlobalTixBooking({
+          mode,
+          bookingId,
+          supplierProductId,
+          supplierTicketTypeId,
+          travelDate: travelDate.trim(),
+          timeSlot,
+          quantity,
+          customerName,
+          customerEmail,
+          customerPhone,
+          netUnitMyr,
+          questionAnswers,
+          simulateFailure,
+          simulateAsyncTicket,
+          forceRetry
+        });
+
+        // If upstream supplier API rejected issuance, immediately release our newly-acquired slot commit
+        if (!result.ok && newlyCommitted && concurrencyHooks.rollbackInventoryCommit) {
+          concurrencyHooks.rollbackInventoryCommit(bookingId);
+        }
+
+        return {
+          status: result.ok ? 200 : 502,
+          body: result
+        };
+      };
+
+      const outcome = concurrencyHooks.runWithResourceLock
+        ? await concurrencyHooks.runWithResourceLock(resourceKey, executeSerializedSupplierBooking)
+        : await executeSerializedSupplierBooking();
+
+      return res.status(outcome.status).json(outcome.body);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || 'Supplier booking issuance failed' });
     }

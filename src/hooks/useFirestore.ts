@@ -24,6 +24,7 @@ import {
   hasActiveAdminToken,
   subscribeAdminSession
 } from '../lib/adminSession';
+import { apiFetch } from '../lib/csrf';
 
 export enum OperationType {
   CREATE = 'create',
@@ -370,7 +371,7 @@ export async function pushCollectionToServer(
 ) {
   if (typeof window === 'undefined' || cmsBackendAvailable === false) return;
   try {
-    const res = await fetch(`/api/cms/${collectionName}`, {
+    const res = await apiFetch(`/api/cms/${collectionName}`, {
       method: 'POST',
       headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ data, updatedAt }),
@@ -471,15 +472,31 @@ async function writeDocsToFirestoreRest(
   deletedIds: string[],
   fullCollection: any[],
   now: number
-): Promise<{ ok: boolean; quotaExceeded: boolean }> {
+): Promise<{ ok: boolean; quotaExceeded: boolean; payloadTooLarge?: boolean }> {
   if (changedItems.length === 0 && deletedIds.length === 0) {
     return { ok: true, quotaExceeded: false };
   }
   const baseUrl = getFirestoreRestBaseUrl();
   const apiKey = getActiveFirebaseConfig().apiKey;
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+
+  let authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const user = getFirebaseAuth().currentUser;
+    if (user) {
+      const idToken = await user.getIdToken();
+      if (idToken) {
+        authHeaders = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        };
+      }
+    }
+  } catch (_e) {}
+
   let allOk = true;
   let quotaExceeded = false;
+  let payloadTooLarge = false;
 
   for (const item of changedItems) {
     if (!item?.id) continue;
@@ -491,19 +508,32 @@ async function writeDocsToFirestoreRest(
       }
     }
 
+    const bodyStr = JSON.stringify({ fields });
+    if (bodyStr.length > 980000) {
+      payloadTooLarge = true;
+      allOk = false;
+      continue;
+    }
+
     try {
       const res = await fetch(
         `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(item.id)}${keyParam}`,
         {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields })
+          headers: authHeaders,
+          body: bodyStr
         }
       );
       if (res.status === 429) {
         quotaExceeded = true;
         allOk = false;
       } else if (!res.ok) {
+        if (res.status === 400) {
+          const text = await res.text().catch(() => '');
+          if (text.toLowerCase().includes('size') || text.toLowerCase().includes('exceed')) {
+            payloadTooLarge = true;
+          }
+        }
         allOk = false;
       }
     } catch (_e) {
@@ -515,7 +545,10 @@ async function writeDocsToFirestoreRest(
     try {
       const res = await fetch(
         `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(delId)}${keyParam}`,
-        { method: 'DELETE' }
+        {
+          method: 'DELETE',
+          headers: authHeaders.Authorization ? { Authorization: authHeaders.Authorization } : undefined
+        }
       );
       if (res.status === 429) {
         quotaExceeded = true;
@@ -534,7 +567,7 @@ async function writeDocsToFirestoreRest(
           `${baseUrl}/cms_snapshots/${encodeURIComponent(collectionName)}${keyParam}`,
           {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders,
             body: JSON.stringify({
               fields: {
                 itemsJson: { stringValue: serialized },
@@ -551,7 +584,7 @@ async function writeDocsToFirestoreRest(
     } catch (_e) {}
   }
 
-  return { ok: allOk, quotaExceeded };
+  return { ok: allOk, quotaExceeded, payloadTooLarge };
 }
 
 function stripTimestampMeta(item: any): any {
@@ -566,6 +599,16 @@ function stripTimestampMeta(item: any): any {
 function getCollectionMaxUpdatedAt(items: any[]): number {
   if (!Array.isArray(items)) return 0;
   return items.reduce((max, item) => Math.max(max, Number(item?._updatedAt) || 0), 0);
+}
+
+function getStoredCollectionUpdatedAt(collectionName: string): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const val = Number(localStorage.getItem(`gfk_updated_at_${collectionName}`) || 0);
+    return Number.isFinite(val) ? val : 0;
+  } catch {
+    return 0;
+  }
 }
 
 export function useFirestoreCollection<T extends { id: string }>(
@@ -650,7 +693,7 @@ export function useFirestoreCollection<T extends { id: string }>(
   const lastLocalWriteAtRef = useRef<number>(0);
 
   const applyIncomingState = useCallback(
-    (rawItems: any[], source: string) => {
+    (rawItems: any[], source: string, explicitIncomingTs?: number) => {
       if (!Array.isArray(rawItems)) return;
       if (rawItems.length === 0 && collectionName === 'settings') return;
 
@@ -662,17 +705,20 @@ export function useFirestoreCollection<T extends { id: string }>(
         return;
       }
 
-      // Guard against stale Express server cache or old static seed overwriting newer local/cloud state
-      const incomingTs = getCollectionMaxUpdatedAt(rawItems);
-      const currentTs = getCollectionMaxUpdatedAt(dataRef.current);
-      if (
-        (source === 'server-api' || source === 'static-seed') &&
-        currentTs > 0 &&
-        incomingTs > 0 &&
-        incomingTs < currentTs
-      ) {
+      // Guard against stale remote/poll/seed snapshots overwriting newer local or Express state
+      const incomingTs = Math.max(
+        getCollectionMaxUpdatedAt(rawItems),
+        Number(explicitIncomingTs) || 0
+      );
+      const currentTs = Math.max(
+        getCollectionMaxUpdatedAt(dataRef.current),
+        getStoredCollectionUpdatedAt(collectionName),
+        lastLocalWriteAtRef.current
+      );
+      const isCrossTabSync = source === 'broadcast-channel' || source === 'localStorage-event';
+      if (!isCrossTabSync && currentTs > 0 && (incomingTs === 0 || incomingTs < currentTs)) {
         console.debug(
-          `[useFirestoreCollection:${collectionName}] (${source}) Ignoring older seed/cache (${incomingTs} < ${currentTs})`
+          `[useFirestoreCollection:${collectionName}] (${source}) Ignoring stale state (${incomingTs} < ${currentTs})`
         );
         return;
       }
@@ -687,6 +733,9 @@ export function useFirestoreCollection<T extends { id: string }>(
       if (typeof window !== 'undefined') {
         try {
           localStorage.setItem(`gfk_cache_${collectionName}`, JSON.stringify(normalized));
+          if (incomingTs > 0) {
+            localStorage.setItem(`gfk_updated_at_${collectionName}`, String(incomingTs));
+          }
           if (collectionName === 'settings') {
             const globalItem = (normalized as any[]).find((i: any) => i.id === 'global');
             if (globalItem) {
@@ -800,45 +849,23 @@ export function useFirestoreCollection<T extends { id: string }>(
     let lastFocusSyncAt = 0;
 
     const syncInitialAndFocus = async () => {
-      if (isWritingRef.current || Date.now() - lastLocalWriteAtRef.current < 3500) {
+      if (isWritingRef.current || Date.now() - lastLocalWriteAtRef.current < 4500) {
         return;
       }
 
-      // A) Always read authoritative Firebase Firestore state first
-      const restDocs = await fetchCollectionFromFirestoreRest(collectionName);
-      if (isMounted && restDocs && (restDocs.length > 0 || collectionName !== 'settings')) {
-        applyIncomingState(restDocs, 'firestore-rest');
-        if (cmsBackendAvailable !== false && hasActiveAdminToken()) {
-          pushCollectionToServer(collectionName, restDocs, Date.now());
-        }
-      }
-
-      // B) Express SSE stream only inside Google AI Studio / localhost dev container
+      // A) Fetch Firebase Firestore REST state & Express CMS state in parallel when backend is available
+      const restPromise = fetchCollectionFromFirestoreRest(collectionName);
+      let serverPayload: { data?: any[]; updatedAt?: number } | null = null;
       if (cmsBackendAvailable !== false) {
         try {
-          const res = await fetch(`/api/cms/${collectionName}`, {
+          const res = await apiFetch(`/api/cms/${collectionName}`, {
             cache: 'no-store',
             headers: getAdminAuthHeaders()
           });
           const contentType = res.headers.get('content-type') || '';
           if (res.ok && contentType.includes('application/json')) {
             cmsBackendAvailable = true;
-            const payload = await res.json();
-            if (
-              isMounted &&
-              (!restDocs || restDocs.length === 0) &&
-              payload &&
-              Array.isArray(payload.data) &&
-              payload.data.length > 0
-            ) {
-              applyIncomingState(payload.data, 'server-api');
-            }
-            subscribeToCmsStream((msg) => {
-              if (msg.collection === collectionName && Array.isArray(msg.data)) {
-                applyIncomingState(msg.data, 'sse-stream');
-              }
-            });
-            return;
+            serverPayload = await res.json();
           } else {
             cmsBackendAvailable = false;
           }
@@ -847,9 +874,45 @@ export function useFirestoreCollection<T extends { id: string }>(
         }
       }
 
+      const restDocs = await restPromise;
+      const restTs = getCollectionMaxUpdatedAt(restDocs || []);
+      const serverDocs =
+        serverPayload && Array.isArray(serverPayload.data) && serverPayload.data.length > 0
+          ? serverPayload.data
+          : null;
+      const serverTs = serverDocs
+        ? Math.max(Number(serverPayload?.updatedAt) || 0, getCollectionMaxUpdatedAt(serverDocs))
+        : 0;
+
+      // Always pick whichever remote source is strictly newer so stale Firestore never clobbers newer Express edits
+      if (serverDocs && serverTs > restTs) {
+        if (isMounted) {
+          applyIncomingState(serverDocs, 'server-api', serverTs);
+        }
+      } else if (restDocs && (restDocs.length > 0 || collectionName !== 'settings')) {
+        if (isMounted) {
+          applyIncomingState(restDocs, 'firestore-rest', restTs);
+        }
+        if (cmsBackendAvailable !== false && hasActiveAdminToken() && restTs > serverTs) {
+          pushCollectionToServer(collectionName, restDocs, restTs || Date.now());
+        }
+      } else if (serverDocs && isMounted) {
+        applyIncomingState(serverDocs, 'server-api', serverTs);
+      }
+
+      if (isMounted && cmsBackendAvailable === true) {
+        subscribeToCmsStream((msg) => {
+          if (msg.collection === collectionName && Array.isArray(msg.data)) {
+            applyIncomingState(msg.data, 'sse-stream', msg.updatedAt);
+          }
+        });
+        return;
+      }
+
       // C) Static build seed fallback ONLY when Firestore AND localStorage are both empty
       if (
         (!restDocs || restDocs.length === 0) &&
+        !serverDocs &&
         !localStorage.getItem(`gfk_cache_${collectionName}`)
       ) {
         try {
@@ -864,7 +927,7 @@ export function useFirestoreCollection<T extends { id: string }>(
               Array.isArray(colEntry.data) &&
               colEntry.data.length > 0
             ) {
-              applyIncomingState(colEntry.data, 'static-seed');
+              applyIncomingState(colEntry.data, 'static-seed', colEntry.updatedAt);
             }
           }
         } catch (_e) {}
@@ -892,11 +955,11 @@ export function useFirestoreCollection<T extends { id: string }>(
       if (
         document.visibilityState === 'visible' &&
         !isWritingRef.current &&
-        Date.now() - lastLocalWriteAtRef.current >= 4000
+        Date.now() - lastLocalWriteAtRef.current >= 4500
       ) {
         fetchCollectionFromFirestoreRest(collectionName).then((docs) => {
           if (isMounted && docs && (docs.length > 0 || collectionName !== 'settings')) {
-            applyIncomingState(docs, 'firestore-poll');
+            applyIncomingState(docs, 'firestore-poll', getCollectionMaxUpdatedAt(docs));
           }
         });
       }
@@ -1151,6 +1214,15 @@ export function useFirestoreCollection<T extends { id: string }>(
           lastLocalWriteAtRef.current = Date.now();
           isWritingRef.current = false;
           emitFirebaseStatus('synced', `Saved ${changedItems.length} item(s) to Firebase Firestore`);
+          return;
+        }
+
+        if (restResult.payloadTooLarge) {
+          isWritingRef.current = false;
+          emitFirebaseStatus(
+            'error',
+            'Document exceeded 1MB Firestore limit. Re-upload photos so they store via lightweight /api/cms-photo URLs.'
+          );
           return;
         }
 

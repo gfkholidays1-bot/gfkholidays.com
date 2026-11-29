@@ -2,7 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { fetchFirestoreDocRest, getFirebaseFirestore } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../hooks/useFirestore';
-import { getAdminAuthHeaders } from '../lib/adminSession';
+import { getAdminAuthHeaders, getAdminProfile } from '../lib/adminSession';
+import { apiFetch } from '../lib/csrf';
+import { FEATURES } from '../config/features';
 import { Package, MapPin, Users, Calendar, Settings, Image as ImageIcon, Plus, Trash2, Shield, Mail, Phone, CreditCard, DollarSign, Clock, CheckCircle, XCircle, Search, Filter, AlertTriangle, FileText, Check, LayoutDashboard, Ticket, Building2, Truck, Box, Package as PackageIcon, Globe, X, Edit, Crop, Plane, RefreshCw, Flame, ArrowRightLeft, Send, Server, Camera, Plug, Activity, Lock } from 'lucide-react';
 import {
   useCurrencyRate,
@@ -58,6 +60,8 @@ import {
 } from './InvoiceStudioModal';
 import SupplierApiHub from './SupplierApiHub';
 import GlobalTixSyncStatus from './GlobalTixSyncStatus';
+import AdminCredentialsPanel from './AdminCredentialsPanel';
+import TeamUsersPanel from './TeamUsersPanel';
 
 export default function AdminPortal({
   settings,
@@ -278,11 +282,56 @@ export default function AdminPortal({
   const [stripeGrossUpEnabled, setStripeGrossUpEnabled] = useState<boolean>(true);
   const [stripePayoutWaitDays, setStripePayoutWaitDays] = useState<number>(30);
   const [cancellationPolicyHeadline, setCancellationPolicyHeadline] = useState<string>('');
+  const [staffProfile, setStaffProfile] = useState<{
+    adminId: string;
+    userId?: string;
+    fullName: string;
+    staffRole: 'super_admin' | 'operations' | 'accounts' | 'catalog';
+    allowedTabs: string[];
+  }>(() => {
+    const cached = getAdminProfile();
+    return (
+      cached || {
+        adminId: 'admin',
+        fullName: 'Admin',
+        staffRole: 'super_admin',
+        allowedTabs: []
+      }
+    );
+  });
+
+  useEffect(() => {
+    let active = true;
+    apiFetch('/api/admin/auth/status', {
+      cache: 'no-store',
+      headers: getAdminAuthHeaders()
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!active || !data?.ok || !data?.authenticated) return;
+        const role = data.staffRole || 'super_admin';
+        const allowed = Array.isArray(data.allowedTabs) ? data.allowedTabs : [];
+        setStaffProfile({
+          adminId: data.adminId || 'admin',
+          userId: data.userId,
+          fullName: data.fullName || data.adminId || 'Admin',
+          staffRole: role,
+          allowedTabs: allowed
+        });
+        if (role !== 'super_admin' && allowed.length > 0 && !allowed.includes(activeTab)) {
+          setActiveTab(allowed[0]);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const fetchServerSmtpConfig = async () => {
     let loadedFromServer = false;
     try {
-      const res = await fetch('/api/smtp-config', {
+      const res = await apiFetch('/api/smtp-config', {
         cache: 'no-store',
         headers: getAdminAuthHeaders()
       });
@@ -362,7 +411,7 @@ export default function AdminPortal({
   const fetchMailLogs = async () => {
     setLoadingMailLogs(true);
     try {
-      const res = await fetch('/api/mail-logs', {
+      const res = await apiFetch('/api/mail-logs', {
         headers: getAdminAuthHeaders()
       });
       if (res.ok) {
@@ -380,7 +429,7 @@ export default function AdminPortal({
 
   const clearMailLogs = async () => {
     try {
-      const res = await fetch('/api/mail-logs', {
+      const res = await apiFetch('/api/mail-logs', {
         method: 'DELETE',
         headers: getAdminAuthHeaders()
       });
@@ -706,7 +755,7 @@ export default function AdminPortal({
       let stripeSessionId: string | undefined = targetBooking.stripeSessionId;
       try {
         if (exactInvoicePayableMyr > 0) {
-          const stripeRes = await fetch('/api/create-stripe-checkout', {
+          const stripeRes = await apiFetch('/api/create-stripe-checkout', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1115,7 +1164,7 @@ export default function AdminPortal({
 
     // 1. Save to Express backend (/api/smtp-config) which also persists to Firestore REST API
     try {
-      const res = await fetch('/api/smtp-config', {
+      const res = await apiFetch('/api/smtp-config', {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -1602,7 +1651,9 @@ export default function AdminPortal({
           </div>
           <div>
             <div className="text-xl font-black text-white tracking-tighter leading-none">GFK ADMIN</div>
-            <div className="text-[10px] font-bold text-zinc-500 mt-1 uppercase tracking-widest">Operations Center</div>
+            <div className="text-[10px] font-bold text-zinc-500 mt-1 uppercase tracking-widest truncate max-w-[165px]">
+              {staffProfile.fullName} · {staffProfile.staffRole === 'super_admin' ? 'Super Admin' : staffProfile.staffRole}
+            </div>
           </div>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-1">
@@ -1615,7 +1666,9 @@ export default function AdminPortal({
             { id: 'hotels', icon: Building2, label: 'Hotel Contracts' },
             { id: 'transport', icon: Globe, label: 'Transport Routes' },
             { id: 'allotments', icon: MapPin, label: 'Allotment Slots' },
-            { id: 'agents', icon: Users, label: 'B2B Agents' },
+            ...(FEATURES.B2B_AGENTS_ENABLED
+              ? [{ id: 'agents', icon: Users, label: 'B2B Agents' }]
+              : []),
             { id: 'currency_fx', icon: RefreshCw, label: 'Currency & FX Buffer' },
             { id: 'accounts_invoices', icon: DollarSign, label: 'Accounts & Invoices' },
             {
@@ -1627,8 +1680,24 @@ export default function AdminPortal({
                   : 'Supplier API Hub'
             },
             { id: 'globaltix_sync_status', icon: Activity, label: 'GlobalTix Sync Status' },
-            { id: 'emails', icon: Mail, label: 'Emails & Layouts' }
-          ].map(t => (
+            { id: 'emails', icon: Mail, label: 'Emails & Layouts' },
+            {
+              id: 'team_access',
+              icon: Shield,
+              label:
+                staffProfile.staffRole === 'super_admin'
+                  ? 'Company Staff & Access'
+                  : 'My Login & Password'
+            }
+          ]
+            .filter(
+              (t) =>
+                t.id === 'team_access' ||
+                staffProfile.staffRole === 'super_admin' ||
+                staffProfile.allowedTabs.length === 0 ||
+                staffProfile.allowedTabs.includes(t.id)
+            )
+            .map(t => (
             <button
               key={t.id}
               onClick={() => setActiveTab(t.id)}
@@ -1740,25 +1809,28 @@ export default function AdminPortal({
             showToast('Select a product, date, and positive slot capacity.');
             return;
           }
+          const matchedChoice = productChoices.find((c) => c.id === selectedPkg);
           const nextAlot = {
             id: `ALOT-${Date.now().toString(36).toUpperCase()}`,
+            itemId: selectedPkg,
             pkgId: selectedPkg,
+            itemName: matchedChoice?.label || selectedPkg,
             date: alotDate,
-            timeSlot: alotTimeSlot.trim() || 'Standard Departure',
+            timeSlot: alotTimeSlot.trim() || '09:00 AM',
             totalSlots: Math.max(1, Number(alotTotalSlots) || 1),
             bookedSlots: 0
           };
           await onUpdateAllotments([...(allotments || []), nextAlot]);
-          showToast('Guaranteed allotment slot added.');
+          showToast('Manual allotment slot added — live on calendar immediately.');
         };
 
         return (
           <div className="space-y-6 animate-fade-in">
             <div className="flex flex-wrap justify-between items-center gap-4 bg-zinc-50 px-6 py-4 rounded-3xl border border-zinc-200">
               <div>
-                <h2 className="text-xl font-black text-zinc-950">Guaranteed Availability Allotments</h2>
+                <h2 className="text-xl font-black text-zinc-950">Manual &amp; Guaranteed Availability Allotments</h2>
                 <p className="text-xs font-bold text-zinc-500 mt-0.5">
-                  Dates with guaranteed slots auto-confirm instant customer bookings and decrement live inventory.
+                  Works simultaneously alongside live Supplier APIs. Dates with available slots show green on the customer calendar; 0 remaining slots automatically show sold out in red.
                 </p>
               </div>
               <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-extrabold tabular-nums">
@@ -1854,8 +1926,9 @@ export default function AdminPortal({
                       </tr>
                     ) : (
                       (allotments || []).map((a: any) => {
-                        const prod = getNormalizedItem ? getNormalizedItem(a.pkgId) : null;
-                        const prodName = prod ? (prod.title || prod.name || prod.route) : a.pkgId;
+                        const targetId = a.itemId || a.pkgId;
+                        const prod = getNormalizedItem ? getNormalizedItem(targetId) : null;
+                        const prodName = prod ? (prod.title || prod.name || prod.route) : a.itemName || targetId;
                         const remaining = Math.max(0, (a.totalSlots || 0) - (a.bookedSlots || 0));
                         return (
                           <tr key={a.id} className="hover:bg-zinc-50/70">
@@ -2689,7 +2762,7 @@ export default function AdminPortal({
                       try {
                         // First verify & persist SMTP if host/user present
                         if (smtpUser || smtpConfiguredStatus.configured) {
-                          const verifyRes = await fetch('/api/smtp-config', {
+                          const verifyRes = await apiFetch('/api/smtp-config', {
                             method: 'POST',
                             headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
                             body: JSON.stringify({
@@ -3137,6 +3210,19 @@ export default function AdminPortal({
               </table>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* --- MY LOGIN CREDENTIALS & COMPANY STAFF ACCESS TAB --- */}
+      {activeTab === 'team_access' && (
+        <div className="space-y-6">
+          <AdminCredentialsPanel showToast={showToast} />
+          {staffProfile.staffRole === 'super_admin' && (
+            <TeamUsersPanel
+              showToast={showToast}
+              currentUserId={staffProfile.userId}
+            />
+          )}
         </div>
       )}
 

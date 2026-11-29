@@ -67,6 +67,7 @@ import {
   ensureUploadedVideoSyncedToServer,
   DEFAULT_SCENIC_HERO_VIDEO
 } from '../lib/videoStorage';
+import { uploadCmsPhoto } from '../lib/photoStorage';
 
 interface HomepageCmsPanelProps {
   settings: any[];
@@ -362,6 +363,7 @@ export default function HomepageCmsPanel({
 
     try {
       const cleanGlobal = JSON.parse(JSON.stringify(updatedGlobal));
+      cleanGlobal._updatedAt = Date.now();
       const newSettings = [...(settings || [])];
       const idx = newSettings.findIndex((s: any) => s.id === 'global');
       if (idx >= 0) {
@@ -382,7 +384,7 @@ export default function HomepageCmsPanel({
 
       await Promise.race([
         savePromise(),
-        new Promise<void>((resolve) => setTimeout(resolve, 6000))
+        new Promise<void>((resolve) => setTimeout(resolve, 10000))
       ]);
 
       setLastSavedTime(new Date().toLocaleTimeString());
@@ -403,7 +405,8 @@ export default function HomepageCmsPanel({
       if (isFirebaseWriteQuotaExceeded()) {
         setSyncStatus('quota_warning');
       } else {
-        setSyncStatus('saved');
+        setSyncStatus('error');
+        setSyncErrorMsg(err?.message || 'Save failed');
       }
       if (toastMessage) {
         showToast(toastMessage);
@@ -547,8 +550,44 @@ export default function HomepageCmsPanel({
     validUntil: 'Limited Allocation'
   });
 
-  // Helper to convert uploaded image or video file to Data URL
-  const handleFileUpload = (
+  // Keep matching partnerMarqueeLogos entry in sync when an OTA partner logo is updated
+  const syncPartnerMarqueeWithOta = (
+    otaName: string,
+    logoUrl: string,
+    existingMarquee: PartnerLogoItem[] = formStateRef.current.partnerMarqueeLogos || []
+  ): PartnerLogoItem[] => {
+    if (!otaName || !logoUrl) return existingMarquee;
+    const normOta = otaName.trim().toLowerCase();
+    const firstWord = normOta.split(' ')[0];
+    let matched = false;
+    const updated = existingMarquee.map((m) => {
+      const mCat = m.category || 'ota';
+      const normM = (m.name || '').trim().toLowerCase();
+      if (
+        mCat === 'ota' &&
+        (normM === normOta || (firstWord.length >= 3 && (normM.includes(firstWord) || normOta.includes(normM))))
+      ) {
+        matched = true;
+        return { ...m, logoUrl };
+      }
+      return m;
+    });
+    if (!matched) {
+      updated.push({
+        id: `pm-ota-${Date.now()}`,
+        category: 'ota',
+        name: otaName,
+        logoUrl,
+        subtitle: 'Verified Alliance Partner',
+        badgeText: 'Official OTA Partner',
+        verified: true
+      });
+    }
+    return updated;
+  };
+
+  // Helper to upload image files to persistent server/Firebase Storage URLs (preventing 1MB settings bloat)
+  const handleFileUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
     onResult: (dataUrl: string, fileName: string) => void,
     maxDimension = 440
@@ -559,14 +598,26 @@ export default function HomepageCmsPanel({
     // Reset input value so picking the same file again still triggers onChange
     e.target.value = '';
 
-    if (file.type === 'image/svg+xml') {
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const res = ev.target?.result as string;
-        if (res) onResult(res, cleanFileName);
-      };
-      reader.readAsDataURL(file);
-    } else if (file.type.startsWith('image/')) {
+    if (file.type.startsWith('image/')) {
+      try {
+        showToast('Uploading & syncing photo...');
+        const uploaded = await uploadCmsPhoto(file, 'ota', maxDimension);
+        if (uploaded?.url) {
+          onResult(uploaded.url, cleanFileName);
+          return;
+        }
+      } catch (err) {
+        console.debug('[HomepageCmsPanel] uploadCmsPhoto fallback triggered:', err);
+      }
+      if (file.type === 'image/svg+xml') {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const res = ev.target?.result as string;
+          if (res) onResult(res, cleanFileName);
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
       const reader = new FileReader();
       reader.onload = (ev) => {
         const img = new Image();
@@ -581,13 +632,12 @@ export default function HomepageCmsPanel({
             width = Math.round((width * maxDimension) / height);
             height = maxDimension;
           }
-          canvas.width = width;
-          canvas.height = height;
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
           const ctx = canvas.getContext('2d');
           if (ctx) {
-            ctx.clearRect(0, 0, width, height);
-            ctx.drawImage(img, 0, 0, width, height);
-            // Preserve full alpha transparency (never fall back to JPEG which turns transparency black)
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
             let dataUrl = canvas.toDataURL('image/webp', 0.9);
             if (!dataUrl.startsWith('data:image/webp')) {
               dataUrl = canvas.toDataURL('image/png');
@@ -2365,7 +2415,7 @@ service firebase.storage {
                 </label>
                 <div className="flex items-center gap-2">
                   {newOta.logoUrl && (
-                    <div className="w-10 h-10 rounded-lg bg-zinc-900 p-1 flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-lg bg-white border border-zinc-200 p-1 flex items-center justify-center shrink-0">
                       <img
                         src={newOta.logoUrl}
                         alt="Preview"
@@ -2389,7 +2439,7 @@ service firebase.storage {
                             name: prev.name || cleanFileName,
                             logoUrl: dataUrl
                           }));
-                          showToast('Platform logo loaded! Click "+ Add & Save" to publish.');
+                          showToast('Platform logo uploaded! Click "+ Add & Save" to publish.');
                         })
                       }
                     />
@@ -2407,11 +2457,12 @@ service firebase.storage {
                     const resolvedName = newOta.name || 'Registered OTA Partner';
                     const fallbackLogo = `https://ui-avatars.com/api/?name=${encodeURIComponent(
                       resolvedName
-                    )}&background=18181b&color=f59e0b&size=200&bold=true`;
+                    )}&background=ffffff&color=18181b&size=200&bold=true`;
+                    const finalLogo = newOta.logoUrl || fallbackLogo;
                     const item: OtaPartner = {
                       id: `ota-${Date.now()}`,
                       name: resolvedName,
-                      logoUrl: newOta.logoUrl || fallbackLogo,
+                      logoUrl: finalLogo,
                       roleBadge: newOta.roleBadge || 'Official Local Supplier',
                       description:
                         newOta.description ||
@@ -2422,9 +2473,10 @@ service firebase.storage {
                       verified: true
                     };
                     const updatedList = [...(formStateRef.current.otaPartners || []), item];
+                    const syncedMarquee = syncPartnerMarqueeWithOta(resolvedName, finalLogo);
                     saveToFirebase(
-                      { otaPartners: updatedList },
-                      `Added "${resolvedName}" to Stage 2 & saved to Firebase!`
+                      { otaPartners: updatedList, partnerMarqueeLogos: syncedMarquee },
+                      `Added "${resolvedName}" to Stage 2 & saved!`
                     );
                     setNewOta({
                       name: '',
@@ -2452,7 +2504,7 @@ service firebase.storage {
                   className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center p-3.5 bg-zinc-50 rounded-2xl border border-zinc-200"
                 >
                   <div className="md:col-span-2 flex items-center gap-2.5">
-                    <div className="w-16 h-11 rounded-xl bg-zinc-900 border border-zinc-300 flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
+                    <div className="w-16 h-11 rounded-xl bg-white border border-zinc-200 flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
                       {partner.logoUrl ? (
                         <img
                           src={partner.logoUrl}
@@ -2460,7 +2512,7 @@ service firebase.storage {
                           className="max-h-full max-w-full object-contain"
                         />
                       ) : (
-                        <span className="text-[10px] font-black text-white">
+                        <span className="text-[10px] font-black text-zinc-800">
                           {partner.name.slice(0, 4)}
                         </span>
                       )}
@@ -2474,11 +2526,13 @@ service firebase.storage {
                         className="hidden"
                         onChange={(e) =>
                           handleFileUpload(e, (dataUrl) => {
-                            const list = [...(formStateRef.current.otaPartners || [])];
-                            list[idx] = { ...list[idx], logoUrl: dataUrl };
+                            const list = (formStateRef.current.otaPartners || []).map((p) =>
+                              p.id === partner.id ? { ...p, logoUrl: dataUrl } : p
+                            );
+                            const syncedMarquee = syncPartnerMarqueeWithOta(partner.name, dataUrl);
                             saveToFirebase(
-                              { otaPartners: list },
-                              `Uploaded new logo for "${partner.name}" & saved to Firebase!`
+                              { otaPartners: list, partnerMarqueeLogos: syncedMarquee },
+                              `Uploaded & saved new logo for "${partner.name}"!`
                             );
                           })
                         }
@@ -3711,6 +3765,42 @@ service firebase.storage {
                 className="bg-zinc-50 border border-zinc-200 rounded-2xl p-4 space-y-3"
               >
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                  <div className="md:col-span-2 flex items-center gap-2">
+                    <div className="w-14 h-10 rounded-xl bg-white border border-zinc-200 flex items-center justify-center p-1 shrink-0 overflow-hidden">
+                      {partner.logoUrl ? (
+                        <img
+                          src={partner.logoUrl}
+                          alt={partner.name}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      ) : (
+                        <span className="text-[10px] font-black text-zinc-700">
+                          {partner.name.slice(0, 4)}
+                        </span>
+                      )}
+                    </div>
+                    <label className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-800 cursor-pointer flex items-center gap-1 shrink-0">
+                      <Upload className="w-3 h-3" />
+                      <span>Logo</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) =>
+                          handleFileUpload(e, (dataUrl) => {
+                            const list = (formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS).map((p) =>
+                              p.id === partner.id ? { ...p, logoUrl: dataUrl } : p
+                            );
+                            const syncedMarquee = syncPartnerMarqueeWithOta(partner.name, dataUrl);
+                            saveToFirebase(
+                              { otaPartners: list, partnerMarqueeLogos: syncedMarquee },
+                              `Uploaded & saved new logo for "${partner.name}"!`
+                            );
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
                   <div className="md:col-span-3">
                     <label className="text-[10px] font-bold text-zinc-500 uppercase block mb-1">
                       Portal Name
@@ -3719,14 +3809,15 @@ service firebase.storage {
                       type="text"
                       value={partner.name}
                       onChange={(e) => {
-                        const list = [...(formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS)];
-                        list[idx] = { ...list[idx], name: e.target.value };
+                        const list = (formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS).map((p) =>
+                          p.id === partner.id ? { ...p, name: e.target.value } : p
+                        );
                         updateFieldWithAutoSave({ otaPartners: list });
                       }}
                       className="w-full bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-black text-zinc-900"
                     />
                   </div>
-                  <div className="md:col-span-3">
+                  <div className="md:col-span-2">
                     <label className="text-[10px] font-bold text-zinc-500 uppercase block mb-1">
                       Role Badge
                     </label>
@@ -3734,14 +3825,15 @@ service firebase.storage {
                       type="text"
                       value={partner.roleBadge}
                       onChange={(e) => {
-                        const list = [...(formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS)];
-                        list[idx] = { ...list[idx], roleBadge: e.target.value };
+                        const list = (formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS).map((p) =>
+                          p.id === partner.id ? { ...p, roleBadge: e.target.value } : p
+                        );
                         updateFieldWithAutoSave({ otaPartners: list });
                       }}
                       className="w-full bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-semibold text-zinc-800"
                     />
                   </div>
-                  <div className="md:col-span-4">
+                  <div className="md:col-span-3">
                     <label className="text-[10px] font-bold text-zinc-500 uppercase block mb-1">
                       Booking Portal URL
                     </label>
@@ -3749,8 +3841,9 @@ service firebase.storage {
                       type="text"
                       value={partner.url || ''}
                       onChange={(e) => {
-                        const list = [...(formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS)];
-                        list[idx] = { ...list[idx], url: e.target.value };
+                        const list = (formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS).map((p) =>
+                          p.id === partner.id ? { ...p, url: e.target.value } : p
+                        );
                         updateFieldWithAutoSave({ otaPartners: list });
                       }}
                       className="w-full bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-semibold text-emerald-700"
@@ -3763,8 +3856,9 @@ service firebase.storage {
                         type="checkbox"
                         checked={Boolean(partner.verified)}
                         onChange={(e) => {
-                          const list = [...(formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS)];
-                          list[idx] = { ...list[idx], verified: e.target.checked };
+                          const list = (formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS).map((p) =>
+                            p.id === partner.id ? { ...p, verified: e.target.checked } : p
+                          );
                           saveToFirebase({ otaPartners: list }, `Updated verified badge for ${partner.name}`);
                         }}
                         className="accent-emerald-600"
@@ -3775,7 +3869,7 @@ service firebase.storage {
                       type="button"
                       onClick={() => {
                         const list = (formStateRef.current.otaPartners || DEFAULT_OTA_PARTNERS).filter(
-                          (_, i) => i !== idx
+                          (p) => p.id !== partner.id
                         );
                         saveToFirebase({ otaPartners: list }, `Removed ${partner.name}`);
                       }}

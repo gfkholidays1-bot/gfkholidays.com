@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, ShieldCheck, User } from 'lucide-react';
 import { getAdminAuthHeaders, setAdminToken } from '../lib/adminSession';
+import { apiFetch, setCsrfToken } from '../lib/csrf';
 
 interface AdminAuthGateProps {
   onAuthenticated: () => void;
@@ -10,7 +11,6 @@ interface AdminAuthGateProps {
 interface AuthStatusResponse {
   ok: boolean;
   configured: boolean;
-  envManaged: boolean;
   authenticated: boolean;
 }
 
@@ -20,11 +20,11 @@ export default function AdminAuthGate({
 }: AdminAuthGateProps) {
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [configured, setConfigured] = useState(true);
-  const [envManaged, setEnvManaged] = useState(false);
 
-  const [passcode, setPasscode] = useState('');
-  const [confirmPasscode, setConfirmPasscode] = useState('');
-  const [showPasscode, setShowPasscode] = useState(false);
+  const [adminId, setAdminId] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -33,7 +33,7 @@ export default function AdminAuthGate({
     let active = true;
     const checkStatus = async () => {
       try {
-        const res = await fetch('/api/admin/auth/status', {
+        const res = await apiFetch('/api/admin/auth/status', {
           cache: 'no-store',
           headers: getAdminAuthHeaders()
         });
@@ -44,7 +44,6 @@ export default function AdminAuthGate({
           return;
         }
         setConfigured(Boolean(data?.configured));
-        setEnvManaged(Boolean(data?.envManaged));
       } catch {
         if (active) {
           setErrorMsg('Unable to reach the server authentication service. Please refresh.');
@@ -59,32 +58,54 @@ export default function AdminAuthGate({
     };
   }, [onAuthenticated]);
 
+  const applyAuthSuccess = (data: any) => {
+    if (data.csrfToken) {
+      setCsrfToken(data.csrfToken, data.csrfExpiresAt);
+    }
+    setAdminToken(data.token, data.expiresAt, {
+      adminId: data.adminId || data.email || 'admin',
+      userId: data.userId,
+      fullName: data.fullName || data.adminId || 'Admin',
+      staffRole: data.staffRole || 'super_admin',
+      allowedTabs: Array.isArray(data.allowedTabs) ? data.allowedTabs : [],
+      isPrimaryOwner: data.userId ? data.userId === 'owner' : true
+    });
+    onAuthenticated();
+  };
+
   const handleSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (passcode.trim().length < 8) {
-      setErrorMsg('Choose a passcode of at least 8 characters.');
+    const cleanId = adminId.trim().toLowerCase();
+    if (!/^[a-z0-9._@-]{3,64}$/.test(cleanId)) {
+      setErrorMsg('Admin ID must be 3–64 characters (letters, numbers, ., _, -, or @).');
       return;
     }
-    if (passcode !== confirmPasscode) {
-      setErrorMsg('Passcodes do not match.');
+    if (password.trim().length < 8) {
+      setErrorMsg('Choose a strong password of at least 8 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setErrorMsg('Passwords do not match.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/admin/auth/setup', {
+      const res = await apiFetch('/api/admin/auth/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcode.trim() })
+        body: JSON.stringify({
+          adminId: cleanId,
+          password: password.trim()
+        })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok || !data?.token) {
-        setErrorMsg(data?.error || 'Could not save Admin Passcode.');
+        setErrorMsg(data?.error || 'Could not save Admin credentials.');
         return;
       }
-      setAdminToken(data.token, data.expiresAt);
-      onAuthenticated();
+      applyAuthSuccess(data);
     } catch {
       setErrorMsg('Network error while setting up Admin Portal security.');
     } finally {
@@ -95,30 +116,33 @@ export default function AdminAuthGate({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (!passcode.trim()) {
-      setErrorMsg('Enter your Admin Passcode.');
+    const cleanId = adminId.trim().toLowerCase();
+    if (!cleanId || !password.trim()) {
+      setErrorMsg('Enter both your Admin or Employee ID and password.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/admin/auth/login', {
+      const res = await apiFetch('/api/admin/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcode.trim() })
+        body: JSON.stringify({
+          adminId: cleanId,
+          password: password.trim()
+        })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok || !data?.token) {
         if (data?.code === 'SETUP_REQUIRED') {
           setConfigured(false);
         }
-        setErrorMsg(data?.error || 'Incorrect Admin Passcode.');
+        setErrorMsg(data?.error || 'Invalid ID or password.');
         return;
       }
-      setAdminToken(data.token, data.expiresAt);
-      onAuthenticated();
+      applyAuthSuccess(data);
     } catch {
-      setErrorMsg('Network error while verifying Admin Passcode.');
+      setErrorMsg('Network error while verifying credentials.');
     } finally {
       setSubmitting(false);
     }
@@ -131,7 +155,7 @@ export default function AdminAuthGate({
       const { signInWithGoogle } = await import('../lib/firebase');
       const { user } = await signInWithGoogle();
       const idToken = await user.getIdToken();
-      const res = await fetch('/api/admin/auth/login', {
+      const res = await apiFetch('/api/admin/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ firebaseIdToken: idToken })
@@ -141,11 +165,10 @@ export default function AdminAuthGate({
         setErrorMsg(data?.error || 'This Google account is not authorized for Admin access.');
         return;
       }
-      setAdminToken(data.token, data.expiresAt);
-      onAuthenticated();
+      applyAuthSuccess(data);
     } catch (err: any) {
       if (err?.code !== 'auth/popup-closed-by-user' && err?.code !== 'auth/popup-closed-user') {
-        setErrorMsg('Google sign-in could not be completed. Use your Admin Passcode or try again.');
+        setErrorMsg('Google sign-in could not be completed. Use your ID and password instead.');
       }
     } finally {
       setGoogleBusy(false);
@@ -175,67 +198,87 @@ export default function AdminAuthGate({
             </div>
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                GFK Holidays Admin Security
+                GFK Holidays Staff Portal
               </p>
               <h1 className="text-xl font-black text-white tracking-tight">
                 {loadingStatus
-                  ? 'Checking Security Status...'
+                  ? 'Checking Security...'
                   : configured
-                  ? 'Admin Portal Sign In'
-                  : 'Set Up Admin Passcode'}
+                  ? 'Admin & Staff Sign In'
+                  : 'Create Primary Admin Account'}
               </h1>
             </div>
           </div>
 
           {loadingStatus ? (
             <div className="py-10 text-center text-sm text-zinc-400">
-              Verifying admin session...
+              Verifying session...
             </div>
           ) : !configured ? (
             <form onSubmit={handleSetupSubmit} className="space-y-4">
               <p className="text-xs text-zinc-400 leading-relaxed">
-                Protect your bookings, customer records, pricing, SMTP settings, and GlobalTix controls. Create your Admin Passcode now (minimum 8 characters).
+                Set up your primary Admin ID and password. Passwords are never saved in plaintext — only a salted slow scrypt hash is stored.
               </p>
 
               <div>
                 <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                  Create Admin Passcode
+                  Admin ID
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={64}
+                    autoComplete="username"
+                    value={adminId}
+                    onChange={(e) => setAdminId(e.target.value)}
+                    placeholder="e.g. admin@gfkholidays.com"
+                    className="w-full pl-10 pr-3.5 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-zinc-300 mb-1.5">
+                  Create Password
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
-                    type={showPasscode ? 'text' : 'password'}
+                    type={showPassword ? 'text' : 'password'}
                     required
                     minLength={8}
                     autoComplete="new-password"
-                    value={passcode}
-                    onChange={(e) => setPasscode(e.target.value)}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
                     placeholder="At least 8 characters"
                     className="w-full pl-10 pr-10 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPasscode((s) => !s)}
-                    aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+                    onClick={() => setShowPassword((s) => !s)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
                   >
-                    {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                  Confirm Admin Passcode
+                  Confirm Password
                 </label>
                 <input
-                  type={showPasscode ? 'text' : 'password'}
+                  type={showPassword ? 'text' : 'password'}
                   required
                   minLength={8}
                   autoComplete="new-password"
-                  value={confirmPasscode}
-                  onChange={(e) => setConfirmPasscode(e.target.value)}
-                  placeholder="Re-enter passcode"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
                   className="w-full px-3.5 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
                 />
               </div>
@@ -251,12 +294,8 @@ export default function AdminAuthGate({
                 disabled={submitting}
                 className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-bold transition-colors cursor-pointer"
               >
-                {submitting ? 'Securing Admin Portal...' : 'Save Passcode & Open Admin Portal'}
+                {submitting ? 'Securing Portal...' : 'Save Admin Credentials & Open Portal'}
               </button>
-
-              <p className="text-[11px] text-zinc-500 leading-relaxed pt-1">
-                Tip: You can also lock this passcode permanently via <span className="font-mono text-zinc-300">ADMIN_PASSCODE</span> in Secrets, or sign in with your authorized owner Google account below.
-              </p>
 
               <button
                 type="button"
@@ -270,31 +309,49 @@ export default function AdminAuthGate({
           ) : (
             <form onSubmit={handleLoginSubmit} className="space-y-4">
               <p className="text-xs text-zinc-400 leading-relaxed">
-                This portal is protected. Enter your Admin Passcode{envManaged ? ' (managed via Secrets)' : ''} or sign in with your authorized owner Google account.
+                Sign in with your assigned Admin or Company Employee ID and password.
               </p>
 
               <div>
                 <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                  Admin Passcode
+                  Admin / Employee ID
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    autoComplete="username"
+                    value={adminId}
+                    onChange={(e) => setAdminId(e.target.value)}
+                    placeholder="Enter your ID"
+                    className="w-full pl-10 pr-3.5 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-zinc-300 mb-1.5">
+                  Password
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
-                    type={showPasscode ? 'text' : 'password'}
+                    type={showPassword ? 'text' : 'password'}
                     required
                     autoComplete="current-password"
-                    value={passcode}
-                    onChange={(e) => setPasscode(e.target.value)}
-                    placeholder="Enter your admin passcode"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
                     className="w-full pl-10 pr-10 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPasscode((s) => !s)}
-                    aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+                    onClick={() => setShowPassword((s) => !s)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
                   >
-                    {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
@@ -310,7 +367,7 @@ export default function AdminAuthGate({
                 disabled={submitting}
                 className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-bold transition-colors cursor-pointer"
               >
-                {submitting ? 'Verifying...' : 'Unlock Admin Portal'}
+                {submitting ? 'Verifying...' : 'Sign In to Portal'}
               </button>
 
               <div className="relative my-3">
@@ -328,7 +385,7 @@ export default function AdminAuthGate({
                 onClick={handleOwnerGoogleSignIn}
                 className="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white border border-zinc-700 text-xs font-bold transition-colors cursor-pointer"
               >
-                {googleBusy ? 'Verifying Google Account...' : 'Sign In with Owner Google Account'}
+                {googleBusy ? 'Verifying Google Account...' : 'Owner Google Sign In'}
               </button>
             </form>
           )}

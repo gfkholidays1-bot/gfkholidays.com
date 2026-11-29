@@ -34,6 +34,7 @@ import {
   getMergedSupplierConfig
 } from '../lib/supplierPricing';
 import { getAdminAuthHeaders } from '../lib/adminSession';
+import { apiFetch } from '../lib/csrf';
 
 interface GlobalTixEnvStatus {
   hasBaseUrl: boolean;
@@ -187,11 +188,16 @@ export default function SupplierApiHub({
   const loadWalletBalance = useCallback(async (mode: SupplierApiMode) => {
     setLoadingWallet(true);
     try {
-      const res = await fetch(`/api/suppliers/wallet?mode=${encodeURIComponent(mode)}`, {
+      const res = await apiFetch(`/api/suppliers/wallet?mode=${encodeURIComponent(mode)}`, {
         headers: getAdminAuthHeaders()
       });
-      const data = await res.json();
-      if (data) setWalletStatus(data);
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && typeof data.balanceMyr === 'number') {
+        setWalletStatus({
+          ...data,
+          recentTransactions: Array.isArray(data.recentTransactions) ? data.recentTransactions : []
+        });
+      }
     } catch {
       // keep previous state
     } finally {
@@ -202,7 +208,7 @@ export default function SupplierApiHub({
   const loadWebhookLogs = useCallback(async () => {
     setLoadingWebhooks(true);
     try {
-      const res = await fetch('/api/suppliers/webhooks/logs', {
+      const res = await apiFetch('/api/suppliers/webhooks/logs', {
         headers: getAdminAuthHeaders()
       });
       const data = await res.json();
@@ -323,7 +329,7 @@ export default function SupplierApiHub({
     setTestingConn(true);
     setConnResult(null);
     try {
-      const res = await fetch('/api/suppliers/test', {
+      const res = await apiFetch('/api/suppliers/test', {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ provider: 'globaltix', mode: config.mode })
@@ -357,7 +363,7 @@ export default function SupplierApiHub({
   const handleSyncCatalog = async () => {
     setSyncingCatalog(true);
     try {
-      const res = await fetch('/api/suppliers/sync', {
+      const res = await apiFetch('/api/suppliers/sync', {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -420,7 +426,7 @@ export default function SupplierApiHub({
       setConfig(nextCfg);
       await persistSupplierConfig(nextCfg, true);
       if (data.syncLogId) {
-        fetch('/api/suppliers/sync-status/counts', {
+        apiFetch('/api/suppliers/sync-status/counts', {
           method: 'POST',
           headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
@@ -550,7 +556,7 @@ export default function SupplierApiHub({
     }
     setRetryingBookingId(booking.id);
     try {
-      const res = await fetch('/api/suppliers/retry-booking', {
+      const res = await apiFetch('/api/suppliers/retry-booking', {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -663,7 +669,7 @@ export default function SupplierApiHub({
   const handleSimulateWebhookPdf = async (booking: Booking) => {
     setRefreshingBookingId(booking.id);
     try {
-      const res = await fetch('/api/suppliers/webhooks/simulate', {
+      const res = await apiFetch('/api/suppliers/webhooks/simulate', {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -705,7 +711,7 @@ export default function SupplierApiHub({
     }
     setCancellingBookingId(booking.id);
     try {
-      const res = await fetch('/api/suppliers/cancel', {
+      const res = await apiFetch('/api/suppliers/cancel', {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -789,7 +795,9 @@ export default function SupplierApiHub({
 
   const lowBalanceThreshold = config.walletLowBalanceThresholdMyr ?? 2000;
   const isWalletLow =
-    walletStatus !== null && walletStatus.balanceMyr < lowBalanceThreshold;
+    walletStatus !== null &&
+    typeof walletStatus.balanceMyr === 'number' &&
+    walletStatus.balanceMyr < lowBalanceThreshold;
 
   return (
     <div className="space-y-6">
@@ -1342,7 +1350,9 @@ export default function SupplierApiHub({
             </div>
 
             {/* GT Wallet Activity Ledger */}
-            {walletStatus && walletStatus.recentTransactions.length > 0 && (
+            {walletStatus &&
+              Array.isArray(walletStatus.recentTransactions) &&
+              walletStatus.recentTransactions.length > 0 && (
               <div className="bg-white border border-zinc-200 rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-200">
                   <span className="text-xs font-extrabold text-zinc-950 flex items-center gap-1.5">
@@ -1350,7 +1360,7 @@ export default function SupplierApiHub({
                     <span>GT Wallet Credit Ledger ({walletStatus.mode === 'live_production' ? 'Live' : 'Sandbox'})</span>
                   </span>
                   <span className="text-[11px] font-bold text-zinc-500 tabular-nums">
-                    RM {walletStatus.balanceMyr.toLocaleString()}
+                    RM {(walletStatus.balanceMyr ?? 0).toLocaleString()}
                   </span>
                 </div>
                 <div className="divide-y divide-zinc-100 text-xs">

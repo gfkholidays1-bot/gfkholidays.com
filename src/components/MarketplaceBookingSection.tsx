@@ -266,12 +266,14 @@ export default function MarketplaceBookingSection({
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         {partner.logoUrl ? (
-                          <img
-                            src={partner.logoUrl}
-                            alt={partner.name}
-                            referrerPolicy="no-referrer"
-                            className="w-11 h-11 rounded-xl object-cover border border-zinc-200 shrink-0"
-                          />
+                          <div className="w-11 h-11 rounded-xl bg-white border border-zinc-200 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                            <img
+                              src={partner.logoUrl}
+                              alt={partner.name}
+                              referrerPolicy="no-referrer"
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          </div>
                         ) : (
                           <div
                             className="w-11 h-11 rounded-xl flex items-center justify-center font-extrabold text-sm text-white shrink-0"

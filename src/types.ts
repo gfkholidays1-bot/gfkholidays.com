@@ -430,7 +430,8 @@ export interface TransactionalEmailTemplateConfig {
 export interface Allotment {
   id: string;
   itemId: string; // references package / transport / hotel / ticket ID
-  itemName: string; // helpful reference
+  pkgId?: string; // backwards-compatible alias saved by AdminPortal
+  itemName?: string; // helpful reference
   date: string; // YYYY-MM-DD
   timeSlot: string; // e.g., "10:00 AM", "02:00 PM"
   totalSlots: number; // capacity allotted

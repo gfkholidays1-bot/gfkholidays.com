@@ -23,6 +23,7 @@ import {
   resolveActiveBrandLogo,
   resolveBookingMailDispatch
 } from '../lib/mailRouting';
+import { apiFetch } from '../lib/csrf';
 import {
   computeStripeSettlementEta,
   computeVoucherValidUntil,
@@ -508,7 +509,7 @@ export default function ReservationsWorkspace({
     }
     setVerifyingStripe(true);
     try {
-      const res = await fetch('/api/verify-stripe-session', {
+      const res = await apiFetch('/api/verify-stripe-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId: target.stripeSessionId, bookingId: target.id })

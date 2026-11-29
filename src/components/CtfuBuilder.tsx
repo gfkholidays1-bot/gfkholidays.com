@@ -4,6 +4,7 @@ import { Bot, Calendar, CarFront, Check, Hotel, Info, Map, Plus, Trash2, Ticket,
 import { INITIAL_PACKAGES, INITIAL_TICKETS } from '../data';
 import { signInWithGoogle, logOut, getFirebaseAuth, getFirebaseFirestore } from '../lib/firebase';
 import { collection, addDoc, serverTimestamp, getDocs, query, orderBy } from 'firebase/firestore';
+import { apiFetch } from '../lib/csrf';
 
 export default function CtfuBuilder() {
   const [settings] = useFirestoreCollection<any>('settings', []);
@@ -91,7 +92,7 @@ export default function CtfuBuilder() {
       
       try {
         const token = settings?.find(s => s.id === 'global')?.bookingEmailToken || settings?.find(s => s.id === 'global')?.accountsEmailToken;
-        await fetch('/api/send-email', {
+        await apiFetch('/api/send-email', {
           method: 'POST',
           headers: { 
             'Content-Type': 'application/json',
@@ -142,7 +143,7 @@ export default function CtfuBuilder() {
       }
       `;
 
-      const response = await fetch('/api/chat', {
+      const response = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

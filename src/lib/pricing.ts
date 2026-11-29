@@ -278,29 +278,35 @@ export function hasProductTimingOrDuration(product: any): boolean {
 }
 
 /**
- * Determines whether a product must go through RM 0 availability verification
+ * Returns true when a product is actively linked to an automated live Supplier API (e.g. GlobalTix).
+ * - API-connected products proceed directly to instant online payment (Stripe) & automated voucher issuance.
+ * - Manual (non-API) products go through email & operator confirmation first (RM 0 charged upfront),
+ *   then unlock Stripe / Bank Transfer payment once operations confirms availability.
+ */
+export function isSupplierApiConnected(product: any): boolean {
+  if (!product) return false;
+  return Boolean(
+    String(product.supplierProvider || '').trim() &&
+      String(product.supplierProductId || '').trim()
+  );
+}
+
+/**
+ * Determines whether a product must go through RM 0 email & availability verification
  * by GFK Ops Desk BEFORE charging customer payment:
- * - Always true for Hotels (`ht-*`)
- * - True if explicitly flagged `requiresAvailabilityCheck === true` or `instantVoucher === false`
- * - True for Ticket/Activity passes missing listed operating hours/duration and without `instantVoucher: true`
+ * - False when connected to a live Supplier API (direct Stripe checkout & automated issuance).
+ * - True for manual catalog products (Hotels, Tickets, Packages, Transfers without live API)
+ *   so requests are emailed & confirmed first before payment is collected.
  */
 export function requiresAvailabilityCheckFirst(product: any): boolean {
   if (!product) return false;
-  if (isHotelProduct(product)) return true;
-  if (product.requiresAvailabilityCheck === true) return true;
-  if (product.instantVoucher === false) return true;
-  const id = String(product.id || '');
-  if (id.startsWith('tk-') && !hasProductTimingOrDuration(product) && product.instantVoucher !== true) {
-    return true;
-  }
-  return false;
+  if (isSupplierApiConnected(product)) return false;
+  return true;
 }
 
 export function isInstantVoucherProduct(product: any): boolean {
   if (!product) return false;
-  if (requiresAvailabilityCheckFirst(product)) return false;
-  const id = String(product.id || '');
-  return Boolean(product.instantVoucher === true || id.startsWith('tk-'));
+  return isSupplierApiConnected(product);
 }
 
 export function computeVoucherValidUntil(product: any, travelDate?: string, baseIsoDate?: string): string {
@@ -331,17 +337,15 @@ export function getTicketPolicyBadge(product: any): {
   validityLabel: string;
   resaleLabel: string;
 } {
-  const checkFirst = requiresAvailabilityCheckFirst(product);
+  const apiConnected = isSupplierApiConnected(product);
   const days = Math.max(0, Number(product?.validityDays) || 0);
   const allowResale = Boolean(product?.allowResale);
 
-  const modeLabel = isHotelProduct(product)
-    ? 'Room Availability Verified First (RM 0 Now)'
-    : checkFirst
-    ? 'Slot Availability Checked First (RM 0 Now)'
-    : isInstantVoucherProduct(product)
-    ? 'Instant E-Voucher Upon Payment'
-    : 'Direct Operations Confirmation';
+  const modeLabel = apiConnected
+    ? 'Instant API E-Voucher Upon Payment'
+    : isHotelProduct(product)
+    ? 'Email Confirmation First (RM 0 Now)'
+    : 'Availability & Email Confirmation First (RM 0 Now)';
 
   const validityLabel =
     days > 0 ? `Valid ${days} Days Open Entry (Unused)` : 'Fixed Travel Date / Scheduled Slot';

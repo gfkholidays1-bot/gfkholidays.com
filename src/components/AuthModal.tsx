@@ -1,6 +1,7 @@
 import React from 'react';
 import { useState } from 'react';
 import { X, Mail, Globe, ArrowRight } from 'lucide-react';
+import { FEATURES } from '../config/features';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -10,6 +11,7 @@ interface AuthModalProps {
 }
 
 export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalProps) {
+  const effectiveRole: 'customer' | 'agent' = FEATURES.B2B_AGENTS_ENABLED ? role : 'customer';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isRegistering, setIsRegistering] = useState(false);
@@ -19,12 +21,12 @@ export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalP
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (email) {
-      onLogin(email, role, false, password);
+      onLogin(email, effectiveRole, false, password);
     }
   };
 
   const handleGoogleAuth = () => {
-    onLogin('', role, true);
+    onLogin('', effectiveRole, true);
   };
 
   return (
@@ -42,21 +44,21 @@ export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalP
         </div>
         
         <h3 className="text-3xl font-black text-zinc-950 tracking-tighter mb-2">
-          {role === 'agent' ? (isRegistering ? 'Apply for B2B' : 'B2B Partner Sign In') : (isRegistering ? 'Create Account' : 'Client Sign In')}
+          {effectiveRole === 'agent' ? (isRegistering ? 'Apply for B2B' : 'B2B Partner Sign In') : (isRegistering ? 'Create Account' : 'Client Sign In')}
         </h3>
         
         <p className="text-sm font-bold text-zinc-500 mb-8">
-          {role === 'agent' 
+          {effectiveRole === 'agent' 
             ? (isRegistering ? 'Submit your agency details. Documents will be requested upon approval.' : 'Access wholesale nett rates and reservations.')
             : (isRegistering ? 'Sign up to manage your bookings and preferences.' : 'Sign in to access your bookings and exclusive deals.')}
         </p>
 
         
-        {role === 'agent' && isRegistering ? (
+        {effectiveRole === 'agent' && isRegistering ? (
           <form onSubmit={(e) => {
             e.preventDefault();
             // Just simulate submission
-            onLogin('B2B_APPLICATION', role, false);
+            onLogin('B2B_APPLICATION', effectiveRole, false);
           }} className="space-y-4 text-xs font-bold text-zinc-500">
             <div>
               <label className="block mb-1.5">Name of the company</label>
@@ -119,7 +121,7 @@ export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalP
             <button 
               type="submit"
               className={`w-full text-white py-3.5 rounded-xl font-black text-sm uppercase tracking-widest shadow-md transition-all flex items-center justify-center border-none cursor-pointer ${
-                role === 'agent' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-zinc-950 hover:bg-zinc-800'
+                effectiveRole === 'agent' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-zinc-950 hover:bg-zinc-800'
               }`}
             >
               {isRegistering ? 'Create Account' : 'Sign In'}
@@ -128,7 +130,7 @@ export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalP
           </form>
         )}
 
-        {role !== 'agent' && (
+        {effectiveRole !== 'agent' && (
           <>
             <div className="relative my-8">
               <div className="absolute inset-0 flex items-center">
@@ -160,7 +162,7 @@ export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalP
             {isRegistering ? 'Already have an account?' : 'Need an account?'}
             <button 
               onClick={() => setIsRegistering(!isRegistering)}
-              className={`ml-2 cursor-pointer ${role === 'agent' ? 'text-amber-600 hover:text-amber-700' : 'text-zinc-900 hover:text-zinc-700'}`}
+              className={`ml-2 cursor-pointer ${effectiveRole === 'agent' ? 'text-amber-600 hover:text-amber-700' : 'text-zinc-900 hover:text-zinc-700'}`}
             >
               {isRegistering ? 'Sign In' : 'Sign Up'}
             </button>

@@ -3,6 +3,10 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { warmBootVideoCache } from './lib/videoStorage';
+import { ensureCsrfToken } from './lib/csrf';
+
+// Bootstrap session-cookie CSRF token early without mutating global window.fetch
+ensureCsrfToken().catch(() => {});
 
 // Start warming cached hero video immediately before React tree mounts
 warmBootVideoCache();

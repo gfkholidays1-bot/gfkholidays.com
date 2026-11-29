@@ -432,7 +432,7 @@ export const INITIAL_HOTELS: Hotel[] = [
     originalPrice: 310,
     rating: 4.7,
     reviews: 275,
-    contractBadge: 'Contracted B2B/B2C Rate',
+    contractBadge: 'Direct Contracted Rate',
     instructions: 'Spacious family rooms and premier fitness facilities.',
     timings: 'Check-in: 3:00 PM | Check-out: 12:00 PM',
     childPolicy: 'Children under 12 stay free.',
@@ -1276,7 +1276,7 @@ export const DEFAULT_HOTEL_PARTNER_LOGOS: PartnerLogoItem[] = [
     name: 'Sunway Resort & Hotels',
     logoUrl: createBrandSvgDataUri('#431407', '#fb923c', 'SR', 'SUNWAY RESORT'),
     subtitle: 'Bandar Sunway • Theme Park Integrated',
-    badgeText: 'Official Key Wholesaler',
+    badgeText: 'Official Licensed Malaysia DMC',
     accentColor: '#fb923c',
     verified: true
   },

@@ -1594,10 +1594,14 @@ export default function CatalogBrowser({
                   >
                     {/* Media Column (Compact on Mobile, Full Column on Desktop) */}
                     <div
-                      onClick={() => {
-                        setActivePackageModal(pkg);
-                        setModalTab('options');
-                      }}
+                      onClick={() =>
+                        onNavigate('/package', {
+                          id: pkg.id,
+                          originCountry: selectedOriginCountry,
+                          pax: customAdults,
+                          date: customTravelDate
+                        })
+                      }
                       className="w-full lg:w-72 shrink-0 cursor-pointer group"
                     >
                       <CardPhotoCarousel
@@ -1650,10 +1654,14 @@ export default function CatalogBrowser({
                         </div>
 
                         <h2
-                          onClick={() => {
-                            setActivePackageModal(pkg);
-                            setModalTab('options');
-                          }}
+                          onClick={() =>
+                            onNavigate('/package', {
+                              id: pkg.id,
+                              originCountry: selectedOriginCountry,
+                              pax: customAdults,
+                              date: customTravelDate
+                            })
+                          }
                           className="font-editorial text-base sm:text-xl font-bold text-zinc-950 leading-snug line-clamp-2 cursor-pointer hover:text-emerald-800 transition-colors"
                         >
                           {pkg.title}
@@ -1927,11 +1935,14 @@ export default function CatalogBrowser({
                 >
                   <div>
                     <div
-                      onClick={() => {
-                        setActiveTicketModal(tk);
-                        setModalTab('options');
-                        setModalSelectedVariantIdx(0);
-                      }}
+                      onClick={() =>
+                        onNavigate('/package', {
+                          id: tk.id,
+                          originCountry: selectedOriginCountry,
+                          pax: customAdults,
+                          date: customTravelDate
+                        })
+                      }
                       className="cursor-pointer group"
                     >
                       <CardPhotoCarousel
@@ -1975,11 +1986,14 @@ export default function CatalogBrowser({
                           : `Instant Turnstile Entry · ${tk.info || 'Valid 90 Days'}`}
                       </div>
                       <h3
-                        onClick={() => {
-                          setActiveTicketModal(tk);
-                          setModalTab('options');
-                          setModalSelectedVariantIdx(0);
-                        }}
+                        onClick={() =>
+                          onNavigate('/package', {
+                            id: tk.id,
+                            originCountry: selectedOriginCountry,
+                            pax: customAdults,
+                            date: customTravelDate
+                          })
+                        }
                         className="font-extrabold text-sm sm:text-base text-zinc-950 leading-snug line-clamp-2 cursor-pointer hover:text-purple-700"
                       >
                         {tk.name}
@@ -2025,21 +2039,29 @@ export default function CatalogBrowser({
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => {
-                          setActiveTicketModal(tk);
-                          setModalTab('terms');
-                        }}
+                        onClick={() =>
+                          onNavigate('/package', {
+                            id: tk.id,
+                            originCountry: selectedOriginCountry,
+                            pax: customAdults,
+                            date: customTravelDate,
+                            tab: 'policies'
+                          })
+                        }
                         className="bg-zinc-50 hover:bg-zinc-100 border border-zinc-200 text-zinc-700 font-bold text-[11px] py-2 px-2.5 rounded-xl cursor-pointer whitespace-nowrap"
                       >
                         T&amp;Cs
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setActiveTicketModal(tk);
-                          setModalTab('options');
-                          setModalSelectedVariantIdx(0);
-                        }}
+                        onClick={() =>
+                          onNavigate('/package', {
+                            id: tk.id,
+                            originCountry: selectedOriginCountry,
+                            pax: customAdults,
+                            date: customTravelDate
+                          })
+                        }
                         className="bg-purple-700 hover:bg-purple-800 text-white font-bold text-[11px] sm:text-xs py-2 px-3 rounded-xl transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       >
                         <span>Select Pass</span>
@@ -2100,11 +2122,14 @@ export default function CatalogBrowser({
                 >
                   {/* Hotel Photo */}
                   <div
-                    onClick={() => {
-                      setActiveHotelModal(ht);
-                      setModalTab('options');
-                      setModalSelectedVariantIdx(0);
-                    }}
+                    onClick={() =>
+                      onNavigate('/package', {
+                        id: ht.id,
+                        originCountry: selectedOriginCountry,
+                        pax: customAdults,
+                        date: customTravelDate
+                      })
+                    }
                     className="w-full lg:w-72 shrink-0 cursor-pointer group"
                   >
                     <CardPhotoCarousel
@@ -2148,11 +2173,14 @@ export default function CatalogBrowser({
                       </div>
 
                       <h2
-                        onClick={() => {
-                          setActiveHotelModal(ht);
-                          setModalTab('options');
-                          setModalSelectedVariantIdx(0);
-                        }}
+                        onClick={() =>
+                          onNavigate('/package', {
+                            id: ht.id,
+                            originCountry: selectedOriginCountry,
+                            pax: customAdults,
+                            date: customTravelDate
+                          })
+                        }
                         className="text-sm sm:text-lg font-extrabold text-zinc-950 leading-snug line-clamp-2 cursor-pointer hover:text-emerald-700"
                       >
                         {ht.name}
@@ -2205,21 +2233,29 @@ export default function CatalogBrowser({
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            setActiveHotelModal(ht);
-                            setModalTab('terms');
-                          }}
+                          onClick={() =>
+                            onNavigate('/package', {
+                              id: ht.id,
+                              originCountry: selectedOriginCountry,
+                              pax: customAdults,
+                              date: customTravelDate,
+                              tab: 'policies'
+                            })
+                          }
                           className="px-2.5 py-2 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-700 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                         >
                           Policies
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setActiveHotelModal(ht);
-                            setModalTab('options');
-                            setModalSelectedVariantIdx(0);
-                          }}
+                          onClick={() =>
+                            onNavigate('/package', {
+                              id: ht.id,
+                              originCountry: selectedOriginCountry,
+                              pax: customAdults,
+                              date: customTravelDate
+                            })
+                          }
                           className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] py-2 px-3 rounded-xl flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
                           <span>Availability</span>
@@ -2246,11 +2282,14 @@ export default function CatalogBrowser({
                     <div className="mt-4 space-y-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setActiveHotelModal(ht);
-                          setModalTab('options');
-                          setModalSelectedVariantIdx(0);
-                        }}
+                        onClick={() =>
+                          onNavigate('/package', {
+                            id: ht.id,
+                            originCountry: selectedOriginCountry,
+                            pax: customAdults,
+                            date: customTravelDate
+                          })
+                        }
                         className="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs py-2.5 px-4 rounded-xl shadow-sm transition-colors flex items-center justify-center gap-1 cursor-pointer"
                       >
                         <span>Check Room Availability</span>
@@ -2258,10 +2297,15 @@ export default function CatalogBrowser({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setActiveHotelModal(ht);
-                          setModalTab('terms');
-                        }}
+                        onClick={() =>
+                          onNavigate('/package', {
+                            id: ht.id,
+                            originCountry: selectedOriginCountry,
+                            pax: customAdults,
+                            date: customTravelDate,
+                            tab: 'policies'
+                          })
+                        }
                         className="w-full bg-white hover:bg-zinc-100 border border-zinc-200 text-zinc-700 font-bold text-xs py-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1"
                       >
                         <FileText className="w-3.5 h-3.5" />
@@ -2317,7 +2361,17 @@ export default function CatalogBrowser({
                   key={tr.id}
                   className="bg-white rounded-2xl border border-zinc-200 hover:border-blue-500/60 transition-colors overflow-hidden flex flex-col justify-between"
                 >
-                  <div className="group">
+                  <div
+                    onClick={() =>
+                      onNavigate('/package', {
+                        id: tr.id,
+                        originCountry: selectedOriginCountry,
+                        pax: customAdults,
+                        date: customTravelDate
+                      })
+                    }
+                    className="group cursor-pointer"
+                  >
                     <CardPhotoCarousel
                       primaryImage={tr.image}
                       mediaUrls={tr.mediaUrls}
@@ -2368,7 +2422,14 @@ export default function CatalogBrowser({
                     <span className="text-[11px] font-semibold text-emerald-700">Door-to-Door Pickup</span>
                     <button
                       type="button"
-                      onClick={() => onNavigate('/package', { id: tr.id })}
+                      onClick={() =>
+                        onNavigate('/package', {
+                          id: tr.id,
+                          originCountry: selectedOriginCountry,
+                          pax: customAdults,
+                          date: customTravelDate
+                        })
+                      }
                       className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2 px-3.5 rounded-xl cursor-pointer flex items-center gap-1 whitespace-nowrap"
                     >
                       <span>Book Transfer</span>
@@ -2403,10 +2464,14 @@ export default function CatalogBrowser({
               return (
                 <div
                   key={tk.id}
-                  onClick={() => {
-                    setActiveTicketModal(tk);
-                    setModalSelectedVariantIdx(0);
-                  }}
+                  onClick={() =>
+                    onNavigate('/package', {
+                      id: tk.id,
+                      originCountry: selectedOriginCountry,
+                      pax: customAdults,
+                      date: customTravelDate
+                    })
+                  }
                   className="bg-white rounded-2xl border border-zinc-200 hover:border-rose-500/60 transition-colors overflow-hidden flex flex-col justify-between cursor-pointer group"
                 >
                   <div>

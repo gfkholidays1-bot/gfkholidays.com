@@ -11,6 +11,7 @@ import CatalogBrowser from './components/CatalogBrowser';
 import ProductDetail from './components/ProductDetail';
 import { CheckoutForm, BookingSuccess, StripeCheckoutMeta } from './components/CheckoutAndSuccess';
 import AgentPortal from './components/AgentPortal';
+import { FEATURES } from './config/features';
 import AdminPortal from './components/AdminPortal';
 import AdminAuthGate from './components/AdminAuthGate';
 import MobileBottomNav from './components/MobileBottomNav';
@@ -44,6 +45,14 @@ import {
 import { formatMyr, generateInvoicePdfBase64, resolveInvoiceModel } from './lib/invoicePdf';
 import { getMergedSupplierConfig } from './lib/supplierPricing';
 import { clearAdminToken, getAdminAuthHeaders, hasActiveAdminToken } from './lib/adminSession';
+import { apiFetch, clearCsrfToken, ensureCsrfToken, getCsrfHeaders } from './lib/csrf';
+import {
+  ActiveInventoryHold,
+  acquireInventoryHold,
+  completeInventoryHold,
+  getRemainingHoldMs,
+  verifyInventoryHold
+} from './lib/inventoryHold';
 import { Sparkles } from 'lucide-react';
 
 const PUBLIC_SEO_PATHS = new Set([
@@ -262,12 +271,14 @@ export default function App() {
           ? Math.round(paidBooking.supplierNetCostMyr / paxQty)
           : Number(item?.wholesaleNetMyr) || Math.round((Number(paidBooking.total) || 0) * 0.8 / paxQty);
 
-      const res = await fetch('/api/suppliers/book', {
+      const res = await apiFetch('/api/suppliers/book', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: supplierCfg.mode,
           bookingId: paidBooking.id,
+          itemId: paidBooking.pkgId,
+          optionName: paidBooking.optionName || '',
           supplierProductId,
           supplierTicketTypeId: paidBooking.supplierTicketTypeId || item?.supplierTicketTypeId,
           travelDate: paidBooking.date || new Date().toISOString().split('T')[0],
@@ -357,6 +368,11 @@ export default function App() {
     window.history.replaceState({}, document.title, cleanUrl);
 
     if (stripeStatus === 'cancelled') {
+      apiFetch('/api/stripe-cancel-release', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bookingId })
+      }).catch(() => {});
       showToast(`Stripe checkout cancelled for ${bookingId}. You can retry payment anytime.`);
       return;
     }
@@ -371,12 +387,29 @@ export default function App() {
         let verifiedSource: Booking['paymentVerifiedBy'] = 'stripe_redirect';
         if (sessionToVerify) {
           try {
-            const verifyRes = await fetch('/api/verify-stripe-session', {
+            const verifyRes = await apiFetch('/api/verify-stripe-session', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ sessionId: sessionToVerify, bookingId })
             });
             const verifyData = await verifyRes.json().catch(() => ({}));
+            if (verifyRes.status === 409 || verifyData?.bounced) {
+              if (!cancelled) {
+                const bouncedBooking: Booking = {
+                  ...matched,
+                  status: 'CANCELLED',
+                  paymentStatus: verifyData?.refunded ? 'REFUNDED' : 'CANCELLED',
+                  operationsStatus: 'AWAITING_OPS',
+                  instantVoucherIssued: false
+                };
+                setBookings((prev) => prev.map((b) => (b.id === bookingId ? bouncedBooking : b)));
+                showToast(
+                  verifyData?.error ||
+                    'Another customer completed payment moments earlier for the last ticket. Your payment has been safely bounced and refunded.'
+                );
+              }
+              return;
+            }
             if (verifyData?.verified && !verifyData?.paid) {
               if (!cancelled) {
                 showToast(`Stripe reports payment status "${verifyData.paymentStatus}" for ${bookingId}.`);
@@ -507,6 +540,10 @@ export default function App() {
   }, [currentPath, pendingSectionId]);
 
   const handleNavigate = (path: string, params: any = {}) => {
+    if (!FEATURES.B2B_AGENTS_ENABLED && path === '/agent') {
+      path = '/';
+      params = {};
+    }
     const hashSection =
       path.startsWith('/#') || path.startsWith('#')
         ? path.replace(/^\/?#/, '')
@@ -608,6 +645,11 @@ export default function App() {
   };
 
   const handleRoleLogin = (role: 'guest' | 'customer' | 'agent' | 'admin') => {
+    if (role === 'agent' && !FEATURES.B2B_AGENTS_ENABLED) {
+      setUserRole('guest');
+      setCurrentAgent(null);
+      return;
+    }
     setUserRole(role);
     if (role === 'guest' || role === 'customer') {
       setCurrentAgent(null);
@@ -616,14 +658,17 @@ export default function App() {
 
   const handleAdminLogout = async () => {
     try {
-      await fetch('/api/admin/auth/logout', {
+      await apiFetch('/api/admin/auth/logout', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: getAdminAuthHeaders()
       });
     } catch {
       // Ignore network errors on logout
     }
     clearAdminToken();
+    clearCsrfToken();
+    ensureCsrfToken(true).catch(() => {});
     setAdminAuthenticated(false);
     setUserRole('guest');
     showToast('Admin Portal locked.');
@@ -635,14 +680,15 @@ export default function App() {
     isGoogle: boolean,
     password?: string
   ) => {
+    const safeRole: 'customer' | 'agent' = FEATURES.B2B_AGENTS_ENABLED ? role : 'customer';
     if (isGoogle) {
       try {
         const { signInWithGoogle } = await import('./lib/firebase');
         const { user } = await signInWithGoogle();
 
-        if (role === 'agent') {
+        if (safeRole === 'agent') {
           const idToken = await user.getIdToken();
-          const res = await fetch('/api/auth/agent-login', {
+          const res = await apiFetch('/api/auth/agent-login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ firebaseIdToken: idToken })
@@ -666,14 +712,14 @@ export default function App() {
         return;
       }
     } else {
-      if (role === 'agent') {
+      if (safeRole === 'agent') {
         if (email === 'B2B_APPLICATION') {
           showToast('Your partner application has been submitted to info@gfqld.com.');
           setAuthModalRole(null);
           return;
         }
         try {
-          const res = await fetch('/api/auth/agent-login', {
+          const res = await apiFetch('/api/auth/agent-login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email: email.trim(), password: password || '' })
@@ -832,9 +878,50 @@ export default function App() {
     phone: string,
     paymentMethod: 'stripe' | 'credit' | 'bank_transfer',
     stripeMeta?: StripeCheckoutMeta
-  ) => {
+  ): Promise<boolean> => {
     const productItem = routeParams.product;
-    if (!productItem) return;
+    if (!productItem) return false;
+
+    let activeHold: ActiveInventoryHold | null =
+      stripeMeta?.activeHold || routeParams.activeHold || null;
+    if (activeHold) {
+      if (getRemainingHoldMs(activeHold) <= 0) {
+        setRouteParams((prev: any) => ({ ...prev, activeHold: null }));
+        showToast(
+          'Your 5-minute checkout timer expired. Please select your tickets and pay again.'
+        );
+        return false;
+      }
+
+      const holdCheck = await verifyInventoryHold(activeHold);
+      if (!holdCheck.valid) {
+        // Timer is still active client-side — transparently re-acquire on the server
+        // (handles transient dev-server restarts or network retries without falsely bouncing valid checkouts).
+        const reacquire = await acquireInventoryHold({
+          itemId: String(productItem.id),
+          itemTitle: productItem.title || productItem.name || 'GFK Holidays Malaysia Service',
+          date: routeParams.date || new Date().toISOString().split('T')[0],
+          timeSlot: routeParams.timeSlot || 'Standard Admission Slot',
+          optionName: routeParams.optionName || '',
+          quantity: Math.max(1, Number(routeParams.pax) || 1),
+          allotmentId: routeParams.matchedAllotmentId,
+          reportedSpotsLeft: routeParams.reportedSpotsLeft
+        });
+
+        if (reacquire.ok && reacquire.hold) {
+          activeHold = reacquire.hold;
+          setRouteParams((prev: any) => ({ ...prev, activeHold: reacquire.hold }));
+        } else {
+          setRouteParams((prev: any) => ({ ...prev, activeHold: null }));
+          showToast(
+            reacquire.error ||
+              holdCheck.error ||
+              'Selected ticket slots were just taken by another traveler. Please refresh availability.'
+          );
+          return false;
+        }
+      }
+    }
 
     const voucherCode = 'GFK' + Math.floor(100000 + Math.random() * 900000);
     const allowPackageDeposit = isCompletePackageProduct(productItem);
@@ -1014,9 +1101,11 @@ export default function App() {
     if (!isAvailabilityInquiry && paymentMethod === 'stripe') {
       const payableMyrNow = paymentPlan === 'deposit_30' ? depositAmountMyr : checkoutTotal;
       try {
-        const stripeRes = await fetch('/api/create-stripe-checkout', {
+        await ensureCsrfToken();
+        const stripeRes = await apiFetch('/api/create-stripe-checkout', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: getCsrfHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             bookingId: voucherCode,
             title: productItem.title || productItem.name || 'GFK Holidays Malaysia Service',
@@ -1034,9 +1123,27 @@ export default function App() {
             customerEmail: email,
             customerName: clientName,
             pax: paxCount,
-            date: newBooking.date
+            date: newBooking.date,
+            itemId: String(productItem.id),
+            timeSlot: newBooking.timeSlot || 'Standard Admission Slot',
+            optionName: newBooking.optionName || '',
+            allotmentId: matchedAllotmentId,
+            reportedSpotsLeft: routeParams.reportedSpotsLeft,
+            holdId: activeHold?.holdId,
+            holdToken: activeHold?.holdToken
           })
         });
+        if (stripeRes.status === 410 || stripeRes.status === 409) {
+          const bounceData = await stripeRes.json().catch(() => null);
+          setRouteParams((prev: any) => ({ ...prev, activeHold: null }));
+          showToast(
+            bounceData?.error ||
+              (stripeRes.status === 409
+                ? 'Another customer completed payment moments earlier for this ticket. Your payment attempt was safely bounced.'
+                : 'Your 5:00 checkout timer expired. Please select your tickets and pay again.')
+          );
+          return false;
+        }
         if (stripeRes.ok) {
           const stripeData = await stripeRes.json();
           if (stripeData?.sessionId) {
@@ -1048,6 +1155,23 @@ export default function App() {
         }
       } catch (err) {
         console.warn('Stripe checkout initialization fallback:', err);
+      }
+    }
+
+    if (activeHold && (!stripeRedirectUrl || paymentMethod !== 'stripe')) {
+      const completeRes = await completeInventoryHold(activeHold, voucherCode);
+      if (
+        !completeRes.ok &&
+        (completeRes.code === 'HOLD_EXPIRED' || completeRes.code === 'PAYMENT_BOUNCED_RACE_CONFLICT')
+      ) {
+        setRouteParams((prev: any) => ({ ...prev, activeHold: null }));
+        showToast(
+          completeRes.error ||
+            (completeRes.code === 'PAYMENT_BOUNCED_RACE_CONFLICT'
+              ? 'Another customer completed payment moments earlier for this ticket. Your payment was safely bounced.'
+              : 'Your 5:00 checkout timer expired. Please start payment again.')
+        );
+        return false;
       }
     }
 
@@ -1215,7 +1339,7 @@ export default function App() {
 
     if (stripeRedirectUrl) {
       window.location.href = stripeRedirectUrl;
-      return;
+      return true;
     }
 
     if (!isAvailabilityInquiry && paymentMethod === 'stripe') {
@@ -1223,10 +1347,11 @@ export default function App() {
         `Invoice #INV-${voucherCode} generated — complete your Stripe payment (${formatMyr(checkoutTotal)}) to confirm booking.`
       );
       handleNavigate('/my-bookings', { bookingId: voucherCode, autoOpenStripe: true });
-      return;
+      return true;
     }
 
     handleNavigate('/booking-success', { booking: finalCheckoutBooking, product: productItem });
+    return true;
   };
 
   const handlePayUnlockedBooking = async (
@@ -1254,9 +1379,11 @@ export default function App() {
 
     if (payload.paymentMethod === 'stripe') {
       try {
-        const stripeRes = await fetch('/api/create-stripe-checkout', {
+        await ensureCsrfToken();
+        const stripeRes = await apiFetch('/api/create-stripe-checkout', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: getCsrfHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             bookingId: targetBooking.id,
             title: `${invModelBefore.documentTitle} #${invModelBefore.invoiceNumber} — ${
@@ -1759,6 +1886,7 @@ export default function App() {
             initialOriginCountry={routeParams.originCountry}
             initialPax={routeParams.pax}
             initialDate={routeParams.date}
+            initialTab={routeParams.tab}
             getNormalizedItem={getNormalizedItem}
             onNavigate={handleNavigate}
             onBack={handleGoBack}
@@ -1814,6 +1942,24 @@ export default function App() {
               onCancel={handleGoBack}
               onOpenFullTerms={() => handleNavigate('/terms')}
               backLabel={getRouteLabel(navHistory[navHistory.length - 1]?.path || '/')}
+              activeHold={routeParams.activeHold || null}
+              matchedAllotmentId={routeParams.matchedAllotmentId}
+              reportedSpotsLeft={routeParams.reportedSpotsLeft}
+              onHoldChange={(nextHold) =>
+                setRouteParams((prev: any) => ({ ...prev, activeHold: nextHold }))
+              }
+              onTimerExpiredRefresh={() => {
+                setRouteParams((prev: any) => ({ ...prev, activeHold: null }));
+                if (routeParams?.product?.id) {
+                  handleNavigate('/package', {
+                    id: routeParams.product.id,
+                    type: routeParams.product.type || routeParams.product.category,
+                    refreshedAt: Date.now()
+                  });
+                } else {
+                  handleGoBack();
+                }
+              }}
               showToast={showToast}
             />
           );
@@ -1956,8 +2102,8 @@ export default function App() {
           />
         )}
 
-        {/* Path: B2B AGENT CORE HUB */}
-        {currentPath === '/agent' && currentAgent && (
+        {/* Path: B2B AGENT CORE HUB (Feature-gated via FEATURES.B2B_AGENTS_ENABLED) */}
+        {FEATURES.B2B_AGENTS_ENABLED && currentPath === '/agent' && currentAgent && (
           <AgentPortal
             currentUser={currentAgent}
             bookings={bookings}

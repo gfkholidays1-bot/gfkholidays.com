@@ -8,6 +8,7 @@ import {
 import { getStorage } from 'firebase/storage';
 import firebaseConfigFromJson from '../../firebase-applet-config.json';
 import { getAdminAuthHeaders } from './adminSession';
+import { apiFetch } from './csrf';
 
 export interface ActiveFirebaseConfig {
   apiKey: string;
@@ -76,7 +77,7 @@ export function saveCustomFirebaseConfig(configInput: Partial<ActiveFirebaseConf
 
   if (typeof window !== 'undefined') {
     localStorage.setItem(CUSTOM_FIREBASE_STORAGE_KEY, JSON.stringify(normalized));
-    fetch('/api/firebase-config', {
+    apiFetch('/api/firebase-config', {
       method: 'POST',
       headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(normalized)
@@ -88,7 +89,7 @@ export function saveCustomFirebaseConfig(configInput: Partial<ActiveFirebaseConf
 export function clearCustomFirebaseConfig(): void {
   if (typeof window !== 'undefined') {
     localStorage.removeItem(CUSTOM_FIREBASE_STORAGE_KEY);
-    fetch('/api/firebase-config', {
+    apiFetch('/api/firebase-config', {
       method: 'POST',
       headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(fallbackConfig)

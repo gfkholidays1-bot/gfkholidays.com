@@ -31,16 +31,33 @@ interface UnifiedPartnerEntry {
   targetRouteLabel: string;
 }
 
+export interface PartnerLogoContainerConfig {
+  /** Uniform tile size preset across mobile & desktop grids */
+  size?: 'sm' | 'md' | 'lg';
+  /** Show subtle hairline border around each standardized white logo container */
+  bordered?: boolean;
+  /** Optional layout mode: 'marquee' (default) or static 'grid' */
+  layout?: 'marquee' | 'grid';
+  /** Optional extra classes appended after the enforced pure-white container base */
+  className?: string;
+}
+
 interface PartnerAllianceSectionProps {
   settings: Partial<GlobalSettings>;
   onNavigate: (path: string, params?: any) => void;
   variant?: 'mobile' | 'desktop';
+  /** Standardized container configuration that enforces a pure-white background for all uploaded partner logos */
+  logoContainer?: PartnerLogoContainerConfig;
+  /** Optional shorthand class override merged into the pure-white logo container */
+  logoContainerClassName?: string;
 }
 
 export default function PartnerAllianceSection({
   settings,
   onNavigate,
-  variant = 'desktop'
+  variant = 'desktop',
+  logoContainer,
+  logoContainerClassName
 }: PartnerAllianceSectionProps) {
   const [selectedPartner, setSelectedPartner] = useState<UnifiedPartnerEntry | null>(null);
 
@@ -97,12 +114,12 @@ export default function PartnerAllianceSection({
     name: ht.name,
     logoUrl: ht.logoUrl,
     roleTitle: ht.badgeText || 'Direct Contracted Hotel Partner',
-    summary: `GFK Holidays holds direct corporate & wholesale room allotments with ${ht.name}, delivering contracted net rates and priority check-in allocation for inbound travelers and travel agencies.`,
+    summary: `GFK Holidays holds direct contracted room allotments with ${ht.name}, delivering instant confirmed rates and priority check-in allocation for travelers visiting Malaysia.`,
     rating: 'Guaranteed Allotment',
     volumeMetric: ht.subtitle || 'Malaysia Contracted Property',
     verified: ht.verified !== false,
     mandatePoints: [
-      'Pre-negotiated contracted B2B & direct retail room blocks across peak travel seasons',
+      'Pre-negotiated direct hotel room blocks & instant rates across peak travel seasons',
       'Immediate reservation confirmation with verified property check-in & family policies',
       'Synchronized airport chauffeur transfers & multi-day tour add-on packaging'
     ],
@@ -155,7 +172,20 @@ export default function PartnerAllianceSection({
     const matchingOta = otaList.find((o) =>
       o.name.toLowerCase().includes(logo.name.toLowerCase().split(' ')[0])
     );
-    if (matchingOta) return buildUnifiedOta(matchingOta, logo.logoUrl);
+    if (matchingOta) {
+      const isUploadedAsset = (url?: string) =>
+        Boolean(
+          url &&
+            (url.startsWith('/api/cms-photo/') ||
+              url.startsWith('https://firebasestorage') ||
+              url.startsWith('data:image/'))
+        );
+      const preferredLogoUrl =
+        isUploadedAsset(matchingOta.logoUrl) && !isUploadedAsset(logo.logoUrl)
+          ? matchingOta.logoUrl
+          : logo.logoUrl || matchingOta.logoUrl;
+      return buildUnifiedOta(matchingOta, preferredLogoUrl);
+    }
     return {
       id: logo.id,
       category: 'ota',
@@ -182,6 +212,62 @@ export default function PartnerAllianceSection({
     settings.partnerMarqueeDirection === 'left'
       ? `gfk-marquee-right-${speed}`
       : `gfk-marquee-left-${speed}`;
+
+  // Standardized pure-white container classes enforced for every uploaded logo image
+  const isBordered = Boolean(logoContainer?.bordered);
+  const containerSize = logoContainer?.size || (isMobile ? 'sm' : 'md');
+  const containerSizeClasses = isBordered
+    ? containerSize === 'sm'
+      ? 'h-14 w-36 px-3.5 py-2'
+      : containerSize === 'lg'
+      ? 'h-20 w-52 px-5 py-3'
+      : 'h-16 sm:h-[72px] w-40 sm:w-44 px-4 py-2.5'
+    : containerSize === 'lg'
+    ? 'h-14 w-44 px-2 py-1'
+    : 'h-11 sm:h-12 w-32 sm:w-40 px-2 py-1';
+  const containerBoxClasses = isBordered
+    ? 'rounded-xl border border-zinc-200/90 shadow-2xs transition-all duration-200 hover:border-emerald-300 hover:shadow-xs overflow-hidden'
+    : 'rounded-none border-0 shadow-none transition-transform duration-200 hover:scale-[1.06] opacity-90 hover:opacity-100';
+  const standardizedLogoContainerClass = [
+    // Always enforce pure-white background so every uploaded logo sits on a clean, uniform surface
+    '!bg-white bg-white',
+    'flex items-center justify-center shrink-0',
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer',
+    containerSizeClasses,
+    containerBoxClasses,
+    logoContainer?.className || '',
+    logoContainerClassName || ''
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const renderPartnerLogoTile = (item: UnifiedPartnerEntry, key: string) => (
+    <button
+      key={key}
+      type="button"
+      onClick={() => setSelectedPartner(item)}
+      title={item.name}
+      aria-label={item.name}
+      className={`group ${standardizedLogoContainerClass}`}
+    >
+      {item.logoUrl ? (
+        <div className="w-full h-full !bg-white bg-white flex items-center justify-center">
+          <img
+            src={item.logoUrl}
+            alt={item.name}
+            referrerPolicy="no-referrer"
+            className="max-h-full max-w-full w-auto h-auto object-contain !bg-white mix-blend-multiply transition-transform duration-200 group-hover:scale-[1.04]"
+          />
+        </div>
+      ) : (
+        <span className="font-editorial text-sm sm:text-base font-bold text-zinc-800 whitespace-nowrap truncate">
+          {item.name}
+        </span>
+      )}
+    </button>
+  );
+
+  const isStaticGrid = logoContainer?.layout === 'grid';
 
   return (
     <section
@@ -214,50 +300,34 @@ export default function PartnerAllianceSection({
         </h2>
       </div>
 
-      {/* Seamless Pure-White Logo Showcase Strip (Medium-Sized Logos Only, No Brand Text) */}
-      <div className="relative w-full max-w-full overflow-hidden py-2 bg-white">
-        {/* Soft white edge fade masks */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 w-10 sm:w-20 bg-gradient-to-r from-white to-transparent z-10"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 right-0 w-10 sm:w-20 bg-gradient-to-l from-white to-transparent z-10"
-        />
-
-        <div
-          className={`flex items-center gap-10 sm:gap-14 md:gap-16 w-max gfk-marquee-track ${marqueeTrackClass}`}
-        >
-          {[...marqueeItems, ...marqueeItems].map((item, idx) => (
-            <button
-              key={`${item.id}-${idx}`}
-              type="button"
-              onClick={() => setSelectedPartner(item)}
-              title={item.name}
-              aria-label={item.name}
-              className="group flex items-center justify-center bg-white px-2 py-1.5 shrink-0 cursor-pointer transition-transform duration-200 hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded-lg"
-            >
-              {item.logoUrl ? (
-                <img
-                  src={item.logoUrl}
-                  alt={item.name}
-                  referrerPolicy="no-referrer"
-                  className={
-                    isMobile
-                      ? 'h-10 w-auto max-w-[136px] object-contain mix-blend-multiply opacity-90 group-hover:opacity-100 transition-opacity'
-                      : 'h-12 sm:h-14 w-auto max-w-[172px] object-contain mix-blend-multiply opacity-90 group-hover:opacity-100 transition-opacity'
-                  }
-                />
-              ) : (
-                <span className="font-editorial text-lg font-bold text-zinc-800 whitespace-nowrap">
-                  {item.name}
-                </span>
-              )}
-            </button>
-          ))}
+      {/* Standardized Pure-White Partner Logo Grid / Showcase */}
+      {isStaticGrid ? (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-5 sm:gap-6 place-items-center">
+            {marqueeItems.map((item, idx) => renderPartnerLogoTile(item, `${item.id}-${idx}`))}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="relative w-full max-w-full overflow-hidden py-2 bg-white">
+          {/* Soft white edge fade masks */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 left-0 w-10 sm:w-20 bg-gradient-to-r from-white to-transparent z-10"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-10 sm:w-20 bg-gradient-to-l from-white to-transparent z-10"
+          />
+
+          <div
+            className={`flex items-center ${isBordered ? 'gap-4 sm:gap-5 md:gap-6' : 'gap-8 sm:gap-12'} w-max gfk-marquee-track ${marqueeTrackClass}`}
+          >
+            {[...marqueeItems, ...marqueeItems].map((item, idx) =>
+              renderPartnerLogoTile(item, `${item.id}-${idx}`)
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Optimized Partner Mandate Modal / Bottom Sheet on Click */}
       {selectedPartner && (

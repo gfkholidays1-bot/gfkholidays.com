@@ -6,6 +6,7 @@ import {
   TransactionalEmailTemplateId
 } from '../types';
 import { getAdminAuthHeaders } from './adminSession';
+import { apiFetch } from './csrf';
 
 export const CORE_SERVICE_HIERARCHY_KEYS: ServiceHierarchyKey[] = [
   'attractions',
@@ -790,7 +791,7 @@ export async function dispatchTransactionalEmail(
 
     const htmlWithPngLogo = await ensureEmailHtmlImagesArePngDataUrls(payload.html);
 
-    const res = await fetch('/api/send-email', {
+    const res = await apiFetch('/api/send-email', {
       method: 'POST',
       headers,
       body: JSON.stringify({

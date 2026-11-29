@@ -1092,10 +1092,7 @@ export default function MobileB2CHome({
             >
               <div
                 className="cursor-pointer"
-                onClick={() => {
-                  setActiveTicketModal(ticket);
-                  setTicketSelectedCategoryIdx(0);
-                }}
+                onClick={() => onNavigate('/package', { id: ticket.id })}
               >
                 <CardPhotoCarousel
                   primaryImage={ticket.image}
@@ -1126,10 +1123,7 @@ export default function MobileB2CHome({
                     Gate E-Ticket
                   </span>
                   <h4
-                    onClick={() => {
-                      setActiveTicketModal(ticket);
-                      setTicketSelectedCategoryIdx(0);
-                    }}
+                    onClick={() => onNavigate('/package', { id: ticket.id })}
                     className="text-xs font-bold text-zinc-900 line-clamp-2 leading-snug hover:text-emerald-700 cursor-pointer"
                   >
                     {ticket.name}
@@ -1145,10 +1139,7 @@ export default function MobileB2CHome({
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setActiveTicketModal(ticket);
-                      setTicketSelectedCategoryIdx(0);
-                    }}
+                    onClick={() => onNavigate('/package', { id: ticket.id })}
                     className="bg-zinc-900 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer shrink-0"
                   >
                     Select
@@ -1194,10 +1185,7 @@ export default function MobileB2CHome({
             >
               <div
                 className="w-24 h-24 rounded-xl overflow-hidden bg-zinc-100 shrink-0 cursor-pointer relative"
-                onClick={() => {
-                  setActiveHotelModal(hotel);
-                  setHotelSelectedRoomIdx(0);
-                }}
+                onClick={() => onNavigate('/package', { id: hotel.id })}
               >
                 <CardPhotoCarousel
                   primaryImage={hotel.image}
@@ -1223,10 +1211,7 @@ export default function MobileB2CHome({
                   Hotel Contract · {hotel.cat || 'Direct'} · {hotel.location || 'Malaysia'}
                 </div>
                 <h4
-                  onClick={() => {
-                    setActiveHotelModal(hotel);
-                    setHotelSelectedRoomIdx(0);
-                  }}
+                  onClick={() => onNavigate('/package', { id: hotel.id })}
                   className="text-xs font-bold text-zinc-900 truncate hover:text-emerald-700 cursor-pointer mt-0.5"
                 >
                   {hotel.name}
@@ -1242,10 +1227,7 @@ export default function MobileB2CHome({
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      setActiveHotelModal(hotel);
-                      setHotelSelectedRoomIdx(0);
-                    }}
+                    onClick={() => onNavigate('/package', { id: hotel.id })}
                     className="bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1 rounded-lg text-[10px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     Check Stay
@@ -1338,7 +1320,7 @@ export default function MobileB2CHome({
             >
               <div
                 className="cursor-pointer"
-                onClick={() => setActivePackageModal(pkg)}
+                onClick={() => onNavigate('/package', { id: pkg.id })}
               >
                 <CardPhotoCarousel
                   primaryImage={pkg.image}
@@ -1379,7 +1361,7 @@ export default function MobileB2CHome({
                     Tour Package · {pkg.duration_days} Days
                   </span>
                   <h4
-                    onClick={() => setActivePackageModal(pkg)}
+                    onClick={() => onNavigate('/package', { id: pkg.id })}
                     className="text-xs font-bold text-zinc-900 leading-snug line-clamp-2 hover:text-emerald-700 cursor-pointer"
                   >
                     {pkg.title}
@@ -1407,7 +1389,7 @@ export default function MobileB2CHome({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActivePackageModal(pkg)}
+                      onClick={() => onNavigate('/package', { id: pkg.id })}
                       className="bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer text-center whitespace-nowrap"
                     >
                       Select
@@ -1506,12 +1488,13 @@ export default function MobileB2CHome({
         settings={globalSettings}
         onNavigate={onNavigate}
         variant="mobile"
+        logoContainer={{ size: 'sm', bordered: false }}
       />
 
       {/* =====================================================================
           SECTION F: REAL TRAVELERS & MALAYSIA GALLERY (BELOW PARTNER LOGOS)
       ===================================================================== */}
-      <section id={HOME_SECTIONS.gallery} className="scroll-mt-16 px-3.5 pt-7 pb-6 bg-zinc-50 border-b border-zinc-200 space-y-6">
+      <section id={HOME_SECTIONS.gallery} className="scroll-mt-16 px-3.5 pt-7 pb-6 bg-white border-b border-zinc-200 space-y-6">
         <div>
           <div className="mb-3.5 pb-3 border-b border-zinc-200 flex items-end justify-between gap-2">
             <div>
@@ -1537,8 +1520,8 @@ export default function MobileB2CHome({
               <button
                 key={pkg.id}
                 type="button"
-                onClick={() => setActivePackageModal(pkg)}
-                className={`relative overflow-hidden bg-zinc-900 group cursor-pointer ${
+                onClick={() => onNavigate('/package', { id: pkg.id })}
+                className={`relative overflow-hidden bg-zinc-100 group cursor-pointer ${
                   idx === 0 ? 'col-span-2 row-span-2 h-44' : 'col-span-1 h-[85px]'
                 }`}
               >
