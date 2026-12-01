@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { getAdminAuthHeaders, setAdminToken } from '../lib/adminSession';
 import { apiFetch, setCsrfToken } from '../lib/csrf';
+import { signInWithGoogleForAdmin } from '../lib/firebase';
 
 interface AdminAuthGateProps {
   onAuthenticated: () => void;
@@ -68,26 +69,41 @@ export default function AdminAuthGate({
   useEffect(() => {
     let active = true;
     const checkStatus = async () => {
-      try {
-        const res = await apiFetch('/api/admin/auth/status', {
-          cache: 'no-store',
-          headers: getAdminAuthHeaders()
-        });
-        const data: AuthStatusResponse = await res.json();
-        if (!active) return;
-        if (data?.primaryOwnerEmail) {
-          setPrimaryOwnerEmail(data.primaryOwnerEmail);
-        }
-        if (data?.authenticated) {
-          onAuthenticated();
+      const maxAttempts = 3;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const res = await apiFetch('/api/admin/auth/status', {
+            cache: 'no-store',
+            headers: getAdminAuthHeaders()
+          });
+          const contentType = String(res.headers.get('content-type') || '');
+          if (!res.ok || !contentType.includes('application/json')) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const data: AuthStatusResponse = await res.json();
+          if (!active) return;
+          if (data?.primaryOwnerEmail) {
+            setPrimaryOwnerEmail(data.primaryOwnerEmail);
+          }
+          setErrorMsg(null);
+          if (data?.authenticated) {
+            onAuthenticated();
+            return;
+          }
+          setLoadingStatus(false);
           return;
+        } catch {
+          if (attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 700 * attempt));
+            continue;
+          }
+          if (active) {
+            setErrorMsg(
+              'Unable to reach the server authentication service. Wait a moment for the server to finish starting, then click Sign in or refresh.'
+            );
+            setLoadingStatus(false);
+          }
         }
-      } catch {
-        if (active) {
-          setErrorMsg('Unable to reach the server authentication service. Please refresh.');
-        }
-      } finally {
-        if (active) setLoadingStatus(false);
       }
     };
     checkStatus();
@@ -129,7 +145,7 @@ export default function AdminAuthGate({
     setErrorMsg(null);
     setGoogleBusy(true);
     try {
-      const { signInWithGoogleForAdmin } = await import('../lib/firebase');
+      // Called synchronously inside the user click gesture (static import) so browsers never block the popup
       const { user } = await signInWithGoogleForAdmin();
       const idToken = await user.getIdToken();
       setFirebaseIdToken(idToken);
@@ -139,6 +155,13 @@ export default function AdminAuthGate({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ firebaseIdToken: idToken })
       });
+      const contentType = String(res.headers.get('content-type') || '');
+      if (!contentType.includes('application/json')) {
+        setErrorMsg(
+          `The authentication server returned an unexpected response (HTTP ${res.status}). Make sure you opened the full app server URL rather than a static-only host, then refresh and try again.`
+        );
+        return;
+      }
       const data = await res.json().catch(() => ({}));
 
       if (!res.ok || !data?.ok) {
@@ -170,7 +193,23 @@ export default function AdminAuthGate({
 
       setErrorMsg('Unexpected authentication response. Please try signing in again.');
     } catch (err: any) {
-      if (err?.code !== 'auth/popup-closed-by-user' && err?.code !== 'auth/popup-closed-user') {
+      const code = String(err?.code || '');
+      if (code === 'auth/popup-blocked') {
+        setErrorMsg(
+          'Your browser blocked the Google Sign-In pop-up. Allow pop-ups for this website in your address bar and click Sign in again.'
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setErrorMsg(
+          `Google Sign-In is not enabled for "${host}" yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, then try again.`
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/popup-closed-user') {
+        setErrorMsg(
+          'The Google Sign-In window was closed before completing. Click "Sign in with Google / Gmail" to try again.'
+        );
+      } else if (code === 'auth/cancelled-popup-request') {
+        setErrorMsg('A sign-in window is already open. Please complete it or click Sign in again.');
+      } else {
         setErrorMsg(
           err?.message
             ? `Google Sign-In failed: ${err.message}`

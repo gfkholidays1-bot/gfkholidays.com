@@ -104,6 +104,10 @@ function isHttpsRequest(req: express.Request): boolean {
   if (req.secure) return true;
   const origin = String(req.headers.origin || '').trim().toLowerCase();
   if (origin.startsWith('https://')) return true;
+  const referer = String(req.headers.referer || '').trim().toLowerCase();
+  if (referer.startsWith('https://')) return true;
+  const effectiveHost = getEffectiveRequestHost(req).split(':')[0].toLowerCase();
+  if (effectiveHost.endsWith('.run.app') || effectiveHost.endsWith('.gfkholidays.com')) return true;
   return false;
 }
 
