@@ -998,9 +998,9 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       mandatory2FA: true,
       authenticated: Boolean(session),
       authMethod: session?.method || null,
-      primaryOwnerEmail: PRIMARY_OWNER_EMAIL,
       ...(session
         ? {
+            primaryOwnerEmail: PRIMARY_OWNER_EMAIL,
             adminId: session.sub,
             email: session.sub,
             userId: session.userId,
@@ -1023,7 +1023,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     return res.status(410).json({
       ok: false,
       code: 'GOOGLE_AUTH_REQUIRED',
-      error: `Admin Portal sign-in uses authorized Google / Gmail accounts (${PRIMARY_OWNER_EMAIL}) with mandatory 2-Step Verification.`
+      error: 'Admin sign-in requires an authorized Google account.'
     });
   });
 
@@ -1124,7 +1124,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
         return res.status(403).json({
           ok: false,
           code: 'UNAUTHORIZED_GOOGLE_ACCOUNT',
-          error: `Access denied for ${email}. Only ${PRIMARY_OWNER_EMAIL} and users added in Account Management are permitted.`
+          error: 'Access denied. This account is not authorized.'
         });
       }
       if (!matched.active) {

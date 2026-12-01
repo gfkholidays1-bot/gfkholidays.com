@@ -4,7 +4,6 @@ import {
   Check,
   Copy,
   KeyRound,
-  Lock,
   Mail,
   ShieldCheck,
   Smartphone
@@ -14,7 +13,6 @@ import { apiFetch, setCsrfToken } from '../lib/csrf';
 import { signInWithGoogleForAdmin } from '../lib/firebase';
 import {
   FirebaseDirectAdminProfile,
-  PRIMARY_OWNER_EMAIL,
   beginFirebaseDirectAdminLogin,
   completeFirebaseDirect2faSetup,
   isBackendApiMissing,
@@ -51,7 +49,6 @@ export default function AdminAuthGate({
   onExitToSite
 }: AdminAuthGateProps) {
   const [loadingStatus, setLoadingStatus] = useState(true);
-  const [primaryOwnerEmail, setPrimaryOwnerEmail] = useState(PRIMARY_OWNER_EMAIL);
   const [firebaseDirectMode, setFirebaseDirectMode] = useState(false);
   const [directProfile, setDirectProfile] = useState<FirebaseDirectAdminProfile | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
@@ -99,9 +96,6 @@ export default function AdminAuthGate({
         const data: AuthStatusResponse = await res.json();
         if (!active) return;
         setFirebaseDirectMode(false);
-        if (data?.primaryOwnerEmail) {
-          setPrimaryOwnerEmail(data.primaryOwnerEmail);
-        }
         setErrorMsg(null);
         if (data?.authenticated) {
           onAuthenticated();
@@ -203,10 +197,7 @@ export default function AdminAuthGate({
       const data = await res.json().catch(() => ({}));
 
       if (!res.ok || !data?.ok) {
-        setErrorMsg(
-          data?.error ||
-            `This Google account is not authorized. Sign in with ${primaryOwnerEmail} or an account added in Account Management.`
-        );
+        setErrorMsg(data?.error || 'Access denied. This account is not authorized.');
         return;
       }
 
@@ -425,18 +416,18 @@ export default function AdminAuthGate({
             </div>
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                GFK Holidays Admin Portal
+                GFK Holidays
               </p>
               <h1 className="text-xl font-black text-white tracking-tight">
                 {loadingStatus
-                  ? 'Checking Security...'
+                  ? 'Loading...'
                   : mfaStage === 'setup'
                   ? 'Set Up 2-Step Verification'
                   : mfaStage === 'verify'
                   ? '2-Step Verification'
                   : mfaStage === 'backup_codes'
                   ? 'Save Recovery Codes'
-                  : 'Authorized Gmail Sign In'}
+                  : 'Admin Sign In'}
               </h1>
             </div>
           </div>
@@ -644,24 +635,9 @@ export default function AdminAuthGate({
             </form>
           ) : (
             <div className="space-y-5">
-              <p className="text-xs text-zinc-300 leading-relaxed">
-                Admin Portal access is protected by <strong className="text-white">Google / Gmail Sign-In</strong> and mandatory <strong className="text-white">2-Step Verification</strong>. Password-only logins are disabled.
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                Sign in with your Google account to access the admin dashboard.
               </p>
-
-              <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-4 space-y-2 text-xs">
-                <div className="flex items-center gap-2 text-emerald-400 font-bold">
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  <span>Authorized Admin Access Only</span>
-                </div>
-                <p className="text-zinc-400 leading-relaxed">
-                  Primary Owner:{' '}
-                  <span className="font-mono font-bold text-zinc-100">{primaryOwnerEmail}</span>
-                </p>
-                <p className="text-zinc-500 text-[11px] leading-relaxed">
-                  Additional team members can be granted access inside{' '}
-                  <strong className="text-zinc-300">Account Management</strong> once signed in.
-                </p>
-              </div>
 
               {errorMsg && (
                 <div className="text-xs font-semibold text-rose-300 bg-rose-950/60 border border-rose-800/80 rounded-xl px-3.5 py-2.5">
@@ -675,17 +651,11 @@ export default function AdminAuthGate({
                 onClick={handleGoogleSignIn}
                 className="w-full py-3.5 px-4 rounded-xl bg-white hover:bg-zinc-100 disabled:opacity-60 text-zinc-950 text-sm font-black transition-colors flex items-center justify-center gap-2.5 shadow-lg cursor-pointer"
               >
-                <Mail className="w-4 h-4 text-emerald-700" />
+                <Mail className="w-4 h-4 text-zinc-800" />
                 <span>
-                  {googleBusy
-                    ? 'Verifying Google Account...'
-                    : 'Sign in with Google / Gmail'}
+                  {googleBusy ? 'Signing in...' : 'Continue with Google'}
                 </span>
               </button>
-
-              <p className="text-[11px] text-center text-zinc-500 leading-relaxed">
-                After verifying your Gmail account, you will be prompted for your 6-digit Authenticator App code (or guided through 1-minute QR setup on first login).
-              </p>
             </div>
           )}
         </div>

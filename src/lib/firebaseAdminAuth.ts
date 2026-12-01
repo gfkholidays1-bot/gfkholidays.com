@@ -379,7 +379,7 @@ export async function beginFirebaseDirectAdminLogin(user: User): Promise<
       if (!userSnap.exists()) {
         return {
           ok: false,
-          error: `Access denied for ${email}. Only ${PRIMARY_OWNER_EMAIL} and users added in Account Management are permitted.`
+          error: 'Access denied. This account is not authorized.'
         };
       }
       const data = userSnap.data() as any;
@@ -415,7 +415,7 @@ export async function beginFirebaseDirectAdminLogin(user: User): Promise<
     } catch {
       return {
         ok: false,
-        error: `Access denied for ${email}. Only ${PRIMARY_OWNER_EMAIL} and users added in Account Management are permitted.`
+        error: 'Access denied. This account is not authorized.'
       };
     }
   }
