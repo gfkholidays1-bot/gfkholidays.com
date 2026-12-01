@@ -1,6 +1,16 @@
-import { StrictMode, useState } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Agent, Booking, Package, TransportRoute, Hotel, Ticket, Allotment, GlobalSettings } from './types';
+import {
+  Agent,
+  Booking,
+  Package,
+  TransportRoute,
+  Hotel,
+  Ticket,
+  Allotment,
+  GlobalSettings,
+  FlightInquiry
+} from './types';
 import { useFirestoreCollection } from './hooks/useFirestore';
 import {
   INITIAL_PACKAGES,
@@ -13,10 +23,14 @@ import {
   DEFAULT_GLOBAL_SETTINGS
 } from './data';
 import AdminPortal from './components/AdminPortal';
+import AdminAuthGate from './components/AdminAuthGate';
+import { clearAdminToken, getAdminAuthHeaders } from './lib/adminSession';
+import { apiFetch, clearCsrfToken, ensureCsrfToken } from './lib/csrf';
 import { Sparkles } from 'lucide-react';
 import './index.css';
 
 function AdminApp() {
+  const [adminAuthenticated, setAdminAuthenticated] = useState(false);
   const [packages, setPackages] = useFirestoreCollection<Package>('packages', INITIAL_PACKAGES);
   const [transport, setTransport] = useFirestoreCollection<TransportRoute>('transport', INITIAL_TRANSPORT);
   const [hotels, setHotels] = useFirestoreCollection<Hotel>('hotels', INITIAL_HOTELS);
@@ -24,13 +38,35 @@ function AdminApp() {
   const [agents, setAgents] = useFirestoreCollection<Agent>('agents', INITIAL_AGENTS);
   const [bookings, setBookings] = useFirestoreCollection<Booking>('bookings', INITIAL_BOOKINGS);
   const [allotments, setAllotments] = useFirestoreCollection<Allotment>('allotments', INITIAL_ALLOTMENTS);
+  const [flightInquiries, setFlightInquiries] = useFirestoreCollection<FlightInquiry>('flight_inquiries', []);
   const [settings, setSettings] = useFirestoreCollection<GlobalSettings>('settings', [DEFAULT_GLOBAL_SETTINGS]);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    ensureCsrfToken().catch(() => {});
+  }, []);
+
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3200);
+  };
+
+  const handleAdminLogout = async () => {
+    try {
+      await apiFetch('/api/admin/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getAdminAuthHeaders()
+      });
+    } catch {
+      // Ignore network errors on logout
+    }
+    clearAdminToken();
+    clearCsrfToken();
+    ensureCsrfToken(true).catch(() => {});
+    setAdminAuthenticated(false);
+    showToast('Admin Portal locked.');
   };
 
   const getNormalizedItem = (id: string, category?: string) => {
@@ -50,6 +86,20 @@ function AdminApp() {
       tickets.find(t => t.id === id)
     );
   };
+
+  if (!adminAuthenticated) {
+    return (
+      <AdminAuthGate
+        onAuthenticated={() => {
+          setAdminAuthenticated(true);
+          showToast('Admin Portal unlocked.');
+        }}
+        onExitToSite={() => {
+          window.location.href = '/';
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-zinc-950 font-sans text-zinc-900 selection:bg-emerald-500 selection:text-white">
@@ -83,6 +133,9 @@ function AdminApp() {
           allotments={allotments}
           setAllotments={setAllotments}
           onUpdateAllotments={setAllotments}
+          flightInquiries={flightInquiries}
+          setFlightInquiries={setFlightInquiries}
+          onUpdateFlightInquiries={setFlightInquiries}
           settings={settings}
           setSettings={setSettings}
           onUpdateSettings={setSettings}
@@ -90,6 +143,7 @@ function AdminApp() {
           onUpdateEmailSettings={setSettings}
           getNormalizedItem={getNormalizedItem}
           showToast={showToast}
+          onAdminLogout={handleAdminLogout}
         />
       </main>
     </div>

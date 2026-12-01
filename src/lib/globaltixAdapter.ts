@@ -2398,6 +2398,15 @@ function safeTimingEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+const processedGlobalTixWebhookIds = new Map<string, number>();
+
+function pruneProcessedWebhookIds() {
+  const now = Date.now();
+  for (const [key, exp] of processedGlobalTixWebhookIds.entries()) {
+    if (exp <= now) processedGlobalTixWebhookIds.delete(key);
+  }
+}
+
 export function processGlobalTixWebhook(params: {
   payload: Record<string, any>;
   providedSecret?: string;
@@ -2412,7 +2421,27 @@ export function processGlobalTixWebhook(params: {
   const configuredSecret = (process.env.GLOBALTIX_WEBHOOK_SECRET || '').trim();
   const receivedAt = new Date().toISOString();
 
-  if (configuredSecret && !params.allowSandboxBypass) {
+  // Fail closed: external webhooks MUST be authenticated with GLOBALTIX_WEBHOOK_SECRET
+  if (!params.allowSandboxBypass) {
+    if (!configuredSecret) {
+      const rejectedLog: GlobalTixWebhookEventLog = {
+        id: `WH-${Date.now().toString(36).toUpperCase()}`,
+        receivedAt,
+        eventType: String(params.payload?.eventType || 'UNKNOWN').slice(0, 60),
+        mode: 'live_production',
+        status: 'REJECTED',
+        summary: 'Webhook rejected — GLOBALTIX_WEBHOOK_SECRET is not configured on the server.'
+      };
+      recentWebhookLogs.unshift(rejectedLog);
+      if (recentWebhookLogs.length > 40) recentWebhookLogs.length = 40;
+      return {
+        ok: false,
+        statusCode: 401,
+        log: rejectedLog,
+        error: 'GlobalTix webhook verification secret is not configured.'
+      };
+    }
+
     const incoming = String(params.providedSecret || '').trim();
     if (!incoming || !safeTimingEqual(incoming, configuredSecret)) {
       const rejectedLog: GlobalTixWebhookEventLog = {
@@ -2431,6 +2460,28 @@ export function processGlobalTixWebhook(params: {
         log: rejectedLog,
         error: 'Invalid GlobalTix webhook signature'
       };
+    }
+
+    // Replay / duplicate event-ID protection (24h window)
+    const eventId = String(params.payload?.eventId || params.payload?.id || '').trim().slice(0, 120);
+    if (eventId) {
+      pruneProcessedWebhookIds();
+      if (processedGlobalTixWebhookIds.has(eventId)) {
+        const dupLog: GlobalTixWebhookEventLog = {
+          id: `WH-${Date.now().toString(36).toUpperCase()}`,
+          receivedAt,
+          eventType: String(params.payload?.eventType || 'DUPLICATE').slice(0, 60),
+          mode: 'live_production',
+          status: 'IGNORED',
+          summary: `Duplicate webhook event ${eventId} ignored (replay protection).`
+        };
+        return {
+          ok: true,
+          statusCode: 200,
+          log: dupLog
+        };
+      }
+      processedGlobalTixWebhookIds.set(eventId, Date.now() + 24 * 60 * 60 * 1000);
     }
   }
 

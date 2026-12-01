@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Database, Eye, EyeOff, KeyRound, ShieldCheck, Sparkles, User } from 'lucide-react';
+import { Check, Copy, KeyRound, Mail, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
 import { getAdminAuthHeaders, setAdminToken } from '../lib/adminSession';
 import { apiFetch, setCsrfToken } from '../lib/csrf';
 import { auth } from '../lib/firebase';
@@ -8,46 +8,41 @@ interface AdminCredentialsPanelProps {
   showToast: (msg: string) => void;
 }
 
-function generateStrongPassword(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
-  const buf = new Uint32Array(14);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (n) => chars[n % chars.length]).join('');
-}
-
 async function getOptionalFirebaseAuthHeader(): Promise<Record<string, string>> {
   try {
     const user = auth?.currentUser;
     if (user) {
       const idToken = await user.getIdToken();
-      if (idToken) {
-        return { 'X-Firebase-Auth': idToken };
-      }
+      if (idToken) return { 'X-Firebase-Auth': idToken };
     }
   } catch {
-    // Non-Firebase employee sessions operate standalone without Google
+    // Non-fatal
   }
   return {};
 }
 
 export default function AdminCredentialsPanel({ showToast }: AdminCredentialsPanelProps) {
   const [loading, setLoading] = useState(true);
-  const [authMethod, setAuthMethod] = useState<string | null>(null);
-  const [canChangeAdminId, setCanChangeAdminId] = useState(true);
-  const [hasStoredDbPassword, setHasStoredDbPassword] = useState(true);
-  const [requiresCurrentPassword, setRequiresCurrentPassword] = useState(true);
-  const [syncedToFirestore, setSyncedToFirestore] = useState(false);
-  const [activeAdminId, setActiveAdminId] = useState('');
+  const [activeEmail, setActiveEmail] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [staffRole, setStaffRole] = useState('super_admin');
+  const [isPrimaryOwner, setIsPrimaryOwner] = useState(false);
+  const [backupCodesRemaining, setBackupCodesRemaining] = useState(0);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
 
-  const [newAdminId, setNewAdminId] = useState('');
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPasswords, setShowPasswords] = useState(false);
-  const [copiedNew, setCopiedNew] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // Switch Authenticator App state
+  const [rotateSecret, setRotateSecret] = useState<string | null>(null);
+  const [rotateQrDataUrl, setRotateQrDataUrl] = useState<string>('');
+  const [currentCode, setCurrentCode] = useState('');
+  const [newCode, setNewCode] = useState('');
+  const [totpBusy, setTotpBusy] = useState(false);
+  const [totpError, setTotpError] = useState<string | null>(null);
+
+  // Regenerate backup codes state
+  const [showRegenForm, setShowRegenForm] = useState(false);
+  const [regenCode, setRegenCode] = useState('');
+  const [freshBackupCodes, setFreshBackupCodes] = useState<string[]>([]);
+  const [copiedBackupCodes, setCopiedBackupCodes] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -60,21 +55,14 @@ export default function AdminCredentialsPanel({ showToast }: AdminCredentialsPan
         });
         const data = await res.json();
         if (!active || !data?.ok) return;
-        setAuthMethod(data.authMethod || null);
-        setCanChangeAdminId(data.canChangeAdminId !== false);
-        setHasStoredDbPassword(Boolean(data.hasStoredDbPassword));
-        setRequiresCurrentPassword(
-          typeof data.requiresCurrentPassword === 'boolean'
-            ? data.requiresCurrentPassword
-            : data.authMethod !== 'google'
-        );
-        if (data.adminId) {
-          setActiveAdminId(data.adminId);
-          setNewAdminId(data.adminId);
-        }
+        setActiveEmail(data.email || data.adminId || '');
+        setFullName(data.fullName || '');
+        setStaffRole(data.staffRole || 'super_admin');
+        setIsPrimaryOwner(Boolean(data.isPrimaryOwner));
+        setBackupCodesRemaining(Number(data.backupCodesRemaining) || 0);
         setUpdatedAt(data.updatedAt || null);
       } catch {
-        // Ignore transient status fetch failure
+        // Non-fatal
       } finally {
         if (active) setLoading(false);
       }
@@ -84,276 +72,343 @@ export default function AdminCredentialsPanel({ showToast }: AdminCredentialsPan
     };
   }, []);
 
-  const handleGenerateLocalPassword = () => {
-    const generated = generateStrongPassword();
-    setNewPassword(generated);
-    setConfirmPassword(generated);
-    setShowPasswords(true);
-    setCopiedNew(false);
+  const handleStartRotateTotp = async () => {
+    setTotpError(null);
+    setShowRegenForm(false);
+    setTotpBusy(true);
+    try {
+      const res = await apiFetch('/api/admin/auth/totp/setup', {
+        method: 'POST',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setTotpError(data?.error || 'Could not start Authenticator App transfer.');
+        return;
+      }
+      setRotateSecret(String(data.secret || ''));
+      setRotateQrDataUrl(String(data.qrCodeDataUrl || ''));
+      setCurrentCode('');
+      setNewCode('');
+      setFreshBackupCodes([]);
+    } catch {
+      setTotpError('Network error starting Authenticator App setup.');
+    } finally {
+      setTotpBusy(false);
+    }
   };
 
-  const handleCopyNewCredentials = () => {
-    const cleanId = newAdminId.trim().toLowerCase() || activeAdminId;
-    if (!newPassword.trim()) return;
-    navigator.clipboard
-      ?.writeText(`Admin Portal: ${window.location.origin}/admin\nLogin ID: ${cleanId}\nPassword: ${newPassword.trim()}`)
-      .then(() => {
-        setCopiedNew(true);
-        setTimeout(() => setCopiedNew(false), 2500);
-      })
-      .catch(() => {});
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
+  const handleConfirmRotateTotp = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
-    const cleanId = newAdminId.trim().toLowerCase();
-    if (canChangeAdminId && !/^[a-z0-9._@-]{3,64}$/.test(cleanId)) {
-      setErrorMsg('Admin ID must be 3–64 characters using letters, numbers, ., _, -, or @.');
+    setTotpError(null);
+    if (!currentCode.trim() || !newCode.trim()) {
+      setTotpError('Enter both your current 6-digit code and the new 6-digit code.');
       return;
     }
-    if (newPassword.trim().length < 8) {
-      setErrorMsg('New password must be at least 8 characters.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setErrorMsg('New passwords do not match.');
-      return;
-    }
-    if (requiresCurrentPassword && !currentPassword.trim()) {
-      setErrorMsg('Enter your current password to confirm this change.');
-      return;
-    }
-
-    setSaving(true);
+    setTotpBusy(true);
     try {
       const fbHeaders = await getOptionalFirebaseAuthHeader();
-      const res = await apiFetch('/api/admin/auth/change-credentials', {
+      const res = await apiFetch('/api/admin/auth/totp/enable', {
         method: 'POST',
-        headers: getAdminAuthHeaders({
-          'Content-Type': 'application/json',
-          ...fbHeaders
-        }),
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json', ...fbHeaders }),
         body: JSON.stringify({
-          ...(requiresCurrentPassword ? { currentPassword: currentPassword.trim() } : {}),
-          ...(canChangeAdminId ? { newAdminId: cleanId } : {}),
-          newPassword: newPassword.trim()
+          currentCode: currentCode.trim(),
+          code: newCode.trim()
         })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        setErrorMsg(data?.error || 'Could not update credentials.');
+        setTotpError(data?.error || 'Could not update Authenticator App.');
         return;
       }
       if (data.csrfToken) setCsrfToken(data.csrfToken, data.csrfExpiresAt);
       if (data.token) setAdminToken(data.token, data.expiresAt);
-      setActiveAdminId(data.adminId || cleanId);
-      setHasStoredDbPassword(true);
-      setRequiresCurrentPassword(authMethod !== 'google');
-      setSyncedToFirestore(Boolean(data.syncedToFirestore));
+      const codes = Array.isArray(data.backupCodes) ? data.backupCodes : [];
+      setFreshBackupCodes(codes);
+      setBackupCodesRemaining(codes.length);
+      setRotateSecret(null);
+      setRotateQrDataUrl('');
+      setCurrentCode('');
+      setNewCode('');
       setUpdatedAt(new Date().toISOString());
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setShowPasswords(false);
-      showToast(
-        data.syncedToFirestore
-          ? 'Permanent Admin ID & password saved as a salted scrypt hash in the database & Firestore.'
-          : 'Permanent Login ID & password saved securely as a salted scrypt hash.'
-      );
+      showToast('Authenticator App updated & fresh backup codes generated.');
     } catch {
-      setErrorMsg('Network error updating credentials.');
+      setTotpError('Network error updating Authenticator App.');
     } finally {
-      setSaving(false);
+      setTotpBusy(false);
+    }
+  };
+
+  const handleRegenerateBackupCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTotpError(null);
+    if (!regenCode.trim()) {
+      setTotpError('Enter your current 6-digit Authenticator App code.');
+      return;
+    }
+    setTotpBusy(true);
+    try {
+      const fbHeaders = await getOptionalFirebaseAuthHeader();
+      const res = await apiFetch('/api/admin/auth/totp/regenerate-backup-codes', {
+        method: 'POST',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json', ...fbHeaders }),
+        body: JSON.stringify({ code: regenCode.trim() })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setTotpError(data?.error || 'Could not regenerate backup codes.');
+        return;
+      }
+      const codes = Array.isArray(data.backupCodes) ? data.backupCodes : [];
+      setFreshBackupCodes(codes);
+      setBackupCodesRemaining(codes.length);
+      setRegenCode('');
+      setShowRegenForm(false);
+      showToast('Generated 8 new single-use recovery backup codes.');
+    } catch {
+      setTotpError('Network error regenerating backup codes.');
+    } finally {
+      setTotpBusy(false);
     }
   };
 
   if (loading) return null;
 
-  const isFirstTimeSetup = !hasStoredDbPassword && !requiresCurrentPassword;
-
   return (
-    <div className="bg-white border border-zinc-200 rounded-2xl p-6 shadow-sm mb-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-zinc-100">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+    <div className="bg-white border border-zinc-200 rounded-2xl p-6 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-zinc-100">
+        <div className="flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
             <ShieldCheck className="w-5 h-5 text-emerald-700" />
           </div>
           <div>
-            <h3 className="text-base font-black text-zinc-950 tracking-tight">
-              {isFirstTimeSetup ? 'Set Your Permanent Admin ID & Password' : 'My Login ID & Password'}
-            </h3>
-            <p className="text-xs text-zinc-500 font-medium">
-              {isFirstTimeSetup
-                ? 'Choose your permanent Admin ID and password below (no current password needed). Only a salted slow scrypt hash is saved in the database — nobody else can see your password.'
-                : 'Rotate your login credentials anytime. Passwords are stored strictly as a salted slow scrypt hash in the database.'}
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-black text-zinc-950 tracking-tight">
+                My Google Account &amp; 2-Step Verification
+              </h3>
+              <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-extrabold text-emerald-800">
+                2FA Mandatory &amp; Active
+              </span>
+            </div>
+            <p className="text-xs text-zinc-500 font-medium mt-0.5">
+              Signed in via verified Google / Gmail authentication with Authenticator App 2-Step Verification.
             </p>
           </div>
         </div>
+
         <div className="text-right space-y-0.5">
-          {activeAdminId && (
-            <>
-              <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                Signed In As
-              </div>
-              <div className="text-xs font-mono font-bold text-zinc-900">{activeAdminId}</div>
-            </>
-          )}
-          <div className="flex items-center justify-end gap-2 text-[11px] text-zinc-500">
-            {hasStoredDbPassword && (
-              <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                <Database className="w-3 h-3" />
-                <span>
-                  {syncedToFirestore ? 'Saved in DB & Firestore' : 'Saved in Database (scrypt)'}
-                </span>
-              </span>
-            )}
-            {updatedAt && <span>· Updated {new Date(updatedAt).toLocaleDateString()}</span>}
+          <div className="inline-flex items-center gap-1.5 text-xs font-mono font-bold text-zinc-900 bg-zinc-50 border border-zinc-200 px-3 py-1.5 rounded-xl">
+            <Mail className="w-3.5 h-3.5 text-emerald-700" />
+            <span>{activeEmail}</span>
+          </div>
+          <div className="text-[11px] font-semibold text-zinc-500">
+            {isPrimaryOwner ? 'Primary Owner (Super Admin)' : `${fullName || activeEmail} · ${staffRole}`}
+            {updatedAt ? ` · Updated ${new Date(updatedAt).toLocaleDateString()}` : ''}
           </div>
         </div>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1.5">
-              {isFirstTimeSetup ? 'Permanent Admin Login ID' : 'Login ID'}
-            </label>
-            <div className="relative">
-              <User className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                required
-                disabled={!canChangeAdminId}
-                minLength={3}
-                maxLength={64}
-                autoComplete="username"
-                value={newAdminId}
-                onChange={(e) => setNewAdminId(e.target.value)}
-                placeholder="admin@gfkholidays.com"
-                className="w-full pl-9 pr-3 py-2.5 bg-zinc-50 disabled:opacity-65 border border-zinc-200 focus:border-zinc-900 rounded-xl text-sm font-semibold text-zinc-900 outline-none"
-              />
+      {/* 2-Step Verification Management Controls */}
+      <div className="pt-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center shrink-0">
+              <Smartphone className="w-4 h-4 text-indigo-700" />
             </div>
-          </div>
-
-          {requiresCurrentPassword && (
             <div>
-              <label className="block text-xs font-bold text-zinc-700 mb-1.5">
-                Current Password
-              </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type={showPasswords ? 'text' : 'password'}
-                  required
-                  autoComplete="current-password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="Enter current password"
-                  className="w-full pl-9 pr-9 py-2.5 bg-zinc-50 border border-zinc-200 focus:border-zinc-900 rounded-xl text-sm font-semibold text-zinc-900 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPasswords((s) => !s)}
-                  aria-label={showPasswords ? 'Hide passwords' : 'Show passwords'}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
-                >
-                  {showPasswords ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+              <div className="text-sm font-black text-zinc-950">Authenticator App &amp; Recovery Codes</div>
+              <div className="text-xs text-zinc-500 font-medium">
+                {backupCodesRemaining} single-use recovery code(s) remaining. 2-Step Verification cannot be turned off.
               </div>
-            </div>
-          )}
-
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label className="text-xs font-bold text-zinc-700">New Password</label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleGenerateLocalPassword}
-                  className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span>Generate Strong Password</span>
-                </button>
-                {newPassword.trim().length >= 8 && (
-                  <button
-                    type="button"
-                    onClick={handleCopyNewCredentials}
-                    className="text-[11px] font-bold text-zinc-600 hover:text-zinc-900 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedNew ? (
-                      <Check className="w-3 h-3 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-3 h-3" />
-                    )}
-                    <span>{copiedNew ? 'Copied' : 'Copy'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="relative">
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="At least 8 characters"
-                className="w-full px-3.5 pr-9 py-2.5 bg-zinc-50 border border-zinc-200 focus:border-zinc-900 rounded-xl text-sm font-mono font-semibold text-zinc-900 outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPasswords((s) => !s)}
-                aria-label={showPasswords ? 'Hide passwords' : 'Show passwords'}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
-              >
-                {showPasswords ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1.5">
-              Confirm New Password
-            </label>
-            <input
-              type={showPasswords ? 'text' : 'password'}
-              required
-              minLength={8}
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Re-enter new password"
-              className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 focus:border-zinc-900 rounded-xl text-sm font-mono font-semibold text-zinc-900 outline-none"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={totpBusy}
+              onClick={() => {
+                setRotateSecret(null);
+                setTotpError(null);
+                setShowRegenForm((v) => !v);
+              }}
+              className="px-3.5 py-2 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Regenerate Backup Codes</span>
+            </button>
+            <button
+              type="button"
+              disabled={totpBusy}
+              onClick={handleStartRotateTotp}
+              className="px-3.5 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{totpBusy ? 'Preparing...' : 'Switch Authenticator App'}</span>
+            </button>
           </div>
         </div>
 
-        {errorMsg && (
-          <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
-            {errorMsg}
+        {showRegenForm && (
+          <form
+            onSubmit={handleRegenerateBackupCodes}
+            className="bg-zinc-50 border border-zinc-200 rounded-2xl p-4 flex flex-wrap items-center gap-2.5 text-xs"
+          >
+            <span className="font-bold text-zinc-700">
+              Confirm with a live 6-digit Authenticator code:
+            </span>
+            <input
+              type="text"
+              inputMode="numeric"
+              required
+              value={regenCode}
+              onChange={(e) => setRegenCode(e.target.value)}
+              placeholder="000000"
+              className="w-36 px-3 py-2 bg-white border border-zinc-300 rounded-xl font-mono font-bold text-zinc-950 outline-none focus:border-zinc-900"
+            />
+            <button
+              type="submit"
+              disabled={totpBusy}
+              className="px-4 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white font-bold cursor-pointer"
+            >
+              {totpBusy ? 'Generating...' : 'Generate 8 New Codes'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowRegenForm(false);
+                setRegenCode('');
+                setTotpError(null);
+              }}
+              className="px-3 py-2 text-zinc-600 hover:text-zinc-900 font-bold cursor-pointer"
+            >
+              Cancel
+            </button>
+          </form>
+        )}
+
+        {rotateSecret && (
+          <form
+            onSubmit={handleConfirmRotateTotp}
+            className="bg-zinc-50 border border-zinc-200 rounded-2xl p-4 space-y-3 text-xs"
+          >
+            <p className="text-zinc-700 font-semibold leading-relaxed">
+              Scan this new QR code in your new Authenticator App (Google Authenticator / Authy / 1Password), then confirm with both your current and new 6-digit codes:
+            </p>
+            <div className="flex flex-wrap items-center gap-4">
+              {rotateQrDataUrl && (
+                <div className="bg-white p-2.5 rounded-xl border border-zinc-200 shrink-0">
+                  <img
+                    src={rotateQrDataUrl}
+                    alt="New Authenticator QR Code"
+                    className="w-36 h-36 block"
+                  />
+                </div>
+              )}
+              <div className="flex-1 min-w-[220px] space-y-2.5">
+                <div className="flex items-center gap-2 bg-white border border-zinc-200 rounded-xl px-3 py-2">
+                  <code className="font-mono font-bold text-zinc-900 break-all flex-1">
+                    {rotateSecret}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(rotateSecret).catch(() => {});
+                      showToast('Setup key copied.');
+                    }}
+                    className="px-2 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-800 font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={currentCode}
+                    onChange={(e) => setCurrentCode(e.target.value)}
+                    placeholder="Current 6-digit code"
+                    className="px-3 py-2 bg-white border border-zinc-300 rounded-xl font-mono font-bold text-zinc-950 outline-none focus:border-zinc-900"
+                  />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={newCode}
+                    onChange={(e) => setNewCode(e.target.value)}
+                    placeholder="New 6-digit code"
+                    className="px-3 py-2 bg-white border border-zinc-300 rounded-xl font-mono font-bold text-zinc-950 outline-none focus:border-zinc-900"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={totpBusy}
+                    className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+                  >
+                    {totpBusy ? 'Updating...' : 'Confirm Switch'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRotateSecret(null);
+                      setRotateQrDataUrl('');
+                      setTotpError(null);
+                    }}
+                    className="px-3 py-2 text-zinc-600 hover:text-zinc-900 font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {freshBackupCodes.length > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-extrabold text-amber-950">
+                Save Your New Single-Use Recovery Codes (Shown Once)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard
+                    ?.writeText(freshBackupCodes.join('\n'))
+                    .then(() => {
+                      setCopiedBackupCodes(true);
+                      setTimeout(() => setCopiedBackupCodes(false), 2500);
+                    })
+                    .catch(() => {});
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-950 font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {copiedBackupCodes ? <Check className="w-3 h-3 text-emerald-700" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedBackupCodes ? 'Copied' : 'Copy All'}</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono font-bold text-amber-950">
+              {freshBackupCodes.map((code) => (
+                <div
+                  key={code}
+                  className="bg-white border border-amber-200 rounded-lg px-2.5 py-1.5 text-center"
+                >
+                  {code}
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <p className="text-[11px] text-zinc-500">
-            Save a copy of your password in your password manager before submitting — plaintext is never stored.
-          </p>
-          <button
-            type="submit"
-            disabled={saving}
-            className="px-5 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
-          >
-            {saving
-              ? 'Saving & Hashing...'
-              : isFirstTimeSetup
-              ? 'Save Permanent Admin Credentials'
-              : 'Update My Credentials'}
-          </button>
-        </div>
-      </form>
+        {totpError && (
+          <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
+            {totpError}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

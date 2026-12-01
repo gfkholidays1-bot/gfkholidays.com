@@ -1,6 +1,18 @@
 import type express from 'express';
+import { isPrivateOrReservedIp } from '../lib/securityAudit';
 
-const DEFAULT_FX_RATES: Record<string, number> = {
+export const ALLOWED_FX_CURRENCIES = new Set([
+  'MYR',
+  'INR',
+  'USD',
+  'SGD',
+  'GBP',
+  'EUR',
+  'AED',
+  'AUD'
+]);
+
+export const DEFAULT_FX_RATES: Record<string, number> = {
   MYR: 1,
   INR: 19.65,
   USD: 0.228,
@@ -28,53 +40,45 @@ function mapCountryToCurrency(cc: string): string {
   return 'USD';
 }
 
-export function registerFxGeoRoutes(app: express.Express) {
-  let cachedFxBundle: {
-    rates: Record<string, number>;
-    source: string;
-    updatedAt: string;
-    fetchedAt: number;
-  } | null = null;
+let cachedFxBundle: {
+  rates: Record<string, number>;
+  source: string;
+  updatedAt: string;
+  fetchedAt: number;
+} | null = null;
 
-  const handleGetFxRate = async (req: express.Request, res: express.Response) => {
-    const base = String(req.query.base || 'MYR').toUpperCase();
-    const target = String(req.query.target || 'INR').toUpperCase();
-    const force = req.query.force === '1' || req.query.force === 'true';
-    const ttlSec = Math.max(30, Math.min(3600, Number(req.query.ttlSec) || 120));
-    const ttlMs = ttlSec * 1000;
+async function fetchLiveMyrFxBundle(force = false, ttlMs = 120_000): Promise<{
+  rates: Record<string, number>;
+  source: string;
+  updatedAt: string;
+}> {
+  if (!force && cachedFxBundle && Date.now() - cachedFxBundle.fetchedAt < ttlMs) {
+    return {
+      rates: cachedFxBundle.rates,
+      source: cachedFxBundle.source,
+      updatedAt: cachedFxBundle.updatedAt
+    };
+  }
 
-    if (
-      !force &&
-      base === 'MYR' &&
-      cachedFxBundle &&
-      Date.now() - cachedFxBundle.fetchedAt < ttlMs
-    ) {
-      return res.json({
-        ok: true,
-        base,
-        target,
-        rate: cachedFxBundle.rates[target] ?? DEFAULT_FX_RATES[target] ?? 1,
-        rates: cachedFxBundle.rates,
-        source: cachedFxBundle.source,
-        updatedAt: cachedFxBundle.updatedAt,
-        ttlSec
-      });
-    }
+  const base = 'MYR';
+  const wantedTargets = ['INR', 'USD', 'SGD', 'GBP', 'EUR', 'AED', 'AUD'];
 
-    const wantedTargets = ['INR', 'USD', 'SGD', 'GBP', 'EUR', 'AED', 'AUD'];
-
-    const xeApiId = process.env.XE_API_ID;
-    const xeApiKey = process.env.XE_API_KEY;
-    if (xeApiId && xeApiKey) {
+  const xeApiId = process.env.XE_API_ID;
+  const xeApiKey = process.env.XE_API_KEY;
+  if (xeApiId && xeApiKey) {
+    try {
+      const authToken = Buffer.from(`${xeApiId}:${xeApiKey}`).toString('base64');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
       try {
-        const authToken = Buffer.from(`${xeApiId}:${xeApiKey}`).toString('base64');
         const xeRes = await fetch(
-          `https://xecdapi.xe.com/v1/convert_from.json/?from=${encodeURIComponent(base)}&to=${wantedTargets.join(',')}&amount=1`,
+          `https://xecdapi.xe.com/v1/convert_from.json/?from=${base}&to=${wantedTargets.join(',')}&amount=1`,
           {
             headers: {
               Authorization: `Basic ${authToken}`,
               Accept: 'application/json'
-            }
+            },
+            signal: controller.signal
           }
         );
         if (xeRes.ok) {
@@ -84,7 +88,9 @@ export function registerFxGeoRoutes(app: express.Express) {
             for (const row of xeJson.to) {
               const code = String(row?.quotecurrency || '').toUpperCase();
               const val = Number(row?.mid);
-              if (code && val > 0) ratesMap[code] = Number(val.toFixed(4));
+              if (ALLOWED_FX_CURRENCIES.has(code) && val > 0) {
+                ratesMap[code] = Number(val.toFixed(4));
+              }
             }
           }
           if (ratesMap.INR > 5) {
@@ -94,35 +100,36 @@ export function registerFxGeoRoutes(app: express.Express) {
               updatedAt: xeJson?.timestamp || new Date().toISOString(),
               fetchedAt: Date.now()
             };
-            return res.json({
-              ok: true,
-              base,
-              target,
-              rate: ratesMap[target] ?? 1,
-              rates: ratesMap,
+            return {
+              rates: cachedFxBundle.rates,
               source: cachedFxBundle.source,
-              updatedAt: cachedFxBundle.updatedAt,
-              ttlSec
-            });
+              updatedAt: cachedFxBundle.updatedAt
+            };
           }
         }
-      } catch (_e) {}
-    }
-
-    const providers = [
-      {
-        name: 'Treasury Mid-Market Feed',
-        url: `https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`
-      },
-      {
-        name: 'European Central Reference Feed',
-        url: `https://api.frankfurter.app/latest?from=${encodeURIComponent(base)}&to=INR,USD,SGD,GBP,EUR,AUD`
+      } finally {
+        clearTimeout(timer);
       }
-    ];
+    } catch (_e) {}
+  }
 
-    for (const provider of providers) {
+  const providers = [
+    {
+      name: 'Treasury Mid-Market Feed',
+      url: `https://open.er-api.com/v6/latest/${base}`
+    },
+    {
+      name: 'European Central Reference Feed',
+      url: `https://api.frankfurter.app/latest?from=${base}&to=INR,USD,SGD,GBP,EUR,AUD`
+    }
+  ];
+
+  for (const provider of providers) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
       try {
-        const r = await fetch(provider.url);
+        const r = await fetch(provider.url, { signal: controller.signal });
         if (r.ok) {
           const json: any = await r.json();
           const rawRates = json?.rates || {};
@@ -141,30 +148,96 @@ export function registerFxGeoRoutes(app: express.Express) {
               updatedAt: new Date().toISOString(),
               fetchedAt: Date.now()
             };
-            return res.json({
-              ok: true,
-              base,
-              target,
-              rate: ratesMap[target] ?? 1,
-              rates: ratesMap,
+            return {
+              rates: cachedFxBundle.rates,
               source: cachedFxBundle.source,
-              updatedAt: cachedFxBundle.updatedAt,
-              ttlSec
-            });
+              updatedAt: cachedFxBundle.updatedAt
+            };
           }
         }
-      } catch (_e) {}
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (_e) {}
+  }
+
+  return {
+    rates: cachedFxBundle?.rates || DEFAULT_FX_RATES,
+    source: cachedFxBundle?.source || 'Treasury Reference Fallback',
+    updatedAt: cachedFxBundle?.updatedAt || new Date().toISOString()
+  };
+}
+
+/**
+ * Returns trusted server-side MYR FX rates (with optional admin settings FX markup applied)
+ * so checkout and payment verification never trust client-supplied exchange rates.
+ */
+export async function getAuthoritativeFxRate(
+  targetCurrency: string,
+  globalSettings?: Record<string, any>
+): Promise<{ rate: number; currency: string; source: string }> {
+  const cleanTarget = String(targetCurrency || 'MYR').trim().toUpperCase();
+  const currency = ALLOWED_FX_CURRENCIES.has(cleanTarget) ? cleanTarget : 'MYR';
+  if (currency === 'MYR') {
+    return { rate: 1, currency: 'MYR', source: 'base' };
+  }
+
+  const bundle = await fetchLiveMyrFxBundle(false, 120_000);
+  let baseRate = bundle.rates[currency] ?? DEFAULT_FX_RATES[currency] ?? 1;
+
+  if (globalSettings && typeof globalSettings === 'object') {
+    if (currency === 'INR') {
+      if (globalSettings.fxUseManualRate && Number(globalSettings.fxManualRateOverride) > 5) {
+        baseRate = Number(globalSettings.fxManualRateOverride);
+      } else {
+        const pct = Math.max(0, Math.min(25, Number(globalSettings.fxMarkupPercent) || 0));
+        const flat = Math.max(0, Math.min(10, Number(globalSettings.fxMarkupInr) || 0));
+        baseRate = baseRate * (1 + pct / 100) + flat;
+      }
+    } else {
+      const intlPct = Math.max(0, Math.min(25, Number(globalSettings.fxIntlMarkupPercent) || 0));
+      baseRate = baseRate * (1 + intlPct / 100);
+    }
+  }
+
+  return {
+    rate: Number(baseRate.toFixed(4)),
+    currency,
+    source: bundle.source
+  };
+}
+
+export function registerFxGeoRoutes(app: express.Express) {
+  const handleGetFxRate = async (req: express.Request, res: express.Response) => {
+    const rawBase = String(req.query.base || 'MYR').trim().toUpperCase();
+    const rawTarget = String(req.query.target || 'INR').trim().toUpperCase();
+    if (!ALLOWED_FX_CURRENCIES.has(rawBase) || !ALLOWED_FX_CURRENCIES.has(rawTarget)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Unsupported currency code.'
+      });
     }
 
-    const fallbackRates = cachedFxBundle?.rates || DEFAULT_FX_RATES;
+    const base = rawBase;
+    const target = rawTarget;
+    const force = req.query.force === '1' || req.query.force === 'true';
+    const ttlSec = Math.max(30, Math.min(3600, Number(req.query.ttlSec) || 120));
+    const ttlMs = ttlSec * 1000;
+
+    const bundle = await fetchLiveMyrFxBundle(force, ttlMs);
+    const rates = bundle.rates;
+    const baseRate = rates[base] || 1;
+    const targetRate = rates[target] || 1;
+    const computedRate = base === 'MYR' ? targetRate : Number((targetRate / baseRate).toFixed(4));
+
     return res.json({
       ok: true,
       base,
       target,
-      rate: fallbackRates[target] ?? 1,
-      rates: fallbackRates,
-      source: cachedFxBundle?.source || 'Treasury Reference Fallback',
-      updatedAt: cachedFxBundle?.updatedAt || new Date().toISOString(),
+      rate: computedRate,
+      rates,
+      source: bundle.source,
+      updatedAt: bundle.updatedAt,
       ttlSec
     });
   };
@@ -186,7 +259,12 @@ export function registerFxGeoRoutes(app: express.Express) {
         .trim()
         .toUpperCase();
 
-      if (headerCountry && headerCountry !== 'XX' && headerCountry !== 'T1' && headerCountry.length === 2) {
+      if (
+        headerCountry &&
+        headerCountry !== 'XX' &&
+        headerCountry !== 'T1' &&
+        /^[A-Z]{2}$/.test(headerCountry)
+      ) {
         return res.json({
           ok: true,
           countryCode: headerCountry,
@@ -197,16 +275,10 @@ export function registerFxGeoRoutes(app: express.Express) {
       }
 
       const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-      const rawIp = forwarded || req.socket.remoteAddress || '';
-      const isLocalIp =
-        !rawIp ||
-        rawIp === '::1' ||
-        rawIp === '127.0.0.1' ||
-        rawIp.startsWith('10.') ||
-        rawIp.startsWith('192.168.') ||
-        rawIp.startsWith('172.');
+      const rawIp = (forwarded || req.socket.remoteAddress || '').replace(/^::ffff:/, '').trim();
 
-      const lookupUrl = isLocalIp
+      // Strictly validate IP with net.isIP() and block private/reserved/metadata IPs from outbound lookup
+      const lookupUrl = isPrivateOrReservedIp(rawIp)
         ? 'https://ipwho.is/'
         : `https://ipwho.is/${encodeURIComponent(rawIp)}`;
 
@@ -217,11 +289,11 @@ export function registerFxGeoRoutes(app: express.Express) {
         if (geoRes.ok) {
           const geoJson: any = await geoRes.json();
           const cc = String(geoJson?.country_code || '').toUpperCase();
-          if (cc && cc.length === 2) {
+          if (/^[A-Z]{2}$/.test(cc)) {
             return res.json({
               ok: true,
               countryCode: cc,
-              countryName: String(geoJson?.country || cc),
+              countryName: String(geoJson?.country || cc).slice(0, 80),
               currency: mapCountryToCurrency(cc),
               source: 'ip-geo'
             });
@@ -270,11 +342,11 @@ export function registerFxGeoRoutes(app: express.Express) {
         if (bdcRes.ok) {
           const bdcJson: any = await bdcRes.json();
           const cc = String(bdcJson?.countryCode || '').trim().toUpperCase();
-          if (cc && cc.length === 2) {
+          if (/^[A-Z]{2}$/.test(cc)) {
             return res.json({
               ok: true,
               countryCode: cc,
-              countryName: String(bdcJson?.countryName || cc),
+              countryName: String(bdcJson?.countryName || cc).slice(0, 80),
               currency: mapCountryToCurrency(cc),
               source: 'browser-geolocation'
             });
@@ -301,11 +373,11 @@ export function registerFxGeoRoutes(app: express.Express) {
         if (nomRes.ok) {
           const nomJson: any = await nomRes.json();
           const cc = String(nomJson?.address?.country_code || '').trim().toUpperCase();
-          if (cc && cc.length === 2) {
+          if (/^[A-Z]{2}$/.test(cc)) {
             return res.json({
               ok: true,
               countryCode: cc,
-              countryName: String(nomJson?.address?.country || cc),
+              countryName: String(nomJson?.address?.country || cc).slice(0, 80),
               currency: mapCountryToCurrency(cc),
               source: 'browser-geolocation'
             });

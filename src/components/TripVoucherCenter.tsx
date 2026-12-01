@@ -18,6 +18,7 @@ import {
   saveRecentBookingId
 } from '../lib/pricing';
 import { downloadInvoicePdf, formatMyr, resolveInvoiceModel } from '../lib/invoicePdf';
+import { apiFetch } from '../lib/csrf';
 import {
   CheckCircle2,
   Clock,
@@ -54,6 +55,7 @@ interface OfficialVoucherCardProps {
   bankAccountName?: string;
   bankPartner?: string;
   bankAccountNumber?: string;
+  accessToken?: string;
   onRefreshSupplierTicket?: (booking: Booking) => Promise<void>;
 }
 
@@ -68,6 +70,7 @@ export function OfficialVoucherCard({
   bankAccountName,
   bankPartner,
   bankAccountNumber,
+  accessToken,
   onRefreshSupplierTicket
 }: OfficialVoucherCardProps) {
   const [refreshingSupplier, setRefreshingSupplier] = useState(false);
@@ -255,7 +258,14 @@ export function OfficialVoucherCard({
               booking.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED' ||
               booking.supplierFulfillmentStatus === 'CANCELLED') && (() => {
               const st = booking.supplierFulfillmentStatus;
-              const pdfUrl = booking.supplierTicketPdfUrl || booking.supplierVoucherUrl;
+              const rawPdfUrl = booking.supplierTicketPdfUrl || booking.supplierVoucherUrl;
+              const pdfUrl =
+                rawPdfUrl &&
+                rawPdfUrl.startsWith('/api/suppliers/ticket-pdf/') &&
+                accessToken &&
+                !rawPdfUrl.includes('access_token=')
+                  ? `${rawPdfUrl}${rawPdfUrl.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(accessToken)}`
+                  : rawPdfUrl;
               const safePdf = Boolean(
                 pdfUrl &&
                   (/^https:\/\//i.test(pdfUrl) || pdfUrl.startsWith('/api/suppliers/ticket-pdf/'))
@@ -688,6 +698,9 @@ export default function TripVoucherCenter({
   const [activeBookingId, setActiveBookingId] = useState<string>(
     initialBookingId || recentBookings[0]?.id || ''
   );
+  const [lookedUpBooking, setLookedUpBooking] = useState<Booking | null>(null);
+  const [lookupAccessToken, setLookupAccessToken] = useState<string | undefined>(undefined);
+  const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupError, setLookupError] = useState('');
 
   // Unlocked hotel payment controls
@@ -711,37 +724,76 @@ export default function TripVoucherCenter({
     }
   }, [initialBookingId, bookings]);
 
-  const activeBooking = useMemo(
-    () => bookings.find((b) => b.id === activeBookingId) || null,
-    [bookings, activeBookingId]
-  );
+  const activeBooking = useMemo(() => {
+    if (lookedUpBooking && (!activeBookingId || lookedUpBooking.id === activeBookingId)) {
+      return bookings.find((b) => b.id === lookedUpBooking.id) || lookedUpBooking;
+    }
+    return bookings.find((b) => b.id === activeBookingId) || null;
+  }, [bookings, activeBookingId, lookedUpBooking]);
 
-  const handleLookup = (e: React.FormEvent) => {
+  const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
     setLookupError('');
     const refClean = lookupRef.trim().toUpperCase();
-    const contactClean = lookupContact.trim().toLowerCase();
-    if (!refClean || !contactClean) {
-      setLookupError('Enter both your Booking Reference ID and booking email or phone number.');
+    const emailClean = lookupContact.trim().toLowerCase();
+    if (!refClean || !emailClean) {
+      setLookupError('Enter both your Booking Reference ID and the email address used at checkout.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
+      setLookupError('Please enter the exact email address used when creating the booking.');
       return;
     }
 
-    const found = bookings.find((b) => {
-      const idMatch = b.id.toUpperCase() === refClean;
-      const emailMatch = (b.email || '').toLowerCase() === contactClean;
-      const phoneClean = (b.phone || '').replace(/\s+/g, '').toLowerCase();
-      const inputPhoneClean = contactClean.replace(/\s+/g, '');
-      const phoneMatch = phoneClean && (phoneClean === inputPhoneClean || phoneClean.endsWith(inputPhoneClean));
-      return idMatch && (emailMatch || phoneMatch);
-    });
+    setLookupBusy(true);
+    try {
+      const res = await apiFetch('/api/bookings/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bookingId: refClean, email: emailClean })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && data?.booking) {
+        setLookedUpBooking(data.booking as Booking);
+        setLookupAccessToken(data.accessToken ? String(data.accessToken) : undefined);
+        saveRecentBookingId(data.booking.id);
+        setActiveBookingId(data.booking.id);
+        return;
+      }
 
-    if (!found) {
-      setLookupError('No matching booking found. Double-check your GFK booking reference and email/phone.');
-      return;
+      // Fallback strictly for a booking created in the current browser session
+      const localMatch = bookings.find(
+        (b) =>
+          b.id.toUpperCase() === refClean &&
+          (b.email || '').trim().toLowerCase() === emailClean
+      );
+      if (localMatch) {
+        setLookedUpBooking(localMatch);
+        setLookupAccessToken(undefined);
+        saveRecentBookingId(localMatch.id);
+        setActiveBookingId(localMatch.id);
+        return;
+      }
+
+      setLookupError(
+        data?.error || 'No matching booking found. Double-check your Booking Reference ID and email address.'
+      );
+    } catch {
+      const localMatch = bookings.find(
+        (b) =>
+          b.id.toUpperCase() === refClean &&
+          (b.email || '').trim().toLowerCase() === emailClean
+      );
+      if (localMatch) {
+        setLookedUpBooking(localMatch);
+        saveRecentBookingId(localMatch.id);
+        setActiveBookingId(localMatch.id);
+      } else {
+        setLookupError('Unable to verify booking right now. Please try again shortly.');
+      }
+    } finally {
+      setLookupBusy(false);
     }
-
-    saveRecentBookingId(found.id);
-    setActiveBookingId(found.id);
   };
 
   const activeProduct = activeBooking ? getNormalizedItem(activeBooking.pkgId) : null;
@@ -796,16 +848,7 @@ export default function TripVoucherCenter({
       ? Math.max(1, Math.round(exactInvoiceTotalMyr * 0.3))
       : exactInvoiceDueMyr;
 
-  const [stripeCardName, setStripeCardName] = useState('');
-  const [stripeCardNumber, setStripeCardNumber] = useState('4242 •••• •••• 4242');
-  const [stripeCardExpiry, setStripeCardExpiry] = useState('08/28');
-  const [stripeCardCvc, setStripeCardCvc] = useState('888');
-
-  useEffect(() => {
-    if (activeBooking?.client) {
-      setStripeCardName(activeBooking.client);
-    }
-  }, [activeBooking?.id, activeBooking?.client]);
+  // Card details are never collected inside our DOM — Stripe Hosted Checkout handles PCI-DSS card entry.
 
   const handlePayNowClick = async () => {
     if (!activeBooking || !onPayUnlockedBooking) return;
@@ -874,22 +917,23 @@ export default function TripVoucherCenter({
           />
         </div>
         <div className="md:col-span-5">
-          <label className="block text-xs font-bold text-zinc-600 mb-1">Registered Email or Mobile</label>
+          <label className="block text-xs font-bold text-zinc-600 mb-1">Registered Booking Email</label>
           <input
-            type="text"
+            type="email"
             value={lookupContact}
             onChange={(e) => setLookupContact(e.target.value)}
-            placeholder="traveler@example.com or +91 9876543210"
+            placeholder="traveler@example.com"
             className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:border-emerald-600"
           />
         </div>
         <div className="md:col-span-3">
           <button
             type="submit"
-            className="w-full bg-zinc-950 hover:bg-zinc-800 text-white py-2.5 px-4 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            disabled={lookupBusy}
+            className="w-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-60 text-white py-2.5 px-4 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Search className="w-4 h-4" />
-            <span>Retrieve Voucher</span>
+            <span>{lookupBusy ? 'Verifying...' : 'Retrieve Voucher'}</span>
           </button>
         </div>
         {lookupError && (
@@ -1114,58 +1158,19 @@ export default function TripVoucherCenter({
           </div>
 
           {payMethod === 'stripe' && (
-            <div className="bg-zinc-50 border border-indigo-200 rounded-2xl p-4 space-y-3">
+            <div className="bg-zinc-50 border border-indigo-200 rounded-2xl p-4 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-zinc-900 flex items-center gap-1.5">
+                <span className="font-extrabold text-zinc-900 flex items-center gap-1.5">
                   <CreditCard className="w-4 h-4 text-indigo-700" />
-                  Stripe Secure Card Checkout &middot; Exact Invoice Amount: {formatMyr(unlockedPayNowMyr)}
+                  Stripe Hosted Checkout &middot; Exact Invoice Amount: {formatMyr(unlockedPayNowMyr)}
                 </span>
                 <span className="text-[11px] font-bold text-emerald-700">
-                  256-Bit SSL Encrypted &middot; Instant Confirmation
+                  PCI-DSS Compliant &middot; Verified by Stripe Webhook
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs">
-                <div className="sm:col-span-5">
-                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">Cardholder Name</label>
-                  <input
-                    type="text"
-                    value={stripeCardName}
-                    onChange={(e) => setStripeCardName(e.target.value)}
-                    placeholder="Name on card"
-                    className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-xl font-semibold text-zinc-900 outline-none focus:border-indigo-600"
-                  />
-                </div>
-                <div className="sm:col-span-4">
-                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">Card Number</label>
-                  <input
-                    type="text"
-                    value={stripeCardNumber}
-                    onChange={(e) => setStripeCardNumber(e.target.value)}
-                    placeholder="4242 •••• •••• 4242"
-                    className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-xl font-mono font-bold text-zinc-900 outline-none focus:border-indigo-600"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">Expiry</label>
-                  <input
-                    type="text"
-                    value={stripeCardExpiry}
-                    onChange={(e) => setStripeCardExpiry(e.target.value)}
-                    placeholder="MM/YY"
-                    className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-xl font-mono font-bold text-zinc-900 outline-none focus:border-indigo-600"
-                  />
-                </div>
-                <div className="sm:col-span-1">
-                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">CVC</label>
-                  <input
-                    type="text"
-                    value={stripeCardCvc}
-                    onChange={(e) => setStripeCardCvc(e.target.value)}
-                    placeholder="888"
-                    className="w-full px-2.5 py-2 bg-white border border-zinc-300 rounded-xl font-mono font-bold text-zinc-900 outline-none focus:border-indigo-600"
-                  />
-                </div>
-              </div>
+              <p className="text-zinc-600 leading-relaxed">
+                For your security, card details are never entered on this page. Clicking below redirects you to Stripe&apos;s encrypted checkout (or notifies our Kuala Lumpur desk if manual billing mode is active).
+              </p>
             </div>
           )}
 
@@ -1229,6 +1234,7 @@ export default function TripVoucherCenter({
           bankAccountName={globalSettings.bankAccountName}
           bankPartner={globalSettings.bankPartner}
           bankAccountNumber={globalSettings.bankAccountNumber}
+          accessToken={lookupAccessToken}
           onRefreshSupplierTicket={onRefreshSupplierTicket}
         />
       ) : (

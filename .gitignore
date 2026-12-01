@@ -4,3 +4,10 @@ coverage/
 *.log
 .env*
 !.env.example
+data/
+public/uploads/
+*.pem
+*.key
+*.p12
+*.pfx
+

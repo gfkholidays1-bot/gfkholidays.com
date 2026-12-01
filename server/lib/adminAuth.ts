@@ -2,12 +2,47 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type express from 'express';
+import QRCode from 'qrcode';
 import { clearCsrfSession, rotateCsrfSession } from './csrfProtection';
+import { getClientIp, logSecurityEvent } from './securityAudit';
+import {
+  HashedBackupCode,
+  buildOtpAuthUri,
+  configureTotpKeyDir,
+  consumeBackupCode,
+  decryptTotpSecret,
+  encryptTotpSecret,
+  generateBackupCodes,
+  generateTotpSecret,
+  verifyTotpCode
+} from './totp';
 
-const OWNER_ADMIN_EMAILS = new Set(['isveenkaur07@gmail.com']);
+export const PRIMARY_OWNER_EMAIL = 'isveenkaur07@gmail.com';
+
+function getPrimaryOwnerEmails(): Set<string> {
+  const emails = new Set<string>([PRIMARY_OWNER_EMAIL]);
+  const extra = String(process.env.ADMIN_GOOGLE_EMAILS || '').trim();
+  if (extra) {
+    for (const raw of extra.split(',')) {
+      const cleaned = raw.trim().toLowerCase();
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+        emails.add(cleaned);
+      }
+    }
+  }
+  return emails;
+}
+
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+const TOKEN_ISSUER = 'gfk-holidays-admin';
+const TOKEN_AUDIENCE = 'gfk-admin-portal';
+const MFA_VERIFY_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const MFA_SETUP_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const ACCOUNT_LOCKOUT_MAX_FAILS = 5;
+const ACCOUNT_LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
+const ACCOUNT_LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 
-// Slow memory-hard password hashing parameters (scrypt N=16384, r=8, p=1, 256-bit random salt, 512-bit key)
+// Retained scrypt constants for backward-compatible exports
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
@@ -16,6 +51,7 @@ const SCRYPT_MAXMEM = 64 * 1024 * 1024;
 const SALT_BYTES = 32;
 
 const ADMIN_ID_PATTERN = /^[a-z0-9._@-]{3,64}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export type StaffRole = 'super_admin' | 'operations' | 'accounts' | 'catalog';
 
@@ -55,18 +91,7 @@ export const DEFAULT_TABS_BY_ROLE: Record<StaffRole, string[]> = {
 
 const VALID_STAFF_ROLES = new Set<StaffRole>(['super_admin', 'operations', 'accounts', 'catalog']);
 
-// Precomputed dummy salt/hash used for constant-time scrypt execution when an ID does not match
-const DUMMY_SALT = crypto.randomBytes(SALT_BYTES).toString('hex');
-const DUMMY_HASH = crypto
-  .scryptSync('dummy-timing-equalizer-secret', DUMMY_SALT, SCRYPT_KEY_LEN, {
-    N: SCRYPT_N,
-    r: SCRYPT_R,
-    p: SCRYPT_P,
-    maxmem: SCRYPT_MAXMEM
-  })
-  .toString('hex');
-
-interface ScryptHashMeta {
+export interface ScryptHashMeta {
   algorithm: 'scrypt';
   scryptParams: {
     N: number;
@@ -78,15 +103,20 @@ interface ScryptHashMeta {
   hash: string;
 }
 
-interface StoredAdminAuth extends ScryptHashMeta {
-  adminId: string;
-  fullName?: string;
-  claimedAt: string;
+export interface StoredGoogleMfaRecord {
+  email: string;
+  totpEnabled: boolean;
+  totpSecretEnc?: string;
+  totpBackupCodes?: HashedBackupCode[];
+  enrolledAt?: string;
   updatedAt?: string;
+  lastLoginAt?: string;
+  tokenValidAfter?: number;
 }
 
-export interface StoredStaffUser extends ScryptHashMeta {
+export interface StoredStaffUser {
   id: string;
+  email: string;
   employeeId: string;
   fullName: string;
   department: string;
@@ -97,16 +127,20 @@ export interface StoredStaffUser extends ScryptHashMeta {
   updatedAt?: string;
   createdBy?: string;
   lastLoginAt?: string;
+  tokenValidAfter?: number;
 }
 
 export interface SanitizedStaffUser {
   id: string;
+  email: string;
   employeeId: string;
   fullName: string;
   department: string;
   staffRole: StaffRole;
   allowedTabs: string[];
   active: boolean;
+  totpEnabled: boolean;
+  backupCodesRemaining: number;
   createdAt: string;
   updatedAt?: string;
   createdBy?: string;
@@ -114,6 +148,8 @@ export interface SanitizedStaffUser {
 }
 
 export interface AdminSessionPayload {
+  iss?: string;
+  aud?: string;
   sub: string;
   userId: string;
   fullName: string;
@@ -122,6 +158,7 @@ export interface AdminSessionPayload {
   allowedTabs: string[];
   isPrimaryOwner: boolean;
   method: 'credentials' | 'google';
+  mfaVerified: boolean;
   jti: string;
   iat: number;
   exp: number;
@@ -132,6 +169,12 @@ export interface AdminAuthDeps {
   getFirebaseApiKey: () => string;
   getFirestoreBaseUrl?: () => { baseUrl: string; apiKey: string };
   getAgents: () => any[];
+  sendAdminResetEmail?: (params: {
+    to: string;
+    adminId: string;
+    resetToken: string;
+    expiresMinutes: number;
+  }) => Promise<boolean>;
 }
 
 // Per-process HMAC signing secret (prefers env secret; falls back to cryptographically random 32-byte key)
@@ -141,8 +184,58 @@ const SESSION_SIGNING_KEY: Buffer = process.env.ADMIN_SESSION_SECRET
 
 const revokedTokenJtis = new Map<string, number>();
 
-// Live staff lookup hook populated when registerAdminAuthRoutes runs so suspended/deleted staff are revoked immediately
+// Live hooks populated when registerAdminAuthRoutes runs so suspended/reset accounts revoke immediately
 let liveStaffActiveCheck: ((userId: string) => StoredStaffUser | null) | null = null;
+let liveMfaRecordCheck: ((email: string) => StoredGoogleMfaRecord | null) | null = null;
+
+// Per-account brute-force lockout tracker (independent of IP address)
+const accountLockouts = new Map<
+  string,
+  { failures: number; firstFailAt: number; lockedUntil: number }
+>();
+
+function checkAccountLockout(accountKey: string): { locked: boolean; retryAfterSec: number } {
+  const key = normalizeAdminId(accountKey);
+  if (!key) return { locked: false, retryAfterSec: 0 };
+  const rec = accountLockouts.get(key);
+  const now = Date.now();
+  if (!rec) return { locked: false, retryAfterSec: 0 };
+  if (rec.lockedUntil > now) {
+    return { locked: true, retryAfterSec: Math.max(1, Math.ceil((rec.lockedUntil - now) / 1000)) };
+  }
+  if (now - rec.firstFailAt > ACCOUNT_LOCKOUT_WINDOW_MS) {
+    accountLockouts.delete(key);
+  }
+  return { locked: false, retryAfterSec: 0 };
+}
+
+function recordAccountFailure(accountKey: string, req: express.Request): void {
+  const key = normalizeAdminId(accountKey);
+  if (!key) return;
+  const now = Date.now();
+  const rec = accountLockouts.get(key);
+  if (!rec || now - rec.firstFailAt > ACCOUNT_LOCKOUT_WINDOW_MS) {
+    accountLockouts.set(key, { failures: 1, firstFailAt: now, lockedUntil: 0 });
+    return;
+  }
+  rec.failures += 1;
+  if (rec.failures >= ACCOUNT_LOCKOUT_MAX_FAILS) {
+    rec.lockedUntil = now + ACCOUNT_LOCKOUT_DURATION_MS;
+    logSecurityEvent({
+      type: 'ACCOUNT_LOCKOUT',
+      severity: 'high',
+      ip: getClientIp(req),
+      actor: key,
+      route: req.path,
+      detail: `Account "${key}" locked for ${Math.round(ACCOUNT_LOCKOUT_DURATION_MS / 60000)} minutes after ${rec.failures} failed verification attempts.`
+    });
+  }
+}
+
+function clearAccountFailures(accountKey: string): void {
+  const key = normalizeAdminId(accountKey);
+  if (key) accountLockouts.delete(key);
+}
 
 function pruneRevokedTokens() {
   const now = Date.now();
@@ -157,6 +250,10 @@ export function normalizeAdminId(raw: unknown): string {
 
 export function isValidAdminId(adminId: string): boolean {
   return ADMIN_ID_PATTERN.test(adminId);
+}
+
+export function isValidEmail(email: string): boolean {
+  return email.length >= 5 && email.length <= 160 && EMAIL_PATTERN.test(email);
 }
 
 function normalizeStaffRole(raw: unknown): StaffRole {
@@ -181,26 +278,32 @@ function normalizeAllowedTabs(rawTabs: unknown, role: StaffRole): string[] {
   return cleaned.length > 0 ? cleaned : [...DEFAULT_TABS_BY_ROLE[role]];
 }
 
-export function sanitizeStaffUser(user: StoredStaffUser): SanitizedStaffUser {
+export function sanitizeStaffUser(
+  user: StoredStaffUser,
+  mfaRecord?: StoredGoogleMfaRecord | null
+): SanitizedStaffUser {
   return {
     id: user.id,
-    employeeId: user.employeeId,
+    email: user.email,
+    employeeId: user.email,
     fullName: user.fullName,
     department: user.department,
     staffRole: user.staffRole,
     allowedTabs: user.allowedTabs,
     active: Boolean(user.active),
+    totpEnabled: Boolean(mfaRecord?.totpEnabled && mfaRecord?.totpSecretEnc),
+    backupCodesRemaining: Array.isArray(mfaRecord?.totpBackupCodes)
+      ? mfaRecord!.totpBackupCodes!.length
+      : 0,
     createdAt: user.createdAt,
     ...(user.updatedAt ? { updatedAt: user.updatedAt } : {}),
     ...(user.createdBy ? { createdBy: user.createdBy } : {}),
-    ...(user.lastLoginAt ? { lastLoginAt: user.lastLoginAt } : {})
+    ...(user.lastLoginAt || mfaRecord?.lastLoginAt
+      ? { lastLoginAt: user.lastLoginAt || mfaRecord?.lastLoginAt }
+      : {})
   };
 }
 
-/**
- * Derives a slow, salted scrypt hash from a plaintext password.
- * The plaintext password is NEVER persisted — only the random salt, parameters, and derived key hash are returned.
- */
 export function hashPasswordSlow(password: string, saltHex?: string): ScryptHashMeta {
   const salt = saltHex || crypto.randomBytes(SALT_BYTES).toString('hex');
   const derived = crypto.scryptSync(password, salt, SCRYPT_KEY_LEN, {
@@ -251,6 +354,75 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(digestA, digestB);
 }
 
+interface MfaChallengePayload {
+  iss: string;
+  aud: string;
+  typ: 'mfa_challenge';
+  stage: 'verify' | 'setup';
+  sub: string; // verified lowercase Google email
+  userId: string;
+  fullName: string;
+  staffRole: StaffRole;
+  allowedTabs: string[];
+  isPrimaryOwner: boolean;
+  method: 'google';
+  iat: number;
+  exp: number;
+}
+
+function signMfaChallengeToken(
+  input: Omit<MfaChallengePayload, 'iss' | 'aud' | 'typ' | 'iat' | 'exp'>,
+  ttlMs: number
+): {
+  challengeToken: string;
+  expiresAt: number;
+} {
+  const now = Date.now();
+  const payload: MfaChallengePayload = {
+    iss: TOKEN_ISSUER,
+    aud: TOKEN_AUDIENCE,
+    typ: 'mfa_challenge',
+    ...input,
+    iat: now,
+    exp: now + ttlMs
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(`mfa:${encoded}`)
+    .digest('base64url');
+  return { challengeToken: `${encoded}.${sig}`, expiresAt: payload.exp };
+}
+
+function verifyMfaChallengeToken(token: string): MfaChallengePayload | null {
+  try {
+    const parts = String(token || '').trim().split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, providedSig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', SESSION_SIGNING_KEY)
+      .update(`mfa:${encoded}`)
+      .digest('base64url');
+    const a = Buffer.from(providedSig, 'utf-8');
+    const b = Buffer.from(expectedSig, 'utf-8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as MfaChallengePayload;
+    if (
+      !parsed ||
+      parsed.typ !== 'mfa_challenge' ||
+      parsed.iss !== TOKEN_ISSUER ||
+      parsed.aud !== TOKEN_AUDIENCE ||
+      !parsed.exp ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function signAdminSession(input: {
   sub: string;
   userId: string;
@@ -258,10 +430,13 @@ function signAdminSession(input: {
   staffRole: StaffRole;
   allowedTabs: string[];
   isPrimaryOwner: boolean;
-  method: 'credentials' | 'google';
+  method: 'google';
+  mfaVerified: true;
 }): { token: string; expiresAt: number } {
   const now = Date.now();
   const payload: AdminSessionPayload = {
+    iss: TOKEN_ISSUER,
+    aud: TOKEN_AUDIENCE,
     sub: input.sub,
     userId: input.userId,
     fullName: input.fullName,
@@ -270,6 +445,7 @@ function signAdminSession(input: {
     allowedTabs: input.allowedTabs,
     isPrimaryOwner: input.isPrimaryOwner,
     method: input.method,
+    mfaVerified: true,
     jti: crypto.randomBytes(16).toString('hex'),
     iat: now,
     exp: now + SESSION_TTL_MS
@@ -308,26 +484,55 @@ export function verifyAdminSessionToken(token: string): AdminSessionPayload | nu
     const parsed = JSON.parse(
       Buffer.from(encodedPayload, 'base64url').toString('utf-8')
     ) as AdminSessionPayload;
-    if (!parsed || parsed.role !== 'admin' || !parsed.exp || parsed.exp <= Date.now()) {
+    if (
+      !parsed ||
+      parsed.role !== 'admin' ||
+      parsed.method !== 'google' ||
+      parsed.mfaVerified !== true ||
+      !parsed.exp ||
+      parsed.exp <= Date.now() ||
+      (parsed.iss && parsed.iss !== TOKEN_ISSUER) ||
+      (parsed.aud && parsed.aud !== TOKEN_AUDIENCE)
+    ) {
       return null;
     }
     if (parsed.jti && revokedTokenJtis.has(parsed.jti)) {
       return null;
     }
-    // Live check for employee accounts: immediately revoke if suspended or removed, and sync live role/tabs
-    if (parsed.userId && parsed.userId.startsWith('emp_') && liveStaffActiveCheck) {
+
+    const email = normalizeAdminId(parsed.sub);
+    if (liveMfaRecordCheck) {
+      const mfaRec = liveMfaRecordCheck(email);
+      if (!mfaRec || !mfaRec.totpEnabled || !mfaRec.totpSecretEnc) {
+        return null;
+      }
+      if (mfaRec.tokenValidAfter && parsed.iat < mfaRec.tokenValidAfter) {
+        return null;
+      }
+    }
+
+    // Live check for non-owner users: immediately revoke if suspended, deleted, or modified
+    if (!parsed.isPrimaryOwner && parsed.userId && parsed.userId.startsWith('usr_') && liveStaffActiveCheck) {
       const liveUser = liveStaffActiveCheck(parsed.userId);
       if (!liveUser || !liveUser.active) {
         return null;
       }
+      if (liveUser.tokenValidAfter && parsed.iat < liveUser.tokenValidAfter) {
+        return null;
+      }
       return {
         ...parsed,
-        sub: liveUser.employeeId,
+        sub: liveUser.email,
         fullName: liveUser.fullName,
         staffRole: liveUser.staffRole,
         allowedTabs: liveUser.allowedTabs
       };
     }
+
+    if (parsed.isPrimaryOwner && !getPrimaryOwnerEmails().has(email)) {
+      return null;
+    }
+
     return {
       ...parsed,
       staffRole: parsed.staffRole || 'super_admin',
@@ -337,7 +542,7 @@ export function verifyAdminSessionToken(token: string): AdminSessionPayload | nu
           : [...ALL_PORTAL_TABS],
       userId: parsed.userId || 'owner',
       fullName: parsed.fullName || parsed.sub || 'Admin',
-      isPrimaryOwner: parsed.isPrimaryOwner ?? true
+      isPrimaryOwner: Boolean(parsed.isPrimaryOwner)
     };
   } catch {
     return null;
@@ -369,7 +574,7 @@ export function requireAdminAuth(
     return res.status(401).json({
       ok: false,
       code: 'ADMIN_AUTH_REQUIRED',
-      error: 'Admin sign-in is required for this action.'
+      error: 'Authorized Google sign-in with 2-Step Verification is required.'
     });
   }
   return next();
@@ -385,17 +590,60 @@ export function requireSuperAdmin(
     return res.status(401).json({
       ok: false,
       code: 'ADMIN_AUTH_REQUIRED',
-      error: 'Admin sign-in is required for this action.'
+      error: 'Authorized Google sign-in with 2-Step Verification is required.'
     });
   }
   if (session.staffRole !== 'super_admin') {
+    logSecurityEvent({
+      type: 'RBAC_SUPER_ADMIN_DENIED',
+      severity: 'warn',
+      ip: getClientIp(req),
+      actor: session.sub,
+      route: req.path,
+      detail: `Staff role "${session.staffRole}" denied Super Admin endpoint ${req.method} ${req.path}`
+    });
     return res.status(403).json({
       ok: false,
       code: 'SUPER_ADMIN_REQUIRED',
-      error: 'Only a Super Admin can manage company staff accounts.'
+      error: 'Only a Super Admin can perform this action.'
     });
   }
   return next();
+}
+
+export function hasAdminTabAccess(session: AdminSessionPayload | null, tab: string): boolean {
+  if (!session) return false;
+  if (session.staffRole === 'super_admin' || session.isPrimaryOwner) return true;
+  return Array.isArray(session.allowedTabs) && session.allowedTabs.includes(tab);
+}
+
+export function requireAdminTab(tab: string): express.RequestHandler {
+  return (req, res, next) => {
+    const session = getAdminSession(req);
+    if (!session) {
+      return res.status(401).json({
+        ok: false,
+        code: 'ADMIN_AUTH_REQUIRED',
+        error: 'Authorized Google sign-in with 2-Step Verification is required.'
+      });
+    }
+    if (!hasAdminTabAccess(session, tab)) {
+      logSecurityEvent({
+        type: 'RBAC_TAB_DENIED',
+        severity: 'warn',
+        ip: getClientIp(req),
+        actor: session.sub,
+        route: req.path,
+        detail: `User "${session.sub}" (role=${session.staffRole}) denied access to tab "${tab}"`
+      });
+      return res.status(403).json({
+        ok: false,
+        code: 'INSUFFICIENT_PERMISSIONS',
+        error: 'Your staff role does not have permission for this module.'
+      });
+    }
+    return next();
+  };
 }
 
 export function createRateLimiter(options: { windowMs: number; maxAttempts: number }) {
@@ -435,7 +683,7 @@ export function createRateLimiter(options: { windowMs: number; maxAttempts: numb
 async function verifyFirebaseIdToken(
   idToken: string,
   apiKey: string
-): Promise<{ email: string; emailVerified: boolean; localId: string } | null> {
+): Promise<{ email: string; emailVerified: boolean; localId: string; displayName?: string } | null> {
   if (!idToken || !apiKey) return null;
   try {
     const res = await fetch(
@@ -453,7 +701,8 @@ async function verifyFirebaseIdToken(
     return {
       email: String(user.email).trim().toLowerCase(),
       emailVerified: Boolean(user.emailVerified),
-      localId: String(user.localId || '')
+      localId: String(user.localId || ''),
+      displayName: user.displayName ? String(user.displayName).trim() : undefined
     };
   } catch {
     return null;
@@ -479,9 +728,12 @@ export function sanitizeSettingsForPublic(settingsItem: any) {
 }
 
 export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDeps) {
-  const authFilePath = path.join(deps.dataDir, 'admin-auth.json');
+  configureTotpKeyDir(deps.dataDir);
   const staffFilePath = path.join(deps.dataDir, 'admin-users.json');
+  const mfaFilePath = path.join(deps.dataDir, 'admin-google-mfa.json');
   const authRateLimit = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 12 });
+  // Pending TOTP enrollments before user confirms first 6-digit code
+  const pendingTotpSecrets = new Map<string, { secret: string; expiresAt: number }>();
 
   const extractFirebaseAuthToken = (req: express.Request): string => {
     const fromHeader = String(req.headers['x-firebase-auth'] || '').trim();
@@ -490,10 +742,14 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     return fromBody;
   };
 
-  // Persists ONLY salted slow scrypt hash JSON (never plaintext passwords) to Firestore security_config/{docId}
-  // using the verified Owner Firebase ID token against strict firestore.rules (isAdmin() only).
+  const ensureDataDir = () => {
+    if (!fs.existsSync(deps.dataDir)) {
+      fs.mkdirSync(deps.dataDir, { recursive: true });
+    }
+  };
+
   const syncSecurityConfigToFirestore = async (
-    docId: 'admin_auth' | 'admin_users',
+    docId: 'admin_users' | 'admin_mfa',
     payloadObj: unknown,
     firebaseIdToken?: string
   ): Promise<boolean> => {
@@ -524,7 +780,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
   };
 
   const fetchSecurityConfigFromFirestore = async <T,>(
-    docId: 'admin_auth' | 'admin_users',
+    docId: 'admin_users' | 'admin_mfa',
     firebaseIdToken?: string
   ): Promise<T | null> => {
     if (!firebaseIdToken || !deps.getFirestoreBaseUrl) return null;
@@ -549,54 +805,77 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     }
   };
 
-  const ensureDataDir = () => {
-    if (!fs.existsSync(deps.dataDir)) {
-      fs.mkdirSync(deps.dataDir, { recursive: true });
+  // Keeps Firestore `admin_users/{email}` in sync so firestore.rules grants access to added Google users
+  const syncAdminUserDocInFirestore = async (
+    user: StoredStaffUser,
+    firebaseIdToken?: string
+  ): Promise<void> => {
+    if (!firebaseIdToken || !deps.getFirestoreBaseUrl) return;
+    try {
+      const { baseUrl, apiKey } = deps.getFirestoreBaseUrl();
+      const url = `${baseUrl}/admin_users/${encodeURIComponent(user.email)}${
+        apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''
+      }`;
+      await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${firebaseIdToken}`
+        },
+        body: JSON.stringify({
+          fields: {
+            email: { stringValue: user.email },
+            fullName: { stringValue: user.fullName },
+            department: { stringValue: user.department },
+            staffRole: { stringValue: user.staffRole },
+            active: { booleanValue: Boolean(user.active) },
+            updatedAt: { stringValue: new Date().toISOString() }
+          }
+        })
+      });
+    } catch {
+      // Non-fatal sync fallback
     }
   };
 
-  const readStoredAdminAuth = (): StoredAdminAuth | null => {
+  const deleteAdminUserDocInFirestore = async (
+    email: string,
+    firebaseIdToken?: string
+  ): Promise<void> => {
+    if (!firebaseIdToken || !deps.getFirestoreBaseUrl) return;
     try {
-      if (fs.existsSync(authFilePath)) {
-        const parsed = JSON.parse(fs.readFileSync(authFilePath, 'utf-8'));
-        if (parsed?.salt && parsed?.hash) {
-          return {
-            adminId: normalizeAdminId(parsed.adminId || 'admin'),
-            fullName: parsed.fullName ? String(parsed.fullName) : 'Primary Admin',
-            algorithm: 'scrypt',
-            scryptParams: {
-              N: Number(parsed.scryptParams?.N) || SCRYPT_N,
-              r: Number(parsed.scryptParams?.r) || SCRYPT_R,
-              p: Number(parsed.scryptParams?.p) || SCRYPT_P,
-              keyLen: Number(parsed.scryptParams?.keyLen) || SCRYPT_KEY_LEN
-            },
-            salt: String(parsed.salt),
-            hash: String(parsed.hash),
-            claimedAt: String(parsed.claimedAt || new Date().toISOString()),
-            updatedAt: parsed.updatedAt ? String(parsed.updatedAt) : undefined
-          };
+      const { baseUrl, apiKey } = deps.getFirestoreBaseUrl();
+      const url = `${baseUrl}/admin_users/${encodeURIComponent(email)}${
+        apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''
+      }`;
+      await fetch(url, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${firebaseIdToken}`
+        }
+      });
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const readMfaStore = (): Record<string, StoredGoogleMfaRecord> => {
+    try {
+      if (fs.existsSync(mfaFilePath)) {
+        const parsed = JSON.parse(fs.readFileSync(mfaFilePath, 'utf-8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
         }
       }
     } catch {
       // Ignore malformed file
     }
-    return null;
+    return {};
   };
 
-  // Stores ONLY Admin ID + scrypt parameters + random salt + derived hash (never plaintext password)
-  const writeStoredAdminAuth = (record: StoredAdminAuth) => {
+  const writeMfaStore = (records: Record<string, StoredGoogleMfaRecord>) => {
     ensureDataDir();
-    const safeRecord: StoredAdminAuth = {
-      adminId: record.adminId,
-      fullName: record.fullName || 'Primary Admin',
-      algorithm: 'scrypt',
-      scryptParams: record.scryptParams,
-      salt: record.salt,
-      hash: record.hash,
-      claimedAt: record.claimedAt,
-      ...(record.updatedAt ? { updatedAt: record.updatedAt } : {})
-    };
-    fs.writeFileSync(authFilePath, JSON.stringify(safeRecord, null, 2), {
+    fs.writeFileSync(mfaFilePath, JSON.stringify(records, null, 2), {
       encoding: 'utf-8',
       mode: 0o600
     });
@@ -608,32 +887,27 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
         const parsed = JSON.parse(fs.readFileSync(staffFilePath, 'utf-8'));
         if (Array.isArray(parsed)) {
           return parsed
-            .filter((u) => u && u.id && u.employeeId && u.salt && u.hash)
+            .filter((u) => u && u.id && (u.email || u.employeeId))
             .map((u) => {
               const role = normalizeStaffRole(u.staffRole);
+              const email = normalizeAdminId(u.email || u.employeeId);
               return {
-                id: String(u.id),
-                employeeId: normalizeAdminId(u.employeeId),
-                fullName: String(u.fullName || u.employeeId).trim(),
+                id: String(u.id).startsWith('usr_') ? String(u.id) : `usr_${String(u.id).replace(/^emp_/, '')}`,
+                email,
+                employeeId: email,
+                fullName: String(u.fullName || email).trim(),
                 department: String(u.department || 'Operations').trim(),
                 staffRole: role,
                 allowedTabs: normalizeAllowedTabs(u.allowedTabs, role),
                 active: u.active !== false,
-                algorithm: 'scrypt' as const,
-                scryptParams: {
-                  N: Number(u.scryptParams?.N) || SCRYPT_N,
-                  r: Number(u.scryptParams?.r) || SCRYPT_R,
-                  p: Number(u.scryptParams?.p) || SCRYPT_P,
-                  keyLen: Number(u.scryptParams?.keyLen) || SCRYPT_KEY_LEN
-                },
-                salt: String(u.salt),
-                hash: String(u.hash),
                 createdAt: String(u.createdAt || new Date().toISOString()),
                 ...(u.updatedAt ? { updatedAt: String(u.updatedAt) } : {}),
                 ...(u.createdBy ? { createdBy: String(u.createdBy) } : {}),
-                ...(u.lastLoginAt ? { lastLoginAt: String(u.lastLoginAt) } : {})
+                ...(u.lastLoginAt ? { lastLoginAt: String(u.lastLoginAt) } : {}),
+                ...(u.tokenValidAfter ? { tokenValidAfter: Number(u.tokenValidAfter) } : {})
               };
-            });
+            })
+            .filter((u) => isValidEmail(u.email));
         }
       }
     } catch {
@@ -644,23 +918,20 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
 
   const writeStaffUsers = (users: StoredStaffUser[]) => {
     ensureDataDir();
-    // Explicitly whitelist fields so plaintext passwords can NEVER be persisted
     const safeList: StoredStaffUser[] = users.map((u) => ({
       id: u.id,
-      employeeId: u.employeeId,
+      email: u.email,
+      employeeId: u.email,
       fullName: u.fullName,
       department: u.department,
       staffRole: u.staffRole,
       allowedTabs: u.allowedTabs,
       active: Boolean(u.active),
-      algorithm: 'scrypt',
-      scryptParams: u.scryptParams,
-      salt: u.salt,
-      hash: u.hash,
       createdAt: u.createdAt,
       ...(u.updatedAt ? { updatedAt: u.updatedAt } : {}),
       ...(u.createdBy ? { createdBy: u.createdBy } : {}),
-      ...(u.lastLoginAt ? { lastLoginAt: u.lastLoginAt } : {})
+      ...(u.lastLoginAt ? { lastLoginAt: u.lastLoginAt } : {}),
+      ...(u.tokenValidAfter ? { tokenValidAfter: u.tokenValidAfter } : {})
     }));
     fs.writeFileSync(staffFilePath, JSON.stringify(safeList, null, 2), {
       encoding: 'utf-8',
@@ -673,8 +944,22 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     return staff.find((u) => u.id === userId) || null;
   };
 
-  const getEnvAdminId = (): string => normalizeAdminId(process.env.ADMIN_ID || 'admin');
-  const getEnvPasscode = (): string => String(process.env.ADMIN_PASSCODE || '').trim();
+  liveMfaRecordCheck = (email: string) => {
+    const store = readMfaStore();
+    return store[normalizeAdminId(email)] || null;
+  };
+
+  const generateLocalQrDataUrl = async (otpauthUri: string): Promise<string> => {
+    try {
+      return await QRCode.toDataURL(otpauthUri, {
+        width: 220,
+        margin: 1,
+        errorCorrectionLevel: 'M'
+      });
+    } catch {
+      return '';
+    }
+  };
 
   // Check Admin Portal lock & active staff profile
   app.get('/api/admin/auth/status', async (req, res) => {
@@ -682,329 +967,701 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     const session = getAdminSession(req);
     const fbToken = extractFirebaseAuthToken(req);
 
-    let stored = readStoredAdminAuth();
-    let staffList = readStaffUsers();
-
-    // Hydrate from Firestore security_config if local server disk was reset and Owner Firebase token is present
     if (session?.isPrimaryOwner && fbToken) {
-      if (!stored) {
-        const cloudAuth = await fetchSecurityConfigFromFirestore<StoredAdminAuth>(
-          'admin_auth',
-          fbToken
-        );
-        if (cloudAuth?.salt && cloudAuth?.hash && cloudAuth?.adminId) {
-          writeStoredAdminAuth(cloudAuth);
-          stored = readStoredAdminAuth();
-        }
-      }
-      if (staffList.length === 0) {
+      if (readStaffUsers().length === 0) {
         const cloudStaff = await fetchSecurityConfigFromFirestore<StoredStaffUser[]>(
           'admin_users',
           fbToken
         );
         if (Array.isArray(cloudStaff) && cloudStaff.length > 0) {
           writeStaffUsers(cloudStaff);
-          staffList = readStaffUsers();
+        }
+      }
+      if (Object.keys(readMfaStore()).length === 0) {
+        const cloudMfa = await fetchSecurityConfigFromFirestore<Record<string, StoredGoogleMfaRecord>>(
+          'admin_mfa',
+          fbToken
+        );
+        if (cloudMfa && typeof cloudMfa === 'object' && Object.keys(cloudMfa).length > 0) {
+          writeMfaStore(cloudMfa);
         }
       }
     }
 
-    const hasBootstrapEnv = Boolean(getEnvPasscode());
+    const mfaStore = readMfaStore();
+    const activeMfa = session ? mfaStore[normalizeAdminId(session.sub)] : null;
 
     return res.json({
       ok: true,
-      configured: Boolean(stored) || hasBootstrapEnv || staffList.some((u) => u.active),
+      configured: true,
+      googleOnly: true,
+      mandatory2FA: true,
       authenticated: Boolean(session),
       authMethod: session?.method || null,
-      // Only expose account metadata to an already-authenticated session
+      primaryOwnerEmail: PRIMARY_OWNER_EMAIL,
       ...(session
         ? {
             adminId: session.sub,
+            email: session.sub,
             userId: session.userId,
             fullName: session.fullName,
             staffRole: session.staffRole,
             allowedTabs: session.allowedTabs,
             isPrimaryOwner: session.isPrimaryOwner,
-            canChangeAdminId: session.isPrimaryOwner,
-            hasStoredDbPassword: Boolean(stored),
-            requiresCurrentPassword:
-              session.method !== 'google' &&
-              (!session.isPrimaryOwner || Boolean(stored)),
-            updatedAt: session.isPrimaryOwner
-              ? stored?.updatedAt || stored?.claimedAt || null
-              : staffList.find((u) => u.id === session.userId)?.updatedAt || null
+            totpEnabled: Boolean(activeMfa?.totpEnabled),
+            backupCodesRemaining: Array.isArray(activeMfa?.totpBackupCodes)
+              ? activeMfa!.totpBackupCodes!.length
+              : 0,
+            updatedAt: activeMfa?.updatedAt || activeMfa?.enrolledAt || null
           }
-        : {}),
-      adminEmailHint: 'Owner Google Sign-In enabled'
+        : {})
     });
   });
 
-  // One-time first-run Primary Admin setup (stores ONLY salted slow scrypt hash; locks once claimed)
-  app.post('/api/admin/auth/setup', (req, res) => {
-    const limit = authRateLimit(req);
-    if (!limit.allowed) {
-      return res.status(429).json({
-        ok: false,
-        error: `Too many attempts. Please wait ${limit.retryAfterSec}s before trying again.`
-      });
-    }
-
-    if (readStoredAdminAuth() || getEnvPasscode() || readStaffUsers().length > 0) {
-      return res.status(409).json({
-        ok: false,
-        error: 'Admin credentials are already configured. Please sign in with your ID and password.'
-      });
-    }
-
-    const adminId = normalizeAdminId(req.body?.adminId);
-    const password = String(req.body?.password ?? req.body?.passcode ?? '').trim();
-
-    if (!isValidAdminId(adminId)) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Admin ID must be 3–64 characters using letters, numbers, dots, underscores, hyphens, or @.'
-      });
-    }
-    if (password.length < 8 || password.length > 128) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Choose a strong password of at least 8 characters.'
-      });
-    }
-
-    const hashed = hashPasswordSlow(password);
-    writeStoredAdminAuth({
-      adminId,
-      fullName: 'Primary Admin',
-      algorithm: hashed.algorithm,
-      scryptParams: hashed.scryptParams,
-      salt: hashed.salt,
-      hash: hashed.hash,
-      claimedAt: new Date().toISOString()
-    });
-
-    const { token, expiresAt } = signAdminSession({
-      sub: adminId,
-      userId: 'owner',
-      fullName: 'Primary Admin',
-      staffRole: 'super_admin',
-      allowedTabs: [...ALL_PORTAL_TABS],
-      isPrimaryOwner: true,
-      method: 'credentials'
-    });
-    const csrf = rotateCsrfSession(req, res);
-    return res.json({
-      ok: true,
-      token,
-      expiresAt,
-      adminId,
-      fullName: 'Primary Admin',
-      staffRole: 'super_admin',
-      allowedTabs: [...ALL_PORTAL_TABS],
-      method: 'credentials',
-      csrfToken: csrf.csrfToken,
-      csrfExpiresAt: csrf.expiresAt
+  // Legacy password setup disabled — Admin Portal is Google Sign-In + Mandatory 2-Step Verification only
+  app.post('/api/admin/auth/setup', (_req, res) => {
+    return res.status(410).json({
+      ok: false,
+      code: 'GOOGLE_AUTH_REQUIRED',
+      error: `Admin Portal sign-in uses authorized Google / Gmail accounts (${PRIMARY_OWNER_EMAIL}) with mandatory 2-Step Verification.`
     });
   });
 
-  // Unified Admin & Company Employee Sign-In (works completely standalone outside Google Workspace)
+  // Step 1 of Admin Sign-In: Verify Google/Gmail Firebase ID Token & trigger Mandatory 2-Step Verification
   app.post('/api/admin/auth/login', async (req, res) => {
     const limit = authRateLimit(req);
     if (!limit.allowed) {
       return res.status(429).json({
         ok: false,
+        code: 'RATE_LIMITED',
         error: `Too many sign-in attempts. Please wait ${limit.retryAfterSec}s.`
       });
     }
 
     const firebaseIdToken = String(req.body?.firebaseIdToken || '').trim();
-    if (firebaseIdToken) {
-      const verifiedUser = await verifyFirebaseIdToken(firebaseIdToken, deps.getFirebaseApiKey());
-      if (
-        !verifiedUser ||
-        !verifiedUser.emailVerified ||
-        !OWNER_ADMIN_EMAILS.has(verifiedUser.email)
-      ) {
+    if (!firebaseIdToken) {
+      logSecurityEvent({
+        type: 'ADMIN_PASSWORD_LOGIN_BLOCKED',
+        severity: 'warn',
+        ip: getClientIp(req),
+        route: '/api/admin/auth/login',
+        detail: 'Blocked non-Google login attempt against Google-only Admin Portal.'
+      });
+      return res.status(403).json({
+        ok: false,
+        code: 'GOOGLE_AUTH_REQUIRED',
+        error: 'Admin Portal requires signing in with an authorized Google / Gmail account and 2-Step Verification.'
+      });
+    }
+
+    const verifiedUser = await verifyFirebaseIdToken(firebaseIdToken, deps.getFirebaseApiKey());
+    if (!verifiedUser || !verifiedUser.emailVerified) {
+      logSecurityEvent({
+        type: 'ADMIN_GOOGLE_VERIFY_FAILED',
+        severity: 'warn',
+        ip: getClientIp(req),
+        route: '/api/admin/auth/login',
+        detail: 'Invalid or unverified Google ID token submitted to Admin Portal.'
+      });
+      return res.status(401).json({
+        ok: false,
+        code: 'INVALID_GOOGLE_TOKEN',
+        error: 'Could not verify your Google account. Ensure your email is verified and try again.'
+      });
+    }
+
+    const email = normalizeAdminId(verifiedUser.email);
+
+    const lockout = checkAccountLockout(email);
+    if (lockout.locked) {
+      return res.status(429).json({
+        ok: false,
+        code: 'ACCOUNT_LOCKED',
+        error: `This account is temporarily locked due to repeated failed verification attempts. Retry in ${lockout.retryAfterSec}s.`
+      });
+    }
+
+    // Hydrate staff & MFA stores from Firestore security_config if container restarted
+    const primaryOwners = getPrimaryOwnerEmails();
+    const isPrimaryOwner = primaryOwners.has(email);
+
+    if (readStaffUsers().length === 0) {
+      const cloudStaff = await fetchSecurityConfigFromFirestore<StoredStaffUser[]>(
+        'admin_users',
+        firebaseIdToken
+      );
+      if (Array.isArray(cloudStaff) && cloudStaff.length > 0) {
+        writeStaffUsers(cloudStaff);
+      }
+    }
+    if (Object.keys(readMfaStore()).length === 0) {
+      const cloudMfa = await fetchSecurityConfigFromFirestore<Record<string, StoredGoogleMfaRecord>>(
+        'admin_mfa',
+        firebaseIdToken
+      );
+      if (cloudMfa && typeof cloudMfa === 'object' && Object.keys(cloudMfa).length > 0) {
+        writeMfaStore(cloudMfa);
+      }
+    }
+
+    let userId = 'owner';
+    let fullName = verifiedUser.displayName || 'Primary Owner';
+    let staffRole: StaffRole = 'super_admin';
+    let allowedTabs: string[] = [...ALL_PORTAL_TABS];
+
+    if (!isPrimaryOwner) {
+      const staffUsers = readStaffUsers();
+      const matched = staffUsers.find((u) => timingSafeStringEqual(email, u.email));
+      if (!matched) {
+        logSecurityEvent({
+          type: 'ADMIN_GOOGLE_UNAUTHORIZED',
+          severity: 'warn',
+          ip: getClientIp(req),
+          actor: email,
+          route: '/api/admin/auth/login',
+          detail: `Unauthorized Google account "${email}" attempted to sign in to Admin Portal.`
+        });
         return res.status(403).json({
           ok: false,
-          error: 'This Google account is not authorized to access the Admin Portal.'
+          code: 'UNAUTHORIZED_GOOGLE_ACCOUNT',
+          error: `Access denied for ${email}. Only ${PRIMARY_OWNER_EMAIL} and users added in Account Management are permitted.`
         });
       }
-      // Hydrate Primary Admin & Staff salted hashes from Firestore security_config if container restarted
-      if (!readStoredAdminAuth()) {
-        const cloudAuth = await fetchSecurityConfigFromFirestore<StoredAdminAuth>(
-          'admin_auth',
-          firebaseIdToken
-        );
-        if (cloudAuth?.salt && cloudAuth?.hash && cloudAuth?.adminId) {
-          writeStoredAdminAuth(cloudAuth);
-        }
-      }
-      if (readStaffUsers().length === 0) {
-        const cloudStaff = await fetchSecurityConfigFromFirestore<StoredStaffUser[]>(
-          'admin_users',
-          firebaseIdToken
-        );
-        if (Array.isArray(cloudStaff) && cloudStaff.length > 0) {
-          writeStaffUsers(cloudStaff);
-        }
-      }
-      const hydratedStored = readStoredAdminAuth();
-      const { token, expiresAt } = signAdminSession({
-        sub: hydratedStored?.adminId || verifiedUser.email,
-        userId: 'owner',
-        fullName: hydratedStored?.fullName || 'Owner Admin',
-        staffRole: 'super_admin',
-        allowedTabs: [...ALL_PORTAL_TABS],
-        isPrimaryOwner: true,
-        method: 'google'
-      });
-      const csrf = rotateCsrfSession(req, res);
-      return res.json({
-        ok: true,
-        token,
-        expiresAt,
-        adminId: hydratedStored?.adminId || verifiedUser.email,
-        fullName: hydratedStored?.fullName || 'Owner Admin',
-        staffRole: 'super_admin',
-        allowedTabs: [...ALL_PORTAL_TABS],
-        method: 'google',
-        email: verifiedUser.email,
-        csrfToken: csrf.csrfToken,
-        csrfExpiresAt: csrf.expiresAt
-      });
-    }
-
-    const loginId = normalizeAdminId(req.body?.adminId ?? req.body?.employeeId);
-    const password = String(req.body?.password ?? req.body?.passcode ?? '').trim();
-    if (!loginId || !password) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Please enter both your ID and password.'
-      });
-    }
-
-    const stored = readStoredAdminAuth();
-    const envPasscode = getEnvPasscode();
-    const staffUsers = readStaffUsers();
-
-    if (!stored && !envPasscode && staffUsers.length === 0) {
-      return res.status(400).json({
-        ok: false,
-        code: 'SETUP_REQUIRED',
-        error: 'Admin ID and password have not been set up yet.'
-      });
-    }
-
-    // 1. Check Primary Super Admin (stored salted scrypt hash supersedes bootstrap env secret once rotated)
-    if (stored) {
-      if (timingSafeStringEqual(loginId, stored.adminId)) {
-        if (!verifySlowPasswordHash(password, stored)) {
-          return res.status(401).json({ ok: false, error: 'Invalid ID or password.' });
-        }
-        const { token, expiresAt } = signAdminSession({
-          sub: stored.adminId,
-          userId: 'owner',
-          fullName: stored.fullName || 'Primary Admin',
-          staffRole: 'super_admin',
-          allowedTabs: [...ALL_PORTAL_TABS],
-          isPrimaryOwner: true,
-          method: 'credentials'
+      if (!matched.active) {
+        logSecurityEvent({
+          type: 'ADMIN_SUSPENDED_LOGIN_BLOCKED',
+          severity: 'warn',
+          ip: getClientIp(req),
+          actor: email,
+          route: '/api/admin/auth/login',
+          detail: `Suspended staff account "${email}" attempted to sign in.`
         });
-        const csrf = rotateCsrfSession(req, res);
-        return res.json({
-          ok: true,
-          token,
-          expiresAt,
-          adminId: stored.adminId,
-          fullName: stored.fullName || 'Primary Admin',
-          staffRole: 'super_admin',
-          allowedTabs: [...ALL_PORTAL_TABS],
-          method: 'credentials',
-          csrfToken: csrf.csrfToken,
-          csrfExpiresAt: csrf.expiresAt
-        });
-      }
-    } else if (envPasscode) {
-      // Bootstrap primary login before in-app rotation
-      if (timingSafeStringEqual(loginId, getEnvAdminId())) {
-        if (!timingSafeStringEqual(password, envPasscode)) {
-          return res.status(401).json({ ok: false, error: 'Invalid ID or password.' });
-        }
-        const { token, expiresAt } = signAdminSession({
-          sub: getEnvAdminId(),
-          userId: 'owner',
-          fullName: 'Primary Admin',
-          staffRole: 'super_admin',
-          allowedTabs: [...ALL_PORTAL_TABS],
-          isPrimaryOwner: true,
-          method: 'credentials'
-        });
-        const csrf = rotateCsrfSession(req, res);
-        return res.json({
-          ok: true,
-          token,
-          expiresAt,
-          adminId: getEnvAdminId(),
-          fullName: 'Primary Admin',
-          staffRole: 'super_admin',
-          allowedTabs: [...ALL_PORTAL_TABS],
-          method: 'credentials',
-          csrfToken: csrf.csrfToken,
-          csrfExpiresAt: csrf.expiresAt
-        });
-      }
-    }
-
-    // 2. Check Company Staff / Employee Directory (salted slow scrypt hash per employee)
-    const matchedEmployee = staffUsers.find((u) => timingSafeStringEqual(loginId, u.employeeId));
-    if (matchedEmployee) {
-      const passOk = verifySlowPasswordHash(password, matchedEmployee);
-      if (!passOk) {
-        return res.status(401).json({ ok: false, error: 'Invalid ID or password.' });
-      }
-      if (!matchedEmployee.active) {
         return res.status(403).json({
           ok: false,
-          error: 'This employee account is suspended. Please contact your Super Admin.'
+          code: 'ACCOUNT_SUSPENDED',
+          error: 'This account has been suspended. Please contact your Super Admin.'
         });
       }
-      matchedEmployee.lastLoginAt = new Date().toISOString();
-      writeStaffUsers(staffUsers);
+      userId = matched.id;
+      fullName = matched.fullName || verifiedUser.displayName || email;
+      staffRole = matched.staffRole;
+      allowedTabs = matched.allowedTabs;
+    }
 
-      const { token, expiresAt } = signAdminSession({
-        sub: matchedEmployee.employeeId,
-        userId: matchedEmployee.id,
-        fullName: matchedEmployee.fullName,
-        staffRole: matchedEmployee.staffRole,
-        allowedTabs: matchedEmployee.allowedTabs,
-        isPrimaryOwner: false,
-        method: 'credentials'
-      });
-      const csrf = rotateCsrfSession(req, res);
+    // Mandatory 2-Step Verification check for ALL accounts (including isveenkaur07@gmail.com)
+    const mfaStore = readMfaStore();
+    const existingMfa = mfaStore[email];
+
+    if (existingMfa?.totpEnabled && existingMfa?.totpSecretEnc) {
+      const challenge = signMfaChallengeToken(
+        {
+          stage: 'verify',
+          sub: email,
+          userId,
+          fullName,
+          staffRole,
+          allowedTabs,
+          isPrimaryOwner,
+          method: 'google'
+        },
+        MFA_VERIFY_TTL_MS
+      );
       return res.json({
         ok: true,
-        token,
-        expiresAt,
-        adminId: matchedEmployee.employeeId,
-        userId: matchedEmployee.id,
-        fullName: matchedEmployee.fullName,
-        staffRole: matchedEmployee.staffRole,
-        allowedTabs: matchedEmployee.allowedTabs,
-        method: 'credentials',
-        csrfToken: csrf.csrfToken,
-        csrfExpiresAt: csrf.expiresAt
+        mfaRequired: true,
+        mfaChallengeToken: challenge.challengeToken,
+        expiresAt: challenge.expiresAt,
+        email,
+        fullName
       });
     }
 
-    // Constant-time dummy scrypt execution when ID does not match any account
-    verifySlowPasswordHash(password, {
-      salt: DUMMY_SALT,
-      hash: DUMMY_HASH,
-      scryptParams: { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, keyLen: SCRYPT_KEY_LEN }
+    // First-time sign-in (or post-2FA-reset): require mandatory 2-Step Verification enrollment BEFORE granting portal access
+    const secret = generateTotpSecret();
+    const otpauthUri = buildOtpAuthUri(email, secret, 'GFK Holidays Admin');
+    const qrCodeDataUrl = await generateLocalQrDataUrl(otpauthUri);
+    pendingTotpSecrets.set(email, {
+      secret,
+      expiresAt: Date.now() + MFA_SETUP_TTL_MS
     });
-    return res.status(401).json({ ok: false, error: 'Invalid ID or password.' });
+
+    const challenge = signMfaChallengeToken(
+      {
+        stage: 'setup',
+        sub: email,
+        userId,
+        fullName,
+        staffRole,
+        allowedTabs,
+        isPrimaryOwner,
+        method: 'google'
+      },
+      MFA_SETUP_TTL_MS
+    );
+
+    return res.json({
+      ok: true,
+      mfaSetupRequired: true,
+      mfaChallengeToken: challenge.challengeToken,
+      expiresAt: challenge.expiresAt,
+      email,
+      fullName,
+      secret,
+      otpauthUri,
+      qrCodeDataUrl,
+      issuer: 'GFK Holidays Admin'
+    });
   });
+
+  // Step 2A (First-Time Login): Complete Mandatory 2-Step Verification Enrollment & Issue Verified Session
+  app.post('/api/admin/auth/complete-2fa-setup', async (req, res) => {
+    const limit = authRateLimit(req);
+    if (!limit.allowed) {
+      return res.status(429).json({
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: `Too many verification attempts. Please wait ${limit.retryAfterSec}s.`
+      });
+    }
+
+    const challengeToken = String(req.body?.mfaChallengeToken || '').trim();
+    const rawCode = String(req.body?.code || '').trim();
+    const fbToken = extractFirebaseAuthToken(req);
+
+    const challenge = verifyMfaChallengeToken(challengeToken);
+    if (!challenge || challenge.stage !== 'setup') {
+      return res.status(401).json({
+        ok: false,
+        code: 'MFA_CHALLENGE_EXPIRED',
+        error: 'Your 2-Step Verification setup session expired. Please sign in with Google again.'
+      });
+    }
+
+    const email = normalizeAdminId(challenge.sub);
+    const lockout = checkAccountLockout(email);
+    if (lockout.locked) {
+      return res.status(429).json({
+        ok: false,
+        code: 'ACCOUNT_LOCKED',
+        error: `Account temporarily locked. Retry in ${lockout.retryAfterSec}s.`
+      });
+    }
+
+    const pending = pendingTotpSecrets.get(email);
+    if (!pending || pending.expiresAt <= Date.now()) {
+      pendingTotpSecrets.delete(email);
+      return res.status(401).json({
+        ok: false,
+        code: 'MFA_SETUP_EXPIRED',
+        error: 'Your 2-Step Verification setup key expired. Please sign in with Google again.'
+      });
+    }
+
+    const check = verifyTotpCode(pending.secret, rawCode, `setup:${email}`);
+    if (!check.valid) {
+      recordAccountFailure(email, req);
+      return res.status(400).json({
+        ok: false,
+        code: 'INVALID_2FA_CODE',
+        error: 'That 6-digit authenticator code did not match. Check your phone clock and try again.'
+      });
+    }
+
+    pendingTotpSecrets.delete(email);
+    clearAccountFailures(email);
+
+    const encryptedSecret = encryptTotpSecret(pending.secret);
+    const { plaintextCodes, hashedCodes } = generateBackupCodes(8);
+    const nowIso = new Date().toISOString();
+
+    const mfaStore = readMfaStore();
+    mfaStore[email] = {
+      email,
+      totpEnabled: true,
+      totpSecretEnc: encryptedSecret,
+      totpBackupCodes: hashedCodes,
+      enrolledAt: nowIso,
+      updatedAt: nowIso,
+      lastLoginAt: nowIso
+    };
+    writeMfaStore(mfaStore);
+    await syncSecurityConfigToFirestore('admin_mfa', mfaStore, fbToken);
+
+    if (!challenge.isPrimaryOwner) {
+      const users = readStaffUsers();
+      const idx = users.findIndex((u) => u.id === challenge.userId);
+      if (idx >= 0) {
+        users[idx].lastLoginAt = nowIso;
+        writeStaffUsers(users);
+      }
+    }
+
+    const { token, expiresAt } = signAdminSession({
+      sub: email,
+      userId: challenge.userId,
+      fullName: challenge.fullName,
+      staffRole: challenge.staffRole,
+      allowedTabs: challenge.allowedTabs,
+      isPrimaryOwner: challenge.isPrimaryOwner,
+      method: 'google',
+      mfaVerified: true
+    });
+    const csrf = rotateCsrfSession(req, res);
+
+    logSecurityEvent({
+      type: 'ADMIN_2FA_ENROLLED_AND_SIGNED_IN',
+      severity: 'info',
+      ip: getClientIp(req),
+      actor: email,
+      route: '/api/admin/auth/complete-2fa-setup',
+      detail: 'Completed mandatory 2-Step Verification enrollment via Google Sign-In.'
+    });
+
+    return res.json({
+      ok: true,
+      token,
+      expiresAt,
+      adminId: email,
+      email,
+      userId: challenge.userId,
+      fullName: challenge.fullName,
+      staffRole: challenge.staffRole,
+      allowedTabs: challenge.allowedTabs,
+      isPrimaryOwner: challenge.isPrimaryOwner,
+      method: 'google',
+      mfaVerified: true,
+      backupCodes: plaintextCodes,
+      csrfToken: csrf.csrfToken,
+      csrfExpiresAt: csrf.expiresAt
+    });
+  });
+
+  // Step 2B (Returning Login): Verify 6-digit Authenticator App code or single-use backup code
+  app.post('/api/admin/auth/verify-totp', async (req, res) => {
+    const limit = authRateLimit(req);
+    if (!limit.allowed) {
+      return res.status(429).json({
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: `Too many verification attempts. Please wait ${limit.retryAfterSec}s.`
+      });
+    }
+
+    const challengeToken = String(req.body?.mfaChallengeToken || '').trim();
+    const rawCode = String(req.body?.code || '').trim();
+    const fbToken = extractFirebaseAuthToken(req);
+
+    const challenge = verifyMfaChallengeToken(challengeToken);
+    if (!challenge || challenge.stage !== 'verify') {
+      return res.status(401).json({
+        ok: false,
+        code: 'MFA_CHALLENGE_EXPIRED',
+        error: 'Your 2-Step Verification window expired. Please sign in with Google again.'
+      });
+    }
+
+    const email = normalizeAdminId(challenge.sub);
+    const lockout = checkAccountLockout(email);
+    if (lockout.locked) {
+      return res.status(429).json({
+        ok: false,
+        code: 'ACCOUNT_LOCKED',
+        error: `Account temporarily locked. Retry in ${lockout.retryAfterSec}s.`
+      });
+    }
+
+    const mfaStore = readMfaStore();
+    const record = mfaStore[email];
+    if (!record || !record.totpEnabled || !record.totpSecretEnc) {
+      return res.status(401).json({
+        ok: false,
+        code: 'MFA_REENROLL_REQUIRED',
+        error: '2-Step Verification needs to be set up again. Please sign in with Google.'
+      });
+    }
+
+    let verified = false;
+    let usedBackupCode = false;
+    const secret = decryptTotpSecret(record.totpSecretEnc);
+
+    if (secret && verifyTotpCode(secret, rawCode, `google-mfa:${email}`).valid) {
+      verified = true;
+    } else if (Array.isArray(record.totpBackupCodes) && record.totpBackupCodes.length > 0) {
+      const backupCheck = consumeBackupCode(rawCode, record.totpBackupCodes);
+      if (backupCheck.matched) {
+        verified = true;
+        usedBackupCode = true;
+        record.totpBackupCodes = backupCheck.remaining;
+      }
+    }
+
+    if (!verified) {
+      recordAccountFailure(email, req);
+      logSecurityEvent({
+        type: 'ADMIN_2FA_FAILED',
+        severity: 'warn',
+        ip: getClientIp(req),
+        actor: email,
+        route: '/api/admin/auth/verify-totp',
+        detail: 'Invalid 2-Step Verification authenticator or backup code submitted.'
+      });
+      return res.status(401).json({
+        ok: false,
+        code: 'INVALID_2FA_CODE',
+        error: 'Invalid 6-digit authenticator code or backup code.'
+      });
+    }
+
+    clearAccountFailures(email);
+    const nowIso = new Date().toISOString();
+    record.lastLoginAt = nowIso;
+    record.updatedAt = nowIso;
+    mfaStore[email] = record;
+    writeMfaStore(mfaStore);
+    await syncSecurityConfigToFirestore('admin_mfa', mfaStore, fbToken);
+
+    if (!challenge.isPrimaryOwner) {
+      const users = readStaffUsers();
+      const idx = users.findIndex((u) => u.id === challenge.userId && u.active);
+      if (idx < 0) {
+        return res.status(403).json({
+          ok: false,
+          code: 'ACCOUNT_SUSPENDED',
+          error: 'This account is no longer active.'
+        });
+      }
+      users[idx].lastLoginAt = nowIso;
+      writeStaffUsers(users);
+    }
+
+    const { token, expiresAt } = signAdminSession({
+      sub: email,
+      userId: challenge.userId,
+      fullName: challenge.fullName,
+      staffRole: challenge.staffRole,
+      allowedTabs: challenge.allowedTabs,
+      isPrimaryOwner: challenge.isPrimaryOwner,
+      method: 'google',
+      mfaVerified: true
+    });
+    const csrf = rotateCsrfSession(req, res);
+
+    logSecurityEvent({
+      type: 'ADMIN_2FA_VERIFIED',
+      severity: 'info',
+      ip: getClientIp(req),
+      actor: email,
+      route: '/api/admin/auth/verify-totp',
+      detail: usedBackupCode
+        ? '2-Step Verification passed using single-use backup code.'
+        : '2-Step Verification passed via Authenticator App.'
+    });
+
+    return res.json({
+      ok: true,
+      token,
+      expiresAt,
+      adminId: email,
+      email,
+      userId: challenge.userId,
+      fullName: challenge.fullName,
+      staffRole: challenge.staffRole,
+      allowedTabs: challenge.allowedTabs,
+      isPrimaryOwner: challenge.isPrimaryOwner,
+      method: 'google',
+      mfaVerified: true,
+      usedBackupCode,
+      csrfToken: csrf.csrfToken,
+      csrfExpiresAt: csrf.expiresAt
+    });
+  });
+
+  // Switch / Rotate Authenticator Device Step 1: Generate new local QR code & secret
+  app.post('/api/admin/auth/totp/setup', requireAdminAuth, async (req, res) => {
+    const session = getAdminSession(req)!;
+    const email = normalizeAdminId(session.sub);
+    const secret = generateTotpSecret();
+    const otpauthUri = buildOtpAuthUri(email, secret, 'GFK Holidays Admin');
+    const qrCodeDataUrl = await generateLocalQrDataUrl(otpauthUri);
+    pendingTotpSecrets.set(`rotate:${email}`, {
+      secret,
+      expiresAt: Date.now() + MFA_SETUP_TTL_MS
+    });
+    return res.json({
+      ok: true,
+      secret,
+      otpauthUri,
+      qrCodeDataUrl,
+      issuer: 'GFK Holidays Admin',
+      account: email
+    });
+  });
+
+  // Switch / Rotate Authenticator Device Step 2: Verify current + new 6-digit code & rotate backup codes
+  app.post('/api/admin/auth/totp/enable', requireAdminAuth, async (req, res) => {
+    const session = getAdminSession(req)!;
+    const fbToken = extractFirebaseAuthToken(req);
+    const email = normalizeAdminId(session.sub);
+    const currentCode = String(req.body?.currentCode || '').trim();
+    const newCode = String(req.body?.code || '').trim();
+
+    const pending = pendingTotpSecrets.get(`rotate:${email}`);
+    if (!pending || pending.expiresAt <= Date.now()) {
+      pendingTotpSecrets.delete(`rotate:${email}`);
+      return res.status(400).json({
+        ok: false,
+        error: '2-Step Verification setup expired. Click "Switch Authenticator App" again.'
+      });
+    }
+
+    const mfaStore = readMfaStore();
+    const existing = mfaStore[email];
+    if (existing?.totpEnabled && existing.totpSecretEnc) {
+      const currentSecret = decryptTotpSecret(existing.totpSecretEnc);
+      const currentValid = Boolean(
+        currentSecret && currentCode && verifyTotpCode(currentSecret, currentCode, `rotcur:${email}`).valid
+      );
+      if (!currentValid) {
+        return res.status(401).json({
+          ok: false,
+          error: 'Enter a valid 6-digit code from your current Authenticator App first.'
+        });
+      }
+    }
+
+    const newCheck = verifyTotpCode(pending.secret, newCode, `rotnew:${email}`);
+    if (!newCheck.valid) {
+      return res.status(400).json({
+        ok: false,
+        error: 'The 6-digit code from your new Authenticator App did not match.'
+      });
+    }
+
+    pendingTotpSecrets.delete(`rotate:${email}`);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const encryptedSecret = encryptTotpSecret(pending.secret);
+    const { plaintextCodes, hashedCodes } = generateBackupCodes(8);
+
+    mfaStore[email] = {
+      email,
+      totpEnabled: true,
+      totpSecretEnc: encryptedSecret,
+      totpBackupCodes: hashedCodes,
+      enrolledAt: existing?.enrolledAt || nowIso,
+      updatedAt: nowIso,
+      lastLoginAt: existing?.lastLoginAt || nowIso,
+      tokenValidAfter: nowMs
+    };
+    writeMfaStore(mfaStore);
+    await syncSecurityConfigToFirestore('admin_mfa', mfaStore, fbToken);
+
+    const refreshed = signAdminSession({
+      sub: email,
+      userId: session.userId,
+      fullName: session.fullName,
+      staffRole: session.staffRole,
+      allowedTabs: session.allowedTabs,
+      isPrimaryOwner: session.isPrimaryOwner,
+      method: 'google',
+      mfaVerified: true
+    });
+    const csrf = rotateCsrfSession(req, res);
+
+    logSecurityEvent({
+      type: 'ADMIN_2FA_ROTATED',
+      severity: 'info',
+      ip: getClientIp(req),
+      actor: email,
+      route: '/api/admin/auth/totp/enable',
+      detail: 'Rotated Authenticator App 2FA secret and regenerated single-use backup codes.'
+    });
+
+    return res.json({
+      ok: true,
+      totpEnabled: true,
+      backupCodes: plaintextCodes,
+      token: refreshed.token,
+      expiresAt: refreshed.expiresAt,
+      csrfToken: csrf.csrfToken,
+      csrfExpiresAt: csrf.expiresAt
+    });
+  });
+
+  // Regenerate 8 fresh single-use backup codes (requires live 6-digit code)
+  app.post('/api/admin/auth/totp/regenerate-backup-codes', requireAdminAuth, async (req, res) => {
+    const session = getAdminSession(req)!;
+    const fbToken = extractFirebaseAuthToken(req);
+    const email = normalizeAdminId(session.sub);
+    const code = String(req.body?.code || '').trim();
+
+    const mfaStore = readMfaStore();
+    const existing = mfaStore[email];
+    const secret = existing?.totpSecretEnc ? decryptTotpSecret(existing.totpSecretEnc) : null;
+    if (!existing?.totpEnabled || !secret || !verifyTotpCode(secret, code, `regen:${email}`).valid) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Enter a valid 6-digit Authenticator App code to regenerate backup codes.'
+      });
+    }
+
+    const { plaintextCodes, hashedCodes } = generateBackupCodes(8);
+    mfaStore[email] = {
+      ...existing,
+      totpBackupCodes: hashedCodes,
+      updatedAt: new Date().toISOString()
+    };
+    writeMfaStore(mfaStore);
+    await syncSecurityConfigToFirestore('admin_mfa', mfaStore, fbToken);
+
+    logSecurityEvent({
+      type: 'ADMIN_2FA_BACKUP_CODES_REGENERATED',
+      severity: 'info',
+      ip: getClientIp(req),
+      actor: email,
+      route: '/api/admin/auth/totp/regenerate-backup-codes',
+      detail: 'Regenerated 8 single-use 2FA recovery codes.'
+    });
+
+    return res.json({ ok: true, backupCodes: plaintextCodes });
+  });
+
+  // 2-Step Verification is mandatory — cannot be turned off
+  app.post('/api/admin/auth/totp/disable', requireAdminAuth, (_req, res) => {
+    return res.status(403).json({
+      ok: false,
+      code: 'MFA_MANDATORY',
+      error:
+        '2-Step Verification is mandatory for all Admin Portal accounts and cannot be disabled. Use "Switch Authenticator App" to move to a new phone.'
+    });
+  });
+
+  // Disabled legacy password reset/change endpoints (Google account passwords are managed by Google)
+  app.post('/api/admin/auth/request-reset', (_req, res) => {
+    return res.status(410).json({
+      ok: false,
+      code: 'GOOGLE_AUTH_REQUIRED',
+      error: 'Admin Portal sign-in is linked to your Google / Gmail account. Manage your password in Google Account Security.'
+    });
+  });
+
+  app.post('/api/admin/auth/confirm-reset', (_req, res) => {
+    return res.status(410).json({
+      ok: false,
+      code: 'GOOGLE_AUTH_REQUIRED',
+      error: 'Admin Portal sign-in is linked to your Google / Gmail account.'
+    });
+  });
+
+  const legacyPasswordDisabled = (_req: express.Request, res: express.Response) => {
+    return res.status(410).json({
+      ok: false,
+      code: 'GOOGLE_AUTH_REQUIRED',
+      error: 'Admin Portal uses Google / Gmail Sign-In with mandatory 2-Step Verification (no local password).'
+    });
+  };
+  app.post('/api/admin/auth/change-credentials', requireAdminAuth, legacyPasswordDisabled);
+  app.post('/api/admin/auth/change-passcode', requireAdminAuth, legacyPasswordDisabled);
 
   // Sign-Out (revokes active Bearer token and clears CSRF session cookie immediately)
   app.post('/api/admin/auth/logout', (req, res) => {
@@ -1017,152 +1674,14 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     return res.json({ ok: true });
   });
 
-  // Self-service password/ID rotation & first-time database credential setup
-  const handleChangeCredentials = async (req: express.Request, res: express.Response) => {
-    const session = getAdminSession(req);
-    if (!session) {
-      return res.status(401).json({ ok: false, error: 'Admin sign-in is required.' });
-    }
-
-    const fbToken = extractFirebaseAuthToken(req);
-    const currentPassword = String(req.body?.currentPassword || '').trim();
-    const newPassword = String(req.body?.newPassword ?? req.body?.newPasscode ?? '').trim();
-    if (newPassword.length < 8 || newPassword.length > 128) {
-      return res.status(400).json({
-        ok: false,
-        error: 'New password must be between 8 and 128 characters.'
-      });
-    }
-
-    // A) Company Employee rotating their own password
-    if (!session.isPrimaryOwner && session.userId.startsWith('emp_')) {
-      const staffUsers = readStaffUsers();
-      const idx = staffUsers.findIndex((u) => u.id === session.userId);
-      if (idx < 0 || !staffUsers[idx].active) {
-        return res.status(403).json({ ok: false, error: 'Active employee account not found.' });
-      }
-      if (!currentPassword || !verifySlowPasswordHash(currentPassword, staffUsers[idx])) {
-        return res.status(401).json({ ok: false, error: 'Current password is incorrect.' });
-      }
-      const hashed = hashPasswordSlow(newPassword);
-      staffUsers[idx] = {
-        ...staffUsers[idx],
-        algorithm: hashed.algorithm,
-        scryptParams: hashed.scryptParams,
-        salt: hashed.salt,
-        hash: hashed.hash,
-        updatedAt: new Date().toISOString()
-      };
-      writeStaffUsers(staffUsers);
-      const syncedToFirestore = await syncSecurityConfigToFirestore(
-        'admin_users',
-        readStaffUsers(),
-        fbToken
-      );
-
-      const refreshed = signAdminSession({
-        sub: staffUsers[idx].employeeId,
-        userId: staffUsers[idx].id,
-        fullName: staffUsers[idx].fullName,
-        staffRole: staffUsers[idx].staffRole,
-        allowedTabs: staffUsers[idx].allowedTabs,
-        isPrimaryOwner: false,
-        method: 'credentials'
-      });
-      const csrf = rotateCsrfSession(req, res);
-      return res.json({
-        ok: true,
-        adminId: staffUsers[idx].employeeId,
-        syncedToFirestore,
-        token: refreshed.token,
-        expiresAt: refreshed.expiresAt,
-        csrfToken: csrf.csrfToken,
-        csrfExpiresAt: csrf.expiresAt
-      });
-    }
-
-    // B) Primary Owner / Super Admin setting or rotating permanent Admin ID & Password directly in the database
-    const existing = readStoredAdminAuth();
-    const nextAdminId = normalizeAdminId(
-      req.body?.newAdminId || existing?.adminId || getEnvAdminId()
-    );
-
-    // Require currentPassword ONLY after permanent database credentials already exist
-    // (First-time setup by an already-authenticated Primary Owner or Owner Google sign-in does not require an old password)
-    if (session.method !== 'google' && existing) {
-      const verifiedAgainstStored = currentPassword
-        ? verifySlowPasswordHash(currentPassword, existing)
-        : false;
-      if (!verifiedAgainstStored) {
-        return res.status(401).json({ ok: false, error: 'Current password is incorrect.' });
-      }
-    }
-
-    if (!isValidAdminId(nextAdminId)) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Admin ID must be 3–64 characters using letters, numbers, dots, underscores, hyphens, or @.'
-      });
-    }
-
-    // Ensure new Primary Admin ID does not collide with an existing employee ID
-    const staffCollision = readStaffUsers().some((u) => u.employeeId === nextAdminId);
-    if (staffCollision) {
-      return res.status(409).json({
-        ok: false,
-        error: 'That ID is already assigned to a company employee. Choose a different Admin ID.'
-      });
-    }
-
-    const hashed = hashPasswordSlow(newPassword);
-    const nextRecord: StoredAdminAuth = {
-      adminId: nextAdminId,
-      fullName: existing?.fullName || 'Primary Admin',
-      algorithm: hashed.algorithm,
-      scryptParams: hashed.scryptParams,
-      salt: hashed.salt,
-      hash: hashed.hash,
-      claimedAt: existing?.claimedAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    writeStoredAdminAuth(nextRecord);
-    const syncedToFirestore = await syncSecurityConfigToFirestore(
-      'admin_auth',
-      nextRecord,
-      fbToken
-    );
-
-    const refreshed = signAdminSession({
-      sub: nextAdminId,
-      userId: 'owner',
-      fullName: nextRecord.fullName || 'Primary Admin',
-      staffRole: 'super_admin',
-      allowedTabs: [...ALL_PORTAL_TABS],
-      isPrimaryOwner: true,
-      method: session.method
-    });
-    const csrf = rotateCsrfSession(req, res);
-    return res.json({
-      ok: true,
-      adminId: nextAdminId,
-      hasStoredDbPassword: true,
-      syncedToFirestore,
-      token: refreshed.token,
-      expiresAt: refreshed.expiresAt,
-      csrfToken: csrf.csrfToken,
-      csrfExpiresAt: csrf.expiresAt
-    });
-  };
-
-  app.post('/api/admin/auth/change-credentials', requireAdminAuth, handleChangeCredentials);
-  app.post('/api/admin/auth/change-passcode', requireAdminAuth, handleChangeCredentials);
-
-  // --- COMPANY STAFF & EMPLOYEE DIRECTORY (STANDALONE, SUPER ADMIN ONLY, SALTED SLOW SCRYPT HASHES) ---
+  // --- ACCOUNT MANAGEMENT (AUTHORIZED GOOGLE / GMAIL USERS — SUPER ADMIN ONLY) ---
 
   app.get('/api/admin/users', requireSuperAdmin, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     let staffUsers = readStaffUsers();
+    let mfaStore = readMfaStore();
     const fbToken = extractFirebaseAuthToken(req);
+
     if (staffUsers.length === 0 && fbToken) {
       const cloudStaff = await fetchSecurityConfigFromFirestore<StoredStaffUser[]>(
         'admin_users',
@@ -1173,66 +1692,75 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
         staffUsers = readStaffUsers();
       }
     }
-    const users = staffUsers.map(sanitizeStaffUser);
-    return res.json({ ok: true, users });
+    if (Object.keys(mfaStore).length === 0 && fbToken) {
+      const cloudMfa = await fetchSecurityConfigFromFirestore<Record<string, StoredGoogleMfaRecord>>(
+        'admin_mfa',
+        fbToken
+      );
+      if (cloudMfa && typeof cloudMfa === 'object' && Object.keys(cloudMfa).length > 0) {
+        writeMfaStore(cloudMfa);
+        mfaStore = readMfaStore();
+      }
+    }
+
+    const ownerMfa = mfaStore[PRIMARY_OWNER_EMAIL];
+    const primaryOwner = {
+      email: PRIMARY_OWNER_EMAIL,
+      fullName: 'Primary Owner',
+      department: 'Executive Administration',
+      staffRole: 'super_admin' as StaffRole,
+      active: true,
+      totpEnabled: Boolean(ownerMfa?.totpEnabled && ownerMfa?.totpSecretEnc),
+      backupCodesRemaining: Array.isArray(ownerMfa?.totpBackupCodes)
+        ? ownerMfa!.totpBackupCodes!.length
+        : 0,
+      lastLoginAt: ownerMfa?.lastLoginAt || null
+    };
+
+    const users = staffUsers.map((u) => sanitizeStaffUser(u, mfaStore[u.email]));
+    return res.json({ ok: true, primaryOwner, users });
   });
 
   app.post('/api/admin/users', requireSuperAdmin, async (req, res) => {
     const session = getAdminSession(req)!;
     const fbToken = extractFirebaseAuthToken(req);
-    const employeeId = normalizeAdminId(req.body?.employeeId);
+    const email = normalizeAdminId(req.body?.email ?? req.body?.employeeId);
     const fullName = String(req.body?.fullName || '').trim().slice(0, 80);
     const department = String(req.body?.department || 'Operations').trim().slice(0, 60);
     const staffRole = normalizeStaffRole(req.body?.staffRole);
     const allowedTabs = normalizeAllowedTabs(req.body?.allowedTabs, staffRole);
-    const password = String(req.body?.password || '').trim();
 
-    if (!isValidAdminId(employeeId)) {
+    if (!isValidEmail(email)) {
       return res.status(400).json({
         ok: false,
-        error: 'Employee ID must be 3–64 characters using letters, numbers, dots, underscores, hyphens, or @.'
+        error: 'Enter a valid Google / Gmail email address (e.g. staff@gfkholdings.com or name@gmail.com).'
       });
     }
     if (!fullName || fullName.length < 2) {
       return res.status(400).json({
         ok: false,
-        error: 'Please enter the employee full name.'
-      });
-    }
-    if (password.length < 8 || password.length > 128) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Initial password must be at least 8 characters.'
+        error: 'Please enter the user full name.'
       });
     }
 
-    const storedPrimary = readStoredAdminAuth();
-    const primaryId = storedPrimary ? storedPrimary.adminId : getEnvPasscode() ? getEnvAdminId() : '';
+    const primaryOwners = getPrimaryOwnerEmails();
     const existingUsers = readStaffUsers();
-
-    if (
-      (primaryId && primaryId === employeeId) ||
-      existingUsers.some((u) => u.employeeId === employeeId)
-    ) {
+    if (primaryOwners.has(email) || existingUsers.some((u) => u.email === email)) {
       return res.status(409).json({
         ok: false,
-        error: 'An account with this Employee ID already exists.'
+        error: 'This Google email address already has Admin Portal access.'
       });
     }
 
-    const hashed = hashPasswordSlow(password);
     const newUser: StoredStaffUser = {
-      id: `emp_${crypto.randomBytes(8).toString('hex')}`,
-      employeeId,
+      id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+      email,
+      employeeId: email,
       fullName,
       department: department || 'Operations',
       staffRole,
       allowedTabs,
       active: true,
-      algorithm: hashed.algorithm,
-      scryptParams: hashed.scryptParams,
-      salt: hashed.salt,
-      hash: hashed.hash,
       createdAt: new Date().toISOString(),
       createdBy: session.sub
     };
@@ -1240,10 +1768,21 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     existingUsers.push(newUser);
     writeStaffUsers(existingUsers);
     await syncSecurityConfigToFirestore('admin_users', readStaffUsers(), fbToken);
+    await syncAdminUserDocInFirestore(newUser, fbToken);
 
+    logSecurityEvent({
+      type: 'ADMIN_USER_ADDED',
+      severity: 'info',
+      ip: getClientIp(req),
+      actor: session.sub,
+      route: '/api/admin/users',
+      detail: `Authorized Google account "${email}" with role "${staffRole}".`
+    });
+
+    const mfaStore = readMfaStore();
     return res.status(201).json({
       ok: true,
-      user: sanitizeStaffUser(newUser)
+      user: sanitizeStaffUser(newUser, mfaStore[email])
     });
   });
 
@@ -1254,7 +1793,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     const users = readStaffUsers();
     const idx = users.findIndex((u) => u.id === targetId);
     if (idx < 0) {
-      return res.status(404).json({ ok: false, error: 'Employee account not found.' });
+      return res.status(404).json({ ok: false, error: 'User account not found.' });
     }
 
     const current = users[idx];
@@ -1263,11 +1802,10 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     const nextActive =
       req.body?.active !== undefined ? Boolean(req.body.active) : current.active;
 
-    // Prevent a Super Admin employee from locking themselves out
     if (session.userId === current.id && (!nextActive || nextRole !== 'super_admin')) {
       return res.status(400).json({
         ok: false,
-        error: 'You cannot suspend or remove Super Admin access from your own signed-in account.'
+        error: 'You cannot suspend or remove Super Admin access from your own currently signed-in account.'
       });
     }
 
@@ -1276,7 +1814,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
         ? String(req.body.fullName || '').trim().slice(0, 80)
         : current.fullName;
     if (!nextFullName || nextFullName.length < 2) {
-      return res.status(400).json({ ok: false, error: 'Employee full name is required.' });
+      return res.status(400).json({ ok: false, error: 'User full name is required.' });
     }
 
     const nextDepartment =
@@ -1292,18 +1830,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
           )
         : current.allowedTabs;
 
-    let passwordUpdate: ScryptHashMeta | null = null;
-    if (req.body?.newPassword !== undefined && String(req.body.newPassword).trim() !== '') {
-      const nextPass = String(req.body.newPassword).trim();
-      if (nextPass.length < 8 || nextPass.length > 128) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Reset password must be between 8 and 128 characters.'
-        });
-      }
-      passwordUpdate = hashPasswordSlow(nextPass);
-    }
-
+    const nowMs = Date.now();
     users[idx] = {
       ...current,
       fullName: nextFullName,
@@ -1311,20 +1838,67 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       staffRole: nextRole,
       allowedTabs: nextAllowedTabs,
       active: nextActive,
-      ...(passwordUpdate
-        ? {
-            algorithm: passwordUpdate.algorithm,
-            scryptParams: passwordUpdate.scryptParams,
-            salt: passwordUpdate.salt,
-            hash: passwordUpdate.hash
-          }
-        : {}),
-      updatedAt: new Date().toISOString()
+      ...(!nextActive ? { tokenValidAfter: nowMs } : {}),
+      updatedAt: new Date(nowMs).toISOString()
     };
 
     writeStaffUsers(users);
     await syncSecurityConfigToFirestore('admin_users', readStaffUsers(), fbToken);
-    return res.json({ ok: true, user: sanitizeStaffUser(users[idx]) });
+    await syncAdminUserDocInFirestore(users[idx], fbToken);
+
+    logSecurityEvent({
+      type: 'ADMIN_USER_UPDATED',
+      severity: 'info',
+      ip: getClientIp(req),
+      actor: session.sub,
+      route: `/api/admin/users/${targetId}`,
+      detail: `Updated user "${current.email}" (role=${nextRole}, active=${nextActive}).`
+    });
+
+    const mfaStore = readMfaStore();
+    return res.json({ ok: true, user: sanitizeStaffUser(users[idx], mfaStore[current.email]) });
+  });
+
+  // Super Admin can reset a team member's 2-Step Verification if they lose their Authenticator device
+  app.post('/api/admin/users/:id/reset-2fa', requireSuperAdmin, async (req, res) => {
+    const session = getAdminSession(req)!;
+    const fbToken = extractFirebaseAuthToken(req);
+    const targetId = String(req.params.id || '').trim();
+    const users = readStaffUsers();
+    const idx = users.findIndex((u) => u.id === targetId);
+    if (idx < 0) {
+      return res.status(404).json({ ok: false, error: 'User account not found.' });
+    }
+
+    const target = users[idx];
+    const nowMs = Date.now();
+    const mfaStore = readMfaStore();
+    mfaStore[target.email] = {
+      email: target.email,
+      totpEnabled: false,
+      updatedAt: new Date(nowMs).toISOString(),
+      tokenValidAfter: nowMs
+    };
+    writeMfaStore(mfaStore);
+    users[idx] = { ...target, tokenValidAfter: nowMs, updatedAt: new Date(nowMs).toISOString() };
+    writeStaffUsers(users);
+
+    await syncSecurityConfigToFirestore('admin_mfa', mfaStore, fbToken);
+    await syncSecurityConfigToFirestore('admin_users', readStaffUsers(), fbToken);
+
+    logSecurityEvent({
+      type: 'ADMIN_USER_2FA_RESET',
+      severity: 'warn',
+      ip: getClientIp(req),
+      actor: session.sub,
+      route: `/api/admin/users/${targetId}/reset-2fa`,
+      detail: `Reset 2-Step Verification for "${target.email}". User must re-enroll on next Google Sign-In.`
+    });
+
+    return res.json({
+      ok: true,
+      user: sanitizeStaffUser(users[idx], mfaStore[target.email])
+    });
   });
 
   app.delete('/api/admin/users/:id', requireSuperAdmin, async (req, res) => {
@@ -1334,16 +1908,34 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     if (session.userId === targetId) {
       return res.status(400).json({
         ok: false,
-        error: 'You cannot delete your own currently signed-in account.'
+        error: 'You cannot remove your own currently signed-in account.'
       });
     }
     const users = readStaffUsers();
-    const nextUsers = users.filter((u) => u.id !== targetId);
-    if (nextUsers.length === users.length) {
-      return res.status(404).json({ ok: false, error: 'Employee account not found.' });
+    const target = users.find((u) => u.id === targetId);
+    if (!target) {
+      return res.status(404).json({ ok: false, error: 'User account not found.' });
     }
+    const nextUsers = users.filter((u) => u.id !== targetId);
     writeStaffUsers(nextUsers);
+
+    const mfaStore = readMfaStore();
+    delete mfaStore[target.email];
+    writeMfaStore(mfaStore);
+
     await syncSecurityConfigToFirestore('admin_users', readStaffUsers(), fbToken);
+    await syncSecurityConfigToFirestore('admin_mfa', mfaStore, fbToken);
+    await deleteAdminUserDocInFirestore(target.email, fbToken);
+
+    logSecurityEvent({
+      type: 'ADMIN_USER_REMOVED',
+      severity: 'warn',
+      ip: getClientIp(req),
+      actor: session.sub,
+      route: `/api/admin/users/${targetId}`,
+      detail: `Removed authorized Google user "${target.email}" from Admin Portal.`
+    });
+
     return res.json({ ok: true });
   });
 
@@ -1353,6 +1945,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     if (!limit.allowed) {
       return res.status(429).json({
         ok: false,
+        code: 'RATE_LIMITED',
         error: `Too many sign-in attempts. Please wait ${limit.retryAfterSec}s.`
       });
     }
@@ -1395,10 +1988,20 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       });
     }
 
+    const lockout = checkAccountLockout(`agent:${email}`);
+    if (lockout.locked) {
+      return res.status(429).json({
+        ok: false,
+        code: 'ACCOUNT_LOCKED',
+        error: `Too many failed login attempts. Retry in ${lockout.retryAfterSec}s.`
+      });
+    }
+
     const matched = agents.find(
       (a) => a && typeof a.email === 'string' && a.email.trim().toLowerCase() === email
     );
     if (!matched) {
+      recordAccountFailure(`agent:${email}`, req);
       return res.status(401).json({
         ok: false,
         error: 'Invalid B2B partner email or password.'
@@ -1407,6 +2010,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
 
     const storedPassword = String(matched.password || '').trim();
     if (!storedPassword || !timingSafeStringEqual(password, storedPassword)) {
+      recordAccountFailure(`agent:${email}`, req);
       return res.status(401).json({
         ok: false,
         error: 'Invalid B2B partner email or password.'
@@ -1420,6 +2024,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       });
     }
 
+    clearAccountFailures(`agent:${email}`);
     return res.json({ ok: true, agent: sanitizeAgentRecord(matched) });
   });
 }

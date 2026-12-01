@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, ShieldCheck, User } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  KeyRound,
+  Lock,
+  Mail,
+  ShieldCheck,
+  Smartphone
+} from 'lucide-react';
 import { getAdminAuthHeaders, setAdminToken } from '../lib/adminSession';
 import { apiFetch, setCsrfToken } from '../lib/csrf';
 
@@ -10,8 +19,22 @@ interface AdminAuthGateProps {
 
 interface AuthStatusResponse {
   ok: boolean;
-  configured: boolean;
   authenticated: boolean;
+  primaryOwnerEmail?: string;
+}
+
+interface PendingAuthSuccess {
+  token: string;
+  expiresAt: number;
+  adminId?: string;
+  email?: string;
+  userId?: string;
+  fullName?: string;
+  staffRole?: 'super_admin' | 'operations' | 'accounts' | 'catalog';
+  allowedTabs?: string[];
+  isPrimaryOwner?: boolean;
+  csrfToken?: string;
+  csrfExpiresAt?: number;
 }
 
 export default function AdminAuthGate({
@@ -19,15 +42,28 @@ export default function AdminAuthGate({
   onExitToSite
 }: AdminAuthGateProps) {
   const [loadingStatus, setLoadingStatus] = useState(true);
-  const [configured, setConfigured] = useState(true);
-
-  const [adminId, setAdminId] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [primaryOwnerEmail, setPrimaryOwnerEmail] = useState('isveenkaur07@gmail.com');
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Google Firebase ID token held in memory during 2-Step Verification so Firestore syncs seamlessly
+  const [firebaseIdToken, setFirebaseIdToken] = useState<string | null>(null);
+  const [signedInEmail, setSignedInEmail] = useState<string>('');
+  const [signedInName, setSignedInName] = useState<string>('');
+
+  // Mandatory 2-Step Verification state ('idle' | 'setup' | 'verify' | 'backup_codes')
+  const [mfaStage, setMfaStage] = useState<'idle' | 'setup' | 'verify' | 'backup_codes'>('idle');
+  const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
+  const [setupSecret, setSetupSecret] = useState<string>('');
+  const [setupQrDataUrl, setSetupQrDataUrl] = useState<string>('');
+  const [mfaCode, setMfaCode] = useState('');
+  const [copiedSecret, setCopiedSecret] = useState(false);
+
+  // Shown once right after first-time 2FA enrollment before opening dashboard
+  const [backupCodes, setBackupCodes] = useState<string[]>([]);
+  const [copiedCodes, setCopiedCodes] = useState(false);
+  const [pendingSuccess, setPendingSuccess] = useState<PendingAuthSuccess | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -39,11 +75,13 @@ export default function AdminAuthGate({
         });
         const data: AuthStatusResponse = await res.json();
         if (!active) return;
+        if (data?.primaryOwnerEmail) {
+          setPrimaryOwnerEmail(data.primaryOwnerEmail);
+        }
         if (data?.authenticated) {
           onAuthenticated();
           return;
         }
-        setConfigured(Boolean(data?.configured));
       } catch {
         if (active) {
           setErrorMsg('Unable to reach the server authentication service. Please refresh.');
@@ -58,120 +96,166 @@ export default function AdminAuthGate({
     };
   }, [onAuthenticated]);
 
-  const applyAuthSuccess = (data: any) => {
+  const finalizeSession = (data: PendingAuthSuccess) => {
     if (data.csrfToken) {
       setCsrfToken(data.csrfToken, data.csrfExpiresAt);
     }
     setAdminToken(data.token, data.expiresAt, {
-      adminId: data.adminId || data.email || 'admin',
+      adminId: data.email || data.adminId || 'admin',
       userId: data.userId,
-      fullName: data.fullName || data.adminId || 'Admin',
+      fullName: data.fullName || data.email || 'Admin',
       staffRole: data.staffRole || 'super_admin',
       allowedTabs: Array.isArray(data.allowedTabs) ? data.allowedTabs : [],
-      isPrimaryOwner: data.userId ? data.userId === 'owner' : true
+      isPrimaryOwner: Boolean(data.isPrimaryOwner)
     });
     onAuthenticated();
   };
 
-  const handleSetupSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const resetToSignIn = () => {
+    setMfaStage('idle');
+    setMfaChallengeToken(null);
+    setSetupSecret('');
+    setSetupQrDataUrl('');
+    setMfaCode('');
+    setFirebaseIdToken(null);
+    setSignedInEmail('');
+    setSignedInName('');
+    setBackupCodes([]);
+    setPendingSuccess(null);
     setErrorMsg(null);
-    const cleanId = adminId.trim().toLowerCase();
-    if (!/^[a-z0-9._@-]{3,64}$/.test(cleanId)) {
-      setErrorMsg('Admin ID must be 3–64 characters (letters, numbers, ., _, -, or @).');
-      return;
-    }
-    if (password.trim().length < 8) {
-      setErrorMsg('Choose a strong password of at least 8 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setErrorMsg('Passwords do not match.');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await apiFetch('/api/admin/auth/setup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          adminId: cleanId,
-          password: password.trim()
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok || !data?.token) {
-        setErrorMsg(data?.error || 'Could not save Admin credentials.');
-        return;
-      }
-      applyAuthSuccess(data);
-    } catch {
-      setErrorMsg('Network error while setting up Admin Portal security.');
-    } finally {
-      setSubmitting(false);
-    }
   };
 
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    const cleanId = adminId.trim().toLowerCase();
-    if (!cleanId || !password.trim()) {
-      setErrorMsg('Enter both your Admin or Employee ID and password.');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await apiFetch('/api/admin/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          adminId: cleanId,
-          password: password.trim()
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok || !data?.token) {
-        if (data?.code === 'SETUP_REQUIRED') {
-          setConfigured(false);
-        }
-        setErrorMsg(data?.error || 'Invalid ID or password.');
-        return;
-      }
-      applyAuthSuccess(data);
-    } catch {
-      setErrorMsg('Network error while verifying credentials.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleOwnerGoogleSignIn = async () => {
+  const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setGoogleBusy(true);
     try {
-      const { signInWithGoogle } = await import('../lib/firebase');
-      const { user } = await signInWithGoogle();
+      const { signInWithGoogleForAdmin } = await import('../lib/firebase');
+      const { user } = await signInWithGoogleForAdmin();
       const idToken = await user.getIdToken();
+      setFirebaseIdToken(idToken);
+
       const res = await apiFetch('/api/admin/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ firebaseIdToken: idToken })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok || !data?.token) {
-        setErrorMsg(data?.error || 'This Google account is not authorized for Admin access.');
+
+      if (!res.ok || !data?.ok) {
+        setErrorMsg(
+          data?.error ||
+            `This Google account is not authorized. Sign in with ${primaryOwnerEmail} or an account added in Account Management.`
+        );
         return;
       }
-      applyAuthSuccess(data);
+
+      setSignedInEmail(String(data.email || user.email || ''));
+      setSignedInName(String(data.fullName || user.displayName || ''));
+
+      if (data.mfaSetupRequired && data.mfaChallengeToken) {
+        setMfaChallengeToken(String(data.mfaChallengeToken));
+        setSetupSecret(String(data.secret || ''));
+        setSetupQrDataUrl(String(data.qrCodeDataUrl || ''));
+        setMfaCode('');
+        setMfaStage('setup');
+        return;
+      }
+
+      if (data.mfaRequired && data.mfaChallengeToken) {
+        setMfaChallengeToken(String(data.mfaChallengeToken));
+        setMfaCode('');
+        setMfaStage('verify');
+        return;
+      }
+
+      setErrorMsg('Unexpected authentication response. Please try signing in again.');
     } catch (err: any) {
       if (err?.code !== 'auth/popup-closed-by-user' && err?.code !== 'auth/popup-closed-user') {
-        setErrorMsg('Google sign-in could not be completed. Use your ID and password instead.');
+        setErrorMsg(
+          err?.message
+            ? `Google Sign-In failed: ${err.message}`
+            : 'Google Sign-In could not be completed. Allow pop-ups for this site and try again.'
+        );
       }
     } finally {
       setGoogleBusy(false);
+    }
+  };
+
+  const handleComplete2faSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (!mfaChallengeToken || !mfaCode.trim()) {
+      setErrorMsg('Enter the 6-digit code from your Authenticator App.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (firebaseIdToken) headers['X-Firebase-Auth'] = firebaseIdToken;
+
+      const res = await apiFetch('/api/admin/auth/complete-2fa-setup', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mfaChallengeToken,
+          code: mfaCode.trim()
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.token) {
+        setErrorMsg(data?.error || 'That 6-digit code did not match. Please try again.');
+        return;
+      }
+
+      const codes = Array.isArray(data.backupCodes) ? data.backupCodes : [];
+      if (codes.length > 0) {
+        setBackupCodes(codes);
+        setPendingSuccess(data);
+        setMfaStage('backup_codes');
+      } else {
+        finalizeSession(data);
+      }
+    } catch {
+      setErrorMsg('Network error completing 2-Step Verification setup.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerify2fa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (!mfaChallengeToken || !mfaCode.trim()) {
+      setErrorMsg('Enter the 6-digit code from your Authenticator App or a single-use backup code.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (firebaseIdToken) headers['X-Firebase-Auth'] = firebaseIdToken;
+
+      const res = await apiFetch('/api/admin/auth/verify-totp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mfaChallengeToken,
+          code: mfaCode.trim()
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.token) {
+        setErrorMsg(data?.error || 'Invalid 6-digit verification code.');
+        return;
+      }
+
+      finalizeSession(data);
+    } catch {
+      setErrorMsg('Network error verifying 2-Step Verification code.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -190,96 +274,105 @@ export default function AdminAuthGate({
         <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-7 sm:p-8 shadow-2xl">
           <div className="flex items-center gap-3 mb-6">
             <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
-              {configured ? (
-                <Lock className="w-5 h-5 text-emerald-400" />
+              {mfaStage === 'setup' || mfaStage === 'verify' ? (
+                <Smartphone className="w-5 h-5 text-emerald-400" />
+              ) : mfaStage === 'backup_codes' ? (
+                <KeyRound className="w-5 h-5 text-emerald-400" />
               ) : (
                 <ShieldCheck className="w-5 h-5 text-emerald-400" />
               )}
             </div>
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                GFK Holidays Staff Portal
+                GFK Holidays Admin Portal
               </p>
               <h1 className="text-xl font-black text-white tracking-tight">
                 {loadingStatus
                   ? 'Checking Security...'
-                  : configured
-                  ? 'Admin & Staff Sign In'
-                  : 'Create Primary Admin Account'}
+                  : mfaStage === 'setup'
+                  ? 'Set Up 2-Step Verification'
+                  : mfaStage === 'verify'
+                  ? '2-Step Verification'
+                  : mfaStage === 'backup_codes'
+                  ? 'Save Recovery Codes'
+                  : 'Authorized Gmail Sign In'}
               </h1>
             </div>
           </div>
 
           {loadingStatus ? (
             <div className="py-10 text-center text-sm text-zinc-400">
-              Verifying session...
+              Verifying secure session...
             </div>
-          ) : !configured ? (
-            <form onSubmit={handleSetupSubmit} className="space-y-4">
-              <p className="text-xs text-zinc-400 leading-relaxed">
-                Set up your primary Admin ID and password. Passwords are never saved in plaintext — only a salted slow scrypt hash is stored.
+          ) : mfaStage === 'setup' ? (
+            <form onSubmit={handleComplete2faSetup} className="space-y-4">
+              <div className="bg-zinc-950/80 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
+                <span className="text-zinc-400">Verified Google Account: </span>
+                <span className="font-mono font-bold text-emerald-400">{signedInEmail}</span>
+              </div>
+
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                2-Step Verification is required for every Admin Portal login. Scan this QR code in{' '}
+                <strong className="text-white">Google Authenticator</strong>,{' '}
+                <strong className="text-white">Authy</strong>, or{' '}
+                <strong className="text-white">1Password</strong>, then enter the 6-digit code below.
               </p>
 
-              <div>
-                <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                  Admin ID
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    required
-                    minLength={3}
-                    maxLength={64}
-                    autoComplete="username"
-                    value={adminId}
-                    onChange={(e) => setAdminId(e.target.value)}
-                    placeholder="e.g. admin@gfkholidays.com"
-                    className="w-full pl-10 pr-3.5 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
-                  />
+              {setupQrDataUrl && (
+                <div className="flex justify-center py-2">
+                  <div className="bg-white p-3 rounded-2xl shadow-lg">
+                    <img
+                      src={setupQrDataUrl}
+                      alt="2-Step Verification Authenticator QR Code"
+                      className="w-44 h-44 block"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {setupSecret && (
+                <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-3 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
+                      Manual Setup Key
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard
+                          ?.writeText(setupSecret)
+                          .then(() => {
+                            setCopiedSecret(true);
+                            setTimeout(() => setCopiedSecret(false), 2000);
+                          })
+                          .catch(() => {});
+                      }}
+                      className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedSecret ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedSecret ? 'Copied' : 'Copy Key'}</span>
+                    </button>
+                  </div>
+                  <code className="block font-mono text-xs font-bold text-zinc-100 tracking-wider break-all">
+                    {setupSecret}
+                  </code>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                  Create Password
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 8 characters"
-                    className="w-full pl-10 pr-10 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((s) => !s)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                  Confirm Password
+                  Enter 6-Digit Authenticator Code
                 </label>
                 <input
-                  type={showPassword ? 'text' : 'password'}
+                  type="text"
+                  inputMode="numeric"
                   required
-                  minLength={8}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter password"
-                  className="w-full px-3.5 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
+                  autoFocus
+                  autoComplete="one-time-code"
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  placeholder="000000"
+                  className="w-full px-3.5 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-lg font-mono tracking-[0.35em] text-white outline-none text-center"
                 />
               </div>
 
@@ -294,66 +387,96 @@ export default function AdminAuthGate({
                 disabled={submitting}
                 className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-bold transition-colors cursor-pointer"
               >
-                {submitting ? 'Securing Portal...' : 'Save Admin Credentials & Open Portal'}
+                {submitting ? 'Activating 2-Step Verification...' : 'Activate 2-Step Verification & Continue'}
               </button>
 
               <button
                 type="button"
-                disabled={googleBusy}
-                onClick={handleOwnerGoogleSignIn}
-                className="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 text-xs font-bold transition-colors cursor-pointer"
+                onClick={resetToSignIn}
+                className="w-full py-2 text-xs font-bold text-zinc-400 hover:text-white cursor-pointer"
               >
-                {googleBusy ? 'Verifying Google Account...' : 'Or Sign In with Owner Google Account'}
+                Use a Different Google Account
               </button>
             </form>
-          ) : (
-            <form onSubmit={handleLoginSubmit} className="space-y-4">
+          ) : mfaStage === 'backup_codes' ? (
+            <div className="space-y-4">
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                2-Step Verification is now active for{' '}
+                <strong className="text-emerald-400">{signedInEmail}</strong>. Save these{' '}
+                <strong className="text-white">single-use recovery codes</strong> offline in a safe place — they are only displayed once.
+              </p>
+
+              <div className="bg-zinc-950 border border-amber-500/40 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-400">
+                    Single-Use Backup Codes
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard
+                        ?.writeText(backupCodes.join('\n'))
+                        .then(() => {
+                          setCopiedCodes(true);
+                          setTimeout(() => setCopiedCodes(false), 2500);
+                        })
+                        .catch(() => {});
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedCodes ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedCodes ? 'Copied' : 'Copy All'}</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2 font-mono text-xs font-bold text-amber-200">
+                  {backupCodes.map((code) => (
+                    <div
+                      key={code}
+                      className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-center"
+                    >
+                      {code}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (pendingSuccess) finalizeSession(pendingSuccess);
+                }}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold transition-colors cursor-pointer"
+              >
+                I Saved My Codes — Open Admin Portal
+              </button>
+            </div>
+          ) : mfaStage === 'verify' ? (
+            <form onSubmit={handleVerify2fa} className="space-y-4">
+              <div className="bg-zinc-950/80 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs">
+                <div className="text-zinc-400">Signed in with Google as:</div>
+                <div className="font-mono font-bold text-emerald-400 mt-0.5">
+                  {signedInName ? `${signedInName} (${signedInEmail})` : signedInEmail}
+                </div>
+              </div>
+
               <p className="text-xs text-zinc-400 leading-relaxed">
-                Sign in with your assigned Admin or Company Employee ID and password.
+                Enter the 6-digit code from your Authenticator App (or a single-use backup code) to unlock the Admin Portal.
               </p>
 
               <div>
                 <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                  Admin / Employee ID
+                  Authenticator or Backup Code
                 </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    required
-                    autoComplete="username"
-                    value={adminId}
-                    onChange={(e) => setAdminId(e.target.value)}
-                    placeholder="Enter your ID"
-                    className="w-full pl-10 pr-3.5 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                  Password
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your password"
-                    className="w-full pl-10 pr-10 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-sm text-white outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((s) => !s)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  autoComplete="one-time-code"
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  placeholder="123456 or XXXX-XXXX"
+                  className="w-full px-3.5 py-3 bg-zinc-950 border border-zinc-700 focus:border-emerald-500 rounded-xl text-base font-mono tracking-widest text-white outline-none text-center"
+                />
               </div>
 
               {errorMsg && (
@@ -367,27 +490,62 @@ export default function AdminAuthGate({
                 disabled={submitting}
                 className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-bold transition-colors cursor-pointer"
               >
-                {submitting ? 'Verifying...' : 'Sign In to Portal'}
+                {submitting ? 'Verifying...' : 'Verify & Open Admin Portal'}
               </button>
 
-              <div className="relative my-3">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-zinc-800" />
+              <button
+                type="button"
+                onClick={resetToSignIn}
+                className="w-full py-2 text-xs font-bold text-zinc-400 hover:text-white cursor-pointer"
+              >
+                Switch Google Account
+              </button>
+            </form>
+          ) : (
+            <div className="space-y-5">
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Admin Portal access is protected by <strong className="text-white">Google / Gmail Sign-In</strong> and mandatory <strong className="text-white">2-Step Verification</strong>. Password-only logins are disabled.
+              </p>
+
+              <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-4 space-y-2 text-xs">
+                <div className="flex items-center gap-2 text-emerald-400 font-bold">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Authorized Admin Access Only</span>
                 </div>
-                <div className="relative flex justify-center text-[11px] font-bold">
-                  <span className="bg-zinc-900 px-3 text-zinc-500 uppercase tracking-wider">Or</span>
-                </div>
+                <p className="text-zinc-400 leading-relaxed">
+                  Primary Owner:{' '}
+                  <span className="font-mono font-bold text-zinc-100">{primaryOwnerEmail}</span>
+                </p>
+                <p className="text-zinc-500 text-[11px] leading-relaxed">
+                  Additional team members can be granted access inside{' '}
+                  <strong className="text-zinc-300">Account Management</strong> once signed in.
+                </p>
               </div>
+
+              {errorMsg && (
+                <div className="text-xs font-semibold text-rose-300 bg-rose-950/60 border border-rose-800/80 rounded-xl px-3.5 py-2.5">
+                  {errorMsg}
+                </div>
+              )}
 
               <button
                 type="button"
                 disabled={googleBusy}
-                onClick={handleOwnerGoogleSignIn}
-                className="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white border border-zinc-700 text-xs font-bold transition-colors cursor-pointer"
+                onClick={handleGoogleSignIn}
+                className="w-full py-3.5 px-4 rounded-xl bg-white hover:bg-zinc-100 disabled:opacity-60 text-zinc-950 text-sm font-black transition-colors flex items-center justify-center gap-2.5 shadow-lg cursor-pointer"
               >
-                {googleBusy ? 'Verifying Google Account...' : 'Owner Google Sign In'}
+                <Mail className="w-4 h-4 text-emerald-700" />
+                <span>
+                  {googleBusy
+                    ? 'Verifying Google Account...'
+                    : 'Sign in with Google / Gmail'}
+                </span>
               </button>
-            </form>
+
+              <p className="text-[11px] text-center text-zinc-500 leading-relaxed">
+                After verifying your Gmail account, you will be prompted for your 6-digit Authenticator App code (or guided through 1-minute QR setup on first login).
+              </p>
+            </div>
           )}
         </div>
       </div>

@@ -16,13 +16,16 @@ import {
   recordGlobalTixSyncCounts,
   testGlobalTixConnection
 } from '../../src/lib/globaltixAdapter';
-import { requireAdminAuth } from '../lib/adminAuth';
+import { isAdminRequest, requireAdminAuth } from '../lib/adminAuth';
 import type {
   AtomicCommitParams,
   AtomicCommitResult
 } from '../lib/inventoryHolds';
+import { verifyBookingAccessToken } from '../lib/pricingAndCoupons';
+import { getClientIp, logSecurityEvent, sanitizeErrorMessage } from '../lib/securityAudit';
 
 export interface SupplierRouteConcurrencyHooks {
+  getBookingById?: (bookingId: string) => any | null;
   commitInventorySlot?: (params: AtomicCommitParams) => AtomicCommitResult;
   rollbackInventoryCommit?: (bookingId: string) => boolean;
   runWithResourceLock?: <T>(resourceKey: string, task: () => Promise<T>) => Promise<T>;
@@ -60,19 +63,58 @@ const parseCountryCodes = (val: unknown): string[] => {
   return cleaned.length > 0 ? cleaned : ['MY'];
 };
 
+const PAID_BOOKING_STATUSES = new Set(['PAID', 'PARTIAL_DEPOSIT', 'CREDIT_CHARGED']);
+
 export function registerSupplierRoutes(
   app: express.Express,
   concurrencyHooks: SupplierRouteConcurrencyHooks = {}
 ) {
-  app.get('/api/suppliers/status', (_req, res) => {
+  const isAuthorizedForBookingRecord = (
+    req: express.Request,
+    bookingId: string,
+    providedToken?: string,
+    providedEmail?: string
+  ): boolean => {
+    if (isAdminRequest(req)) return true;
+
+    if (providedToken && verifyBookingAccessToken(providedToken, bookingId).valid) {
+      return true;
+    }
+
+    const cleanEmail = String(providedEmail || '').trim().toLowerCase();
+    if (cleanEmail && concurrencyHooks.getBookingById) {
+      const booking = concurrencyHooks.getBookingById(bookingId);
+      if (booking && String(booking.email || '').trim().toLowerCase() === cleanEmail) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  app.get('/api/suppliers/status', (req, res) => {
     try {
       const globaltix = getGlobalTixEnvStatus();
+      if (!isAdminRequest(req)) {
+        return res.json({
+          ok: true,
+          providers: {
+            globaltix: {
+              configured: Boolean((globaltix as any)?.configured),
+              mode: (globaltix as any)?.configured ? 'live_production' : 'sandbox_test'
+            }
+          }
+        });
+      }
       return res.json({
         ok: true,
         providers: { globaltix }
       });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Failed to read supplier status' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to read supplier status')
+      });
     }
   });
 
@@ -82,7 +124,10 @@ export function registerSupplierRoutes(
       const result = await testGlobalTixConnection(mode);
       return res.status(result.ok ? 200 : 400).json(result);
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Supplier connection test failed' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Supplier connection test failed')
+      });
     }
   });
 
@@ -92,7 +137,10 @@ export function registerSupplierRoutes(
       const result = await getGlobalTixCountries(mode);
       return res.json(result);
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Failed to load supplier countries' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to load supplier countries')
+      });
     }
   });
 
@@ -102,11 +150,14 @@ export function registerSupplierRoutes(
       const result = await getGlobalTixWalletBalance(mode);
       return res.status(result.ok ? 200 : 502).json(result);
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Failed to load GT Wallet balance' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to load GT Wallet balance')
+      });
     }
   });
 
-  app.get('/api/suppliers/sync-status', (_req, res) => {
+  app.get('/api/suppliers/sync-status', requireAdminAuth, (_req, res) => {
     try {
       return res.json({
         ok: true,
@@ -114,7 +165,10 @@ export function registerSupplierRoutes(
         env: getGlobalTixEnvStatus()
       });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Failed to load GlobalTix sync status' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to load GlobalTix sync status')
+      });
     }
   });
 
@@ -129,7 +183,10 @@ export function registerSupplierRoutes(
       const updated = recordGlobalTixSyncCounts(syncLogId, importedCount, updatedCount);
       return res.json({ ok: Boolean(updated), log: updated });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Failed to update sync counts' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to update sync counts')
+      });
     }
   });
 
@@ -151,7 +208,7 @@ export function registerSupplierRoutes(
       );
       return res.status(result.ok ? 200 : 502).json(result);
     } catch (err: any) {
-      const msg = err?.message || 'GlobalTix catalog sync failed';
+      const msg = sanitizeErrorMessage(err, 'GlobalTix catalog sync failed');
       recordGlobalTixCatalogError({
         mode,
         countryCodes,
@@ -194,7 +251,10 @@ export function registerSupplierRoutes(
       });
       return res.status(result.ok ? 200 : 502).json(result);
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Availability check failed' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Availability check failed')
+      });
     }
   });
 
@@ -204,6 +264,7 @@ export function registerSupplierRoutes(
     forceRetry: boolean
   ) => {
     try {
+      const adminCaller = isAdminRequest(req);
       const mode = parseSupplierMode(req.body?.mode);
       const bookingId = String(req.body?.bookingId || '').trim().slice(0, 120);
       const itemId = String(req.body?.itemId || '').trim().slice(0, 120);
@@ -227,8 +288,8 @@ export function registerSupplierRoutes(
         ? String(req.body.customerPhone).trim().slice(0, 60)
         : undefined;
       const netUnitMyr = Math.max(0, Number(req.body?.netUnitMyr) || 0);
-      const simulateFailure = Boolean(req.body?.simulateFailure);
-      const simulateAsyncTicket = Boolean(req.body?.simulateAsyncTicket);
+      const simulateFailure = adminCaller ? Boolean(req.body?.simulateFailure) : false;
+      const simulateAsyncTicket = adminCaller ? Boolean(req.body?.simulateAsyncTicket) : false;
       const questionAnswers = Array.isArray(req.body?.questionAnswers)
         ? req.body.questionAnswers
             .slice(0, 15)
@@ -253,6 +314,40 @@ export function registerSupplierRoutes(
         return res.status(400).json({ ok: false, error: 'quantity must be between 1 and 50' });
       }
 
+      // CRITICAL SECURITY GUARD: Non-admin callers may ONLY trigger supplier issuance for an existing
+      // server-verified PAID booking matching the booking's supplierProductId and quantity.
+      if (!adminCaller) {
+        const storedBooking = concurrencyHooks.getBookingById?.(bookingId) || null;
+        const isPaidOnServer = Boolean(
+          storedBooking &&
+            PAID_BOOKING_STATUSES.has(String(storedBooking.paymentStatus || '').toUpperCase()) &&
+            (storedBooking.paymentVerifiedBy === 'stripe_webhook' ||
+              storedBooking.paymentVerifiedBy === 'stripe_api' ||
+              storedBooking.paymentVerifiedBy === 'admin_manual')
+        );
+        const matchesProductAndQty = Boolean(
+          storedBooking &&
+            (!storedBooking.supplierProductId ||
+              String(storedBooking.supplierProductId) === supplierProductId) &&
+            quantity <= Math.max(1, Number(storedBooking.pax || storedBooking.adults || 1))
+        );
+
+        if (!isPaidOnServer || !matchesProductAndQty) {
+          logSecurityEvent({
+            type: 'SUPPLIER_WALLET_ABUSE_BLOCKED',
+            severity: 'critical',
+            ip: getClientIp(req),
+            route: '/api/suppliers/book',
+            detail: `Blocked unauthorized supplier booking issuance for bookingId=${bookingId}, product=${supplierProductId}`
+          });
+          return res.status(403).json({
+            ok: false,
+            code: 'PAYMENT_VERIFICATION_REQUIRED',
+            error: 'Supplier ticket issuance requires verified payment or administrator authorization.'
+          });
+        }
+      }
+
       const lockItemKey = itemId || supplierProductId;
       const lockOptionKey = optionName || supplierTicketTypeId || '';
       const resourceKey = concurrencyHooks.buildResourceKey
@@ -264,7 +359,6 @@ export function registerSupplierRoutes(
           )
         : `${lockItemKey}::${travelDate.trim()}::${timeSlot || 'standard'}`;
 
-      // Serialize concurrent Supplier API bookings per ticket slot in strict millisecond FIFO order
       const executeSerializedSupplierBooking = async () => {
         let newlyCommitted = false;
         if (!forceRetry && concurrencyHooks.commitInventorySlot) {
@@ -313,7 +407,6 @@ export function registerSupplierRoutes(
           forceRetry
         });
 
-        // If upstream supplier API rejected issuance, immediately release our newly-acquired slot commit
         if (!result.ok && newlyCommitted && concurrencyHooks.rollbackInventoryCommit) {
           concurrencyHooks.rollbackInventoryCommit(bookingId);
         }
@@ -330,7 +423,10 @@ export function registerSupplierRoutes(
 
       return res.status(outcome.status).json(outcome.body);
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Supplier booking issuance failed' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Supplier booking issuance failed')
+      });
     }
   };
 
@@ -346,13 +442,35 @@ export function registerSupplierRoutes(
       const referenceNumber = req.body?.referenceNumber
         ? String(req.body.referenceNumber).trim().slice(0, 120)
         : undefined;
+      const accessToken = String(req.body?.accessToken || '').trim();
+      const customerEmail = String(req.body?.email || '').trim().toLowerCase();
+
       if (!bookingId) {
         return res.status(400).json({ ok: false, error: 'bookingId is required' });
       }
+
+      if (!isAuthorizedForBookingRecord(req, bookingId, accessToken, customerEmail)) {
+        logSecurityEvent({
+          type: 'SUPPLIER_BOOKING_IDOR_BLOCKED',
+          severity: 'high',
+          ip: getClientIp(req),
+          route: '/api/suppliers/booking-details',
+          detail: `Blocked unauthorized booking-details lookup for bookingId=${bookingId}`
+        });
+        return res.status(403).json({
+          ok: false,
+          code: 'BOOKING_VERIFICATION_REQUIRED',
+          error: 'Verify your Booking ID and email address to view supplier e-ticket details.'
+        });
+      }
+
       const result = await getGlobalTixBookingDetails({ mode, bookingId, referenceNumber });
       return res.status(result.ok ? 200 : 502).json(result);
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Booking details lookup failed' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Booking details lookup failed')
+      });
     }
   });
 
@@ -380,7 +498,10 @@ export function registerSupplierRoutes(
       });
       return res.status(result.ok ? 200 : 400).json(result);
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Supplier cancellation failed' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Supplier cancellation failed')
+      });
     }
   });
 
@@ -388,7 +509,10 @@ export function registerSupplierRoutes(
     try {
       return res.json({ ok: true, events: getRecentGlobalTixWebhooks() });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Failed to read webhook logs' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to read webhook logs')
+      });
     }
   });
 
@@ -405,6 +529,15 @@ export function registerSupplierRoutes(
         providedSecret,
         allowSandboxBypass: false
       });
+      if (!outcome.ok && outcome.statusCode === 401) {
+        logSecurityEvent({
+          type: 'GLOBALTIX_WEBHOOK_REJECTED',
+          severity: 'high',
+          ip: getClientIp(req),
+          route: '/api/webhooks/globaltix',
+          detail: outcome.error || 'Rejected unauthorized GlobalTix webhook'
+        });
+      }
       return res.status(outcome.statusCode).json({
         ok: outcome.ok,
         log: outcome.log,
@@ -412,7 +545,10 @@ export function registerSupplierRoutes(
         error: outcome.error
       });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Webhook processing error' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Webhook processing error')
+      });
     }
   });
 
@@ -434,7 +570,10 @@ export function registerSupplierRoutes(
         bookingResult: outcome.bookingResult
       });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Sandbox webhook simulation failed' });
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Sandbox webhook simulation failed')
+      });
     }
   });
 
@@ -443,6 +582,21 @@ export function registerSupplierRoutes(
     if (!rawId || !/^[a-zA-Z0-9._-]+$/.test(rawId)) {
       return res.status(400).send('Invalid booking identifier');
     }
+
+    const accessToken = String(req.query.access_token || req.headers['x-booking-token'] || '').trim();
+    const queryEmail = String(req.query.email || '').trim().toLowerCase();
+
+    if (!isAuthorizedForBookingRecord(req, rawId, accessToken, queryEmail)) {
+      logSecurityEvent({
+        type: 'TICKET_PDF_IDOR_BLOCKED',
+        severity: 'high',
+        ip: getClientIp(req),
+        route: '/api/suppliers/ticket-pdf',
+        detail: `Blocked unauthorized e-ticket PDF access for bookingId=${rawId}`
+      });
+      return res.status(403).send('Verification required: open your e-ticket from My Trips after confirming your Booking ID and email.');
+    }
+
     const record = getSandboxTicketReceiptData(rawId);
     const refNo = record?.supplierReferenceNumber || `GTREF-${rawId.slice(-6).toUpperCase()}`;
     const voucherCode = record?.supplierVoucherCode || `EV-${rawId.slice(-6).toUpperCase()}`;
@@ -470,7 +624,12 @@ export function registerSupplierRoutes(
         : '';
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    );
     return res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>

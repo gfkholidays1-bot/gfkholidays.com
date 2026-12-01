@@ -364,6 +364,7 @@ export default function App() {
 
     let cancelled = false;
 
+    const urlCancelToken = params.get('cancel_token') || '';
     const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
     window.history.replaceState({}, document.title, cleanUrl);
 
@@ -371,7 +372,7 @@ export default function App() {
       apiFetch('/api/stripe-cancel-release', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bookingId })
+        body: JSON.stringify({ bookingId, cancelToken: urlCancelToken })
       }).catch(() => {});
       showToast(`Stripe checkout cancelled for ${bookingId}. You can retry payment anytime.`);
       return;
@@ -384,47 +385,60 @@ export default function App() {
             ? urlSessionId
             : matched.stripeSessionId;
 
-        let verifiedSource: Booking['paymentVerifiedBy'] = 'stripe_redirect';
-        if (sessionToVerify) {
-          try {
-            const verifyRes = await apiFetch('/api/verify-stripe-session', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ sessionId: sessionToVerify, bookingId })
-            });
-            const verifyData = await verifyRes.json().catch(() => ({}));
-            if (verifyRes.status === 409 || verifyData?.bounced) {
-              if (!cancelled) {
-                const bouncedBooking: Booking = {
-                  ...matched,
-                  status: 'CANCELLED',
-                  paymentStatus: verifyData?.refunded ? 'REFUNDED' : 'CANCELLED',
-                  operationsStatus: 'AWAITING_OPS',
-                  instantVoucherIssued: false
-                };
-                setBookings((prev) => prev.map((b) => (b.id === bookingId ? bouncedBooking : b)));
-                showToast(
-                  verifyData?.error ||
-                    'Another customer completed payment moments earlier for the last ticket. Your payment has been safely bounced and refunded.'
-                );
-              }
-              return;
-            }
-            if (verifyData?.verified && !verifyData?.paid) {
-              if (!cancelled) {
-                showToast(`Stripe reports payment status "${verifyData.paymentStatus}" for ${bookingId}.`);
-              }
-              return;
-            }
-            if (verifyData?.verified && verifyData?.paid) {
-              verifiedSource = 'stripe_api';
-            }
-          } catch {
-            // Fallback gracefully to redirect confirmation if offline
+        if (!sessionToVerify) {
+          if (!cancelled) {
+            showToast(
+              `Booking #${bookingId} is pending payment verification. Payment can only be confirmed once Stripe verifies the transaction.`
+            );
           }
+          return;
         }
 
-        if (cancelled) return;
+        let verifiedSource: Booking['paymentVerifiedBy'] | null = null;
+        try {
+          const verifyRes = await apiFetch('/api/verify-stripe-session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId: sessionToVerify, bookingId })
+          });
+          const verifyData = await verifyRes.json().catch(() => ({}));
+          if (verifyRes.status === 409 || verifyData?.bounced) {
+            if (!cancelled) {
+              const bouncedBooking: Booking = {
+                ...matched,
+                status: 'CANCELLED',
+                paymentStatus: verifyData?.refunded ? 'REFUNDED' : 'CANCELLED',
+                operationsStatus: 'AWAITING_OPS',
+                instantVoucherIssued: false
+              };
+              setBookings((prev) => prev.map((b) => (b.id === bookingId ? bouncedBooking : b)));
+              showToast(
+                verifyData?.error ||
+                  'Another customer completed payment moments earlier for the last ticket. Your payment has been safely bounced and refunded.'
+              );
+            }
+            return;
+          }
+          if (!verifyRes.ok || !verifyData?.verified || !verifyData?.paid) {
+            if (!cancelled) {
+              showToast(
+                verifyData?.error ||
+                  `Stripe payment for #${bookingId} is not verified as paid yet (${verifyData?.paymentStatus || 'pending'}). Your reservation remains pending until verified.`
+              );
+            }
+            return;
+          }
+          verifiedSource = 'stripe_api';
+        } catch {
+          if (!cancelled) {
+            showToast(
+              `Could not verify Stripe payment for #${bookingId} right now. Your booking will update automatically once verified.`
+            );
+          }
+          return;
+        }
+
+        if (cancelled || !verifiedSource) return;
 
         const productItem = getNormalizedItem(matched.pkgId);
         const allowDeposit = isCompletePackageProduct(productItem);
@@ -1123,6 +1137,14 @@ export default function App() {
             customerEmail: email,
             customerName: clientName,
             pax: paxCount,
+            adults: newBooking.adults || 1,
+            children: newBooking.children || 0,
+            nights: newBooking.customisations?.nights || 1,
+            rooms: newBooking.customisations?.rooms || 1,
+            originCountry: newBooking.originCountry || 'India',
+            hotelTierId: newBooking.customisations?.hotelTierId,
+            transportChoiceId: newBooking.customisations?.transportTierId,
+            promoCode: newBooking.pricingBreakdown?.promoCode,
             date: newBooking.date,
             itemId: String(productItem.id),
             timeSlot: newBooking.timeSlot || 'Standard Admission Slot',
@@ -1133,6 +1155,13 @@ export default function App() {
             holdToken: activeHold?.holdToken
           })
         });
+        if (stripeRes.status === 400) {
+          const errData = await stripeRes.json().catch(() => null);
+          if (errData?.code === 'PRICE_MISMATCH') {
+            showToast(errData?.error || 'Pricing changed — please refresh and retry checkout.');
+            return false;
+          }
+        }
         if (stripeRes.status === 410 || stripeRes.status === 409) {
           const bounceData = await stripeRes.json().catch(() => null);
           setRouteParams((prev: any) => ({ ...prev, activeHold: null }));
@@ -1436,16 +1465,12 @@ export default function App() {
       return;
     }
 
+    // Manual / unverified payment mode: NEVER mark a booking PAID from the browser without verified Stripe settlement.
     const nowIso = new Date().toISOString();
-    const isStripePaid = payload.paymentMethod === 'stripe';
     const nextPaymentStatus: Booking['paymentStatus'] =
-      payload.paymentMethod === 'bank_transfer'
-        ? 'PENDING_BANK_TRANSFER'
-        : effectivePlan === 'deposit_30'
-        ? 'PARTIAL_DEPOSIT'
-        : 'PAID';
+      payload.paymentMethod === 'bank_transfer' ? 'PENDING_BANK_TRANSFER' : 'PENDING_STRIPE';
     const nextBookingStatus: Booking['status'] =
-      payload.paymentMethod === 'bank_transfer' ? 'INVOICE_SENT' : 'CONFIRMED';
+      payload.paymentMethod === 'bank_transfer' ? 'INVOICE_SENT' : 'CONFIRMED_AWAITING_PAYMENT';
 
     const prevBreakdown = targetBooking.pricingBreakdown;
     const updatedBreakdown = prevBreakdown
@@ -1455,152 +1480,80 @@ export default function App() {
           stripeFeeMyr: payload.stripeFeeMyr,
           grandTotalMyr: totalMyr,
           payableNowMyr: payload.paymentMethod === 'bank_transfer' ? 0 : depositAmountMyr,
-          balanceDueMyr: payload.paymentMethod === 'bank_transfer' ? totalMyr : balanceDueMyr,
+          balanceDueMyr: totalMyr,
           depositPercent:
             effectivePlan === 'deposit_30' ? 30 : effectivePlan === 'full' ? 100 : 0
         }
       : undefined;
 
-    const baseUpdatedBooking: Booking = {
+    const updatedBooking: Booking = {
       ...targetBooking,
       total: totalMyr,
       pricingBreakdown: updatedBreakdown,
       paymentMethod: payload.paymentMethod,
       paymentPlan: effectivePlan,
       paymentStatus: nextPaymentStatus,
-      paymentVerifiedBy: isStripePaid ? 'stripe_api' : targetBooking.paymentVerifiedBy,
       status: nextBookingStatus,
-      operationsStatus: isStripePaid ? 'VOUCHER_ISSUED' : targetBooking.operationsStatus,
       currency: 'MYR',
       xeRate: 1,
-      chargedAmount: isStripePaid ? depositAmountMyr : 0,
+      chargedAmount: 0,
       chargedAmountInr: payload.chargedAmountInr,
       depositPercent:
         effectivePlan === 'deposit_30' ? 30 : effectivePlan === 'full' ? 100 : 0,
-      depositAmountMyr: isStripePaid ? depositAmountMyr : 0,
-      balanceDueMyr: isStripePaid ? balanceDueMyr : totalMyr,
+      depositAmountMyr: 0,
+      balanceDueMyr: totalMyr,
       arrangementNote: payload.arrangementNote || targetBooking.arrangementNote,
-      stripeSessionId: nextStripeSessionId || `cs_settled_${targetBooking.id}`,
-      paidAt: isStripePaid ? nowIso : targetBooking.paidAt,
-      confirmedAt: isStripePaid ? targetBooking.confirmedAt || nowIso : targetBooking.confirmedAt,
-      voucherIssuedAt: isStripePaid ? nowIso : targetBooking.voucherIssuedAt,
-      instantVoucherIssued: isStripePaid ? true : targetBooking.instantVoucherIssued,
-      voucherValidUntil:
-        targetBooking.voucherValidUntil ||
-        (isStripePaid
-          ? computeVoucherValidUntil(productItem, targetBooking.date, nowIso)
-          : undefined),
-      supplierName:
-        targetBooking.supplierName || (isStripePaid ? 'GFK Confirmed Partner' : undefined),
-      supplierRef:
-        targetBooking.supplierRef || (isStripePaid ? `CONF-${targetBooking.id}` : undefined),
+      stripeSessionId: nextStripeSessionId,
+      instantVoucherIssued: false,
       invoiceSentAt: nowIso,
       invoicePdfSentAt: nowIso
     };
 
-    const updatedBooking = isStripePaid
-      ? await fulfillSupplierBookingIfApplicable(baseUpdatedBooking, productItem)
-      : baseUpdatedBooking;
-
     setBookings((prev) => prev.map((b) => (b.id === targetBooking.id ? updatedBooking : b)));
     saveRecentBookingId(targetBooking.id);
 
-    // Automatically email the PAID & SETTLED Official PDF Invoice & Booking Confirmation
-    if (isStripePaid && targetBooking.email) {
-      try {
-        const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
-        const dispatch = resolveBookingMailDispatch(
-          productItem || { id: targetBooking.pkgId },
-          globalSettings
-        );
-        const rawLogo = resolveActiveBrandLogo(
-          globalSettings?.invoiceLogoUrl,
-          globalSettings?.logoUrl
-        );
-        const resolvedLogo =
-          rawLogo.startsWith('http') || rawLogo.startsWith('data:')
-            ? rawLogo
-            : `${window.location.origin}${rawLogo}`;
-
-        const paidInvModel = resolveInvoiceModel(updatedBooking, productItem, globalSettings);
-        const pdfPayload = await generateInvoicePdfBase64(
-          updatedBooking,
-          productItem,
-          globalSettings
-        );
-
-        const settledBlockHtml = `<div style="border-top:1px solid #e5e7eb;padding:12px 0;margin:12px 0;font-size:13px;color:#111827;line-height:1.6;">
-          <div><strong>Status:</strong> BOOKING CONFIRMED &middot; INVOICE #${paidInvModel.invoiceNumber} PAID &amp; SETTLED</div>
-          <div><strong>Amount Paid via Stripe:</strong> ${formatMyr(depositAmountMyr)} &middot; <strong>Balance Due:</strong> ${formatMyr(balanceDueMyr)}</div>
-          ${
-            updatedBooking.supplierFulfillmentStatus === 'ISSUED' && updatedBooking.supplierBookingRef
-              ? `<div><strong>Attraction E-Ticket Locator:</strong> ${updatedBooking.supplierBookingRef} &middot; <strong>Gate Voucher:</strong> ${updatedBooking.supplierVoucherCode || updatedBooking.supplierBookingRef}</div>`
-              : updatedBooking.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED'
-              ? `<div><strong>E-Ticket Note:</strong> Payment is confirmed. Our Kuala Lumpur Operations Desk is finalizing your supplier e-ticket and will email it shortly.</div>`
-              : ''
-          }
-          <div>Your official Paid &amp; Settled PDF Invoice (${pdfPayload.filename}) is attached.</div>
-        </div>`;
-
-        const renderedPaidMail = renderTransactionalEmail(
-          'voucher_confirmation',
-          {
-            client: updatedBooking.client || 'Traveler',
-            bookingId: updatedBooking.id,
-            title: `${productItem?.title || productItem?.name || updatedBooking.pkgId} (Booking Confirmed · Paid & Settled)`,
-            serviceTier: dispatch.rule.label,
-            date: updatedBooking.date || '',
-            timeSlot: updatedBooking.timeSlot || 'Standard',
-            total: `${formatMyr(depositAmountMyr)} (PAID & SETTLED)`,
-            assignedDeskEmail: dispatch.primaryRecipient,
-            billingEmail: dispatch.billingEmail,
-            policyNote: 'Booking Confirmed. Your Paid & Settled PDF Invoice is attached.',
-            logo: resolvedLogo,
-            companyName: globalSettings?.invoiceConfig?.companyLegalName,
-            bankDetailsHtml: settledBlockHtml
-          },
-          globalSettings
-        );
-
-        await dispatchTransactionalEmail(
-          {
-            to: targetBooking.email,
-            cc: [dispatch.primaryRecipient].filter(Boolean),
-            replyTo: dispatch.primaryRecipient,
-            categoryKey: dispatch.categoryKey,
-            categoryLabel: dispatch.rule.label,
-            bookingId: `${updatedBooking.id}-PAID`,
-            subject: `Booking Confirmed #${updatedBooking.id} — Invoice #${paidInvModel.invoiceNumber} Paid & Settled`,
-            html: renderedPaidMail.html,
-            ...(pdfPayload?.base64
-              ? {
-                  attachments: [
-                    {
-                      filename: pdfPayload.filename || `GFK-Invoice-${updatedBooking.id}.pdf`,
-                      contentBase64: pdfPayload.base64,
-                      contentType: 'application/pdf'
-                    }
-                  ]
-                }
-              : {})
-          },
-          token
-        );
-      } catch (mailErr) {
-        console.warn('Paid invoice email dispatch warning:', mailErr);
-      }
+    // Notify KL Operations Desk of the traveler's payment request (awaiting manual verification or live Stripe link)
+    try {
+      const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
+      const dispatch = resolveBookingMailDispatch(
+        productItem || { id: targetBooking.pkgId },
+        globalSettings
+      );
+      await dispatchTransactionalEmail(
+        {
+          to: dispatch.primaryRecipient,
+          cc: dispatch.ccRecipients,
+          replyTo: targetBooking.email || undefined,
+          categoryKey: dispatch.categoryKey,
+          categoryLabel: dispatch.rule.label,
+          bookingId: targetBooking.id,
+          subject:
+            payload.paymentMethod === 'bank_transfer'
+              ? `[BANK TRANSFER NOTICE #${targetBooking.id}] ${productItem?.title || productItem?.name || targetBooking.pkgId}`
+              : `[MANUAL PAYMENT REQUEST #${targetBooking.id}] ${productItem?.title || productItem?.name || targetBooking.pkgId}`,
+          html: `<div style="font-family:sans-serif;max-width:560px;padding:20px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;color:#0f172a;">
+            <h2 style="margin:0 0 10px;font-size:16px;">${payload.paymentMethod === 'bank_transfer' ? 'Bank Transfer Arrangement Submitted' : 'Stripe Payment Request (Manual Verification Mode)'}</h2>
+            <p><strong>Booking ID:</strong> ${targetBooking.id}</p>
+            <p><strong>Traveler:</strong> ${targetBooking.client} (${targetBooking.email || 'N/A'})</p>
+            <p><strong>Amount Due:</strong> ${formatMyr(depositAmountMyr)} (Total Invoice: ${formatMyr(totalMyr)})</p>
+            ${payload.arrangementNote ? `<p><strong>Note:</strong> ${payload.arrangementNote}</p>` : ''}
+            <p style="color:#475569;margin-top:12px;">Status remains <strong>${nextPaymentStatus}</strong> until funds are confirmed in Admin Portal or via live Stripe webhook.</p>
+          </div>`
+        },
+        token
+      );
+    } catch (mailErr) {
+      console.warn('Manual payment notification warning:', mailErr);
     }
 
     if (payload.paymentMethod === 'bank_transfer') {
-      showToast(`Bank arrangement invoice locked for ${targetBooking.id}.`);
+      showToast(
+        `Bank transfer arrangement recorded for #${targetBooking.id}. Status remains Pending until funds clear.`
+      );
       handleNavigate('/booking-success', { booking: updatedBooking, product: productItem });
     } else {
       showToast(
-        updatedBooking.supplierFulfillmentStatus === 'ISSUED'
-          ? `Payment settled & GlobalTix e-ticket ${updatedBooking.supplierBookingRef} issued!`
-          : updatedBooking.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED'
-          ? `Booking #${targetBooking.id} Paid & Confirmed — Ops Desk notified to issue supplier e-ticket.`
-          : `Payment successful! Booking #${targetBooking.id} Confirmed — Invoice Paid & Settled.`
+        `Payment request logged for #${targetBooking.id}. Your booking remains pending until verified via Stripe or Kuala Lumpur Operations Desk.`
       );
       handleNavigate('/booking-success', { booking: updatedBooking, product: productItem });
     }
@@ -1971,12 +1924,13 @@ export default function App() {
           const handleRefreshTicket = async (targetBooking: Booking) => {
             try {
               const supplierCfg = getMergedSupplierConfig(globalSettings);
-              const res = await fetch('/api/suppliers/booking-details', {
+              const res = await apiFetch('/api/suppliers/booking-details', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   mode: targetBooking.supplierMode || supplierCfg.mode,
                   bookingId: targetBooking.id,
+                  email: targetBooking.email,
                   referenceNumber:
                     targetBooking.supplierReferenceNumber || targetBooking.supplierBookingRef
                 })
@@ -2056,12 +2010,13 @@ export default function App() {
             onRefreshSupplierTicket={async (targetBooking: Booking) => {
               try {
                 const supplierCfg = getMergedSupplierConfig(globalSettings);
-                const res = await fetch('/api/suppliers/booking-details', {
+                const res = await apiFetch('/api/suppliers/booking-details', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     mode: targetBooking.supplierMode || supplierCfg.mode,
                     bookingId: targetBooking.id,
+                    email: targetBooking.email,
                     referenceNumber:
                       targetBooking.supplierReferenceNumber || targetBooking.supplierBookingRef
                   })

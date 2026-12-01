@@ -1686,8 +1686,8 @@ export default function AdminPortal({
               icon: Shield,
               label:
                 staffProfile.staffRole === 'super_admin'
-                  ? 'Company Staff & Access'
-                  : 'My Login & Password'
+                  ? 'Account Management'
+                  : 'My Account & 2FA'
             }
           ]
             .filter(

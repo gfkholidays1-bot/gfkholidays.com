@@ -9,10 +9,15 @@ import { registerStripeRoutes } from './server/routes/stripe';
 import { registerSupplierRoutes } from './server/routes/suppliers';
 import { registerSeoRoutes } from './server/routes/seo';
 import {
+  AdminSessionPayload,
   createRateLimiter,
+  getAdminSession,
+  hasAdminTabAccess,
   isAdminRequest,
   registerAdminAuthRoutes,
   requireAdminAuth,
+  requireAdminTab,
+  requireSuperAdmin,
   sanitizeSettingsForPublic
 } from './server/lib/adminAuth';
 import {
@@ -29,6 +34,26 @@ import {
   runWithResourceLock,
   validateActiveHold
 } from './server/lib/inventoryHolds';
+import {
+  computeAuthoritativeTripPricing,
+  configurePricingLedgerDir,
+  detectProductCategory,
+  evaluateCouponRule,
+  signBookingAccessToken
+} from './server/lib/pricingAndCoupons';
+import { buildApiRateLimiterMiddleware } from './server/lib/rateLimitMiddleware';
+import {
+  buildSecurityHeadersMiddleware,
+  configureSecurityAuditDir,
+  detectImageMagicBytes,
+  detectVideoMagicBytes,
+  getClientIp,
+  isAllowedOrigin,
+  logSecurityEvent,
+  resolveConfinedPath,
+  sanitizeEmailHtml,
+  sanitizeErrorMessage
+} from './server/lib/securityAudit';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -255,16 +280,35 @@ function loadStoreFromDisk(): CmsStore {
 
 const PUBLIC_SEED_FILE = path.join(__dirname, 'public', 'cms-seed.json');
 const PUBLIC_UPLOADS_DIR = path.join(__dirname, 'public', 'uploads');
+const PRIVATE_SEED_COLLECTIONS = new Set(['agents', 'bookings', 'flight_inquiries']);
+
+configureSecurityAuditDir(DATA_DIR);
+configurePricingLedgerDir(DATA_DIR);
+
+function buildSanitizedPublicSeed(sourceStore: CmsStore): CmsStore {
+  const safeCollections: Record<string, CollectionEntry> = {};
+  for (const [col, entry] of Object.entries(sourceStore.collections || {})) {
+    if (PRIVATE_SEED_COLLECTIONS.has(col)) continue;
+    if (!entry || !Array.isArray(entry.data)) continue;
+    safeCollections[col] = {
+      data: col === 'settings' ? entry.data.map((item) => sanitizeSettingsForPublic(item)) : entry.data,
+      updatedAt: Number(entry.updatedAt) || Date.now()
+    };
+  }
+  return { collections: safeCollections };
+}
 
 function saveStoreToDisk(store: CmsStore) {
   try {
     if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     }
     const serialized = JSON.stringify(store);
-    fs.writeFileSync(STORE_FILE, serialized, 'utf-8');
+    fs.writeFileSync(STORE_FILE, serialized, { encoding: 'utf-8', mode: 0o600 });
     if (fs.existsSync(path.join(__dirname, 'public'))) {
-      fs.writeFileSync(PUBLIC_SEED_FILE, serialized, 'utf-8');
+      // Strictly scrub private PII (bookings, agents, flight_inquiries) and sensitive settings before writing static public seed
+      const publicSeed = buildSanitizedPublicSeed(store);
+      fs.writeFileSync(PUBLIC_SEED_FILE, JSON.stringify(publicSeed), 'utf-8');
     }
   } catch (err) {
     console.warn('[CMS Store] Failed to write store file:', err);
@@ -272,6 +316,12 @@ function saveStoreToDisk(store: CmsStore) {
 }
 
 const store: CmsStore = loadStoreFromDisk();
+// Ensure public/cms-seed.json is scrubbed on boot even before any mutation occurs
+if (fs.existsSync(path.join(__dirname, 'public'))) {
+  try {
+    fs.writeFileSync(PUBLIC_SEED_FILE, JSON.stringify(buildSanitizedPublicSeed(store)), 'utf-8');
+  } catch (_e) {}
+}
 
 async function syncServerVideoWithFirestore(expectedFileName?: string, cloudUrl?: string) {
   // Never replace universal HTTPS Storage/CDN URLs with local disk files
@@ -456,43 +506,35 @@ async function startServer() {
 
   // Respect X-Forwarded-Proto & X-Forwarded-Host behind Cloud Run / AI Studio reverse proxy
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
 
-  app.use(express.json({ limit: '50mb' }));
+  // Security headers (iframe-compatible CSP, HSTS on HTTPS, nosniff, Referrer-Policy, Permissions-Policy, COOP)
+  app.use(buildSecurityHeadersMiddleware());
 
-  const isAllowedOrigin = (rawOrigin: string, reqHost?: string): boolean => {
-    try {
-      const parsed = new URL(rawOrigin);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-      const host = parsed.hostname.toLowerCase();
-      const currentHost = String(reqHost || '').split(':')[0].toLowerCase();
-      const appHost = process.env.APP_URL
-        ? (() => {
-            try {
-              return new URL(process.env.APP_URL).hostname.toLowerCase();
-            } catch {
-              return '';
-            }
-          })()
-        : '';
-      return (
-        (Boolean(currentHost) && host === currentHost) ||
-        (Boolean(appHost) && host === appHost) ||
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        host === 'gfkholidays.com' ||
-        host.endsWith('.gfkholidays.com') ||
-        host === 'aistudio.google.com'
-      );
-    } catch {
-      return false;
+  // Stripe Webhook MUST receive raw request body bytes BEFORE express.json() for HMAC signature verification
+  app.use('/api/webhooks/stripe', express.raw({ type: 'application/json', limit: '2mb' }));
+
+  // Tiered JSON body limits: 1MB default; elevated 25MB ONLY for verified admin CMS / photo sync calls
+  const defaultJsonParser = express.json({ limit: '1mb' });
+  const adminLargeJsonParser = express.json({ limit: '25mb' });
+  app.use((req, res, next) => {
+    if (
+      req.path === '/api/webhooks/stripe' ||
+      req.path.startsWith('/api/cms-video')
+    ) {
+      return next();
     }
-  };
+    const isAdminLargePath =
+      req.path.startsWith('/api/cms/') ||
+      req.path.startsWith('/api/cms-photo/') ||
+      req.path === '/api/send-email';
+    if (isAdminLargePath && isAdminRequest(req)) {
+      return adminLargeJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
 
   app.use((req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
-
     const origin = String(req.headers.origin || '').trim();
     const effectiveHost = getEffectiveRequestHost(req);
     if (origin && isAllowedOrigin(origin, effectiveHost)) {
@@ -515,6 +557,13 @@ async function startServer() {
     next();
   });
 
+  // Unified multi-tier server-side API rate limiting middleware across ALL /api endpoints
+  // Strictest ceilings on authentication & 2FA routes and checkout/payment/booking routes
+  app.use('/api', buildApiRateLimiterMiddleware());
+  const bookingLookupLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 15 });
+  const couponValidateLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, maxAttempts: 30 });
+  const guestWriteLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, maxAttempts: 25 });
+
   // Session-cookie CSRF token issuer + server-side CSRF validation for all state-changing /api routes
   registerCsrfRoutes(app);
   app.use(
@@ -522,14 +571,13 @@ async function startServer() {
     requireCsrfProtection({
       isAllowedOrigin,
       exemptPaths: [
+        '/api/webhooks/stripe',
         '/api/webhooks/globaltix',
         '/api/suppliers/availability',
-        '/api/suppliers/booking-details',
         '/api/holds/acquire',
         '/api/holds/verify',
         '/api/holds/complete',
-        '/api/holds/release',
-        '/api/stripe-cancel-release'
+        '/api/holds/release'
       ]
     })
   );
@@ -605,10 +653,165 @@ async function startServer() {
     });
   });
 
+  const COLLECTION_RBAC_TABS: Record<string, string[]> = {
+    packages: ['packages'],
+    tickets: ['attractions'],
+    hotels: ['hotels'],
+    transport: ['transport'],
+    allotments: ['allotments', 'packages', 'attractions', 'hotels'],
+    settings: ['settings', 'currency_fx', 'emails'],
+    bookings: ['reservations', 'accounts_invoices'],
+    flight_inquiries: ['flight_inquiries'],
+    agents: ['agents', 'accounts_invoices'],
+    reviews: ['settings', 'reservations']
+  };
+
+  const canSessionAccessCollection = (session: AdminSessionPayload | null, col: string): boolean => {
+    if (!session) return false;
+    if (session.staffRole === 'super_admin' || session.isPrimaryOwner) return true;
+    const allowedTabs = COLLECTION_RBAC_TABS[col];
+    if (!allowedTabs) return false;
+    return allowedTabs.some((tab) => hasAdminTabAccess(session, tab));
+  };
+
+  const GUEST_ALLOWED_BOOKING_STATUSES = new Set([
+    'PENDING',
+    'REQUEST_RECEIVED',
+    'INVOICE_SENT',
+    'CONFIRMED_AWAITING_PAYMENT',
+    'PENDING_CONFIRMATION'
+  ]);
+  const GUEST_ALLOWED_PAYMENT_STATUSES = new Set([
+    'UNPAID',
+    'PENDING_STRIPE',
+    'PENDING_BANK_TRANSFER'
+  ]);
+  const GUEST_ALLOWED_OPS_STATUSES = new Set(['AWAITING_OPS', 'SUPPLIER_REQUESTED']);
+
+  const sanitizeGuestBookingPayload = (rawItem: any): any | null => {
+    if (!rawItem || typeof rawItem !== 'object') return null;
+    const id = String(rawItem.id || '').trim().slice(0, 80);
+    if (!id || !/^[a-zA-Z0-9._-]+$/.test(id)) return null;
+
+    const email = String(rawItem.email || '').trim().toLowerCase().slice(0, 160);
+    const customer = String(rawItem.client || rawItem.customer || rawItem.customerName || '')
+      .trim()
+      .slice(0, 140);
+    if (!customer || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+
+    const requestedStatus = String(rawItem.status || 'PENDING').trim().toUpperCase();
+    const safeStatus = GUEST_ALLOWED_BOOKING_STATUSES.has(requestedStatus) ? requestedStatus : 'PENDING';
+    const requestedPayStatus = String(rawItem.paymentStatus || 'UNPAID').trim().toUpperCase();
+    const safePaymentStatus = GUEST_ALLOWED_PAYMENT_STATUSES.has(requestedPayStatus)
+      ? requestedPayStatus
+      : 'UNPAID';
+    const requestedOpsStatus = String(rawItem.operationsStatus || 'AWAITING_OPS').trim().toUpperCase();
+    const safeOpsStatus = GUEST_ALLOWED_OPS_STATUSES.has(requestedOpsStatus)
+      ? requestedOpsStatus
+      : 'AWAITING_OPS';
+
+    const clean: Record<string, any> = {
+      ...rawItem,
+      id,
+      client: customer,
+      customer,
+      email,
+      phone: String(rawItem.phone || '').trim().slice(0, 40),
+      status: safeStatus,
+      paymentStatus: safePaymentStatus,
+      operationsStatus: safeOpsStatus,
+      instantVoucherIssued: false,
+      createdAt: new Date().toISOString()
+    };
+
+    // Strip privileged payment/supplier confirmation fields that only the server or admins may set
+    delete clean.paidAt;
+    delete clean.paymentVerifiedBy;
+    delete clean.stripePaymentIntent;
+    delete clean.stripeSettledAt;
+    delete clean.supplierRef;
+    delete clean.supplierBookedAt;
+    delete clean.adminNotes;
+    delete clean.verifiedPaymentAmount;
+
+    // Server-side authoritative pricing check when item matches our catalog
+    if (clean.pkgId) {
+      const normalizedPaymentMethod = String(clean.paymentMethod || 'stripe').toLowerCase();
+      const normalizedPaymentPlan = String(clean.paymentPlan || 'full').toLowerCase();
+      const pricing = computeAuthoritativeTripPricing({
+        collections: store.collections,
+        itemId: String(clean.pkgId),
+        optionName: clean.optionName ? String(clean.optionName) : undefined,
+        adults: Number(clean.adults) || 1,
+        children: Number(clean.children) || 0,
+        pax: Number(clean.pax) || undefined,
+        nights: Number(clean.nights ?? clean.customisations?.nights) || 1,
+        rooms: Number(clean.rooms ?? clean.customisations?.rooms) || 1,
+        originCountry: String(clean.originCountry || 'India'),
+        hotelTierId: clean.hotelTierId
+          ? String(clean.hotelTierId)
+          : clean.customisations?.hotelTierId
+            ? String(clean.customisations.hotelTierId)
+            : undefined,
+        transportChoiceId: clean.transportChoiceId
+          ? String(clean.transportChoiceId)
+          : clean.customisations?.transportTierId
+            ? String(clean.customisations.transportTierId)
+            : undefined,
+        addonSelections: Array.isArray(clean.addonSelections)
+          ? clean.addonSelections
+          : Array.isArray(clean.customisations?.activities)
+            ? clean.customisations.activities
+            : undefined,
+        promoCode: clean.promoCode
+          ? String(clean.promoCode)
+          : clean.pricingBreakdown?.promoCode
+            ? String(clean.pricingBreakdown.promoCode)
+            : undefined,
+        customerEmail: email,
+        bookingId: id,
+        paymentMethod: normalizedPaymentMethod === 'bank_transfer' ? 'bank_transfer' : 'stripe',
+        paymentPlan: normalizedPaymentPlan === 'deposit_30' ? 'deposit_30' : 'full'
+      });
+      if (pricing) {
+        clean.total = pricing.grandTotalMyr;
+        clean.amountDueNowMyr = pricing.payableNowMyr;
+        clean.balanceDueMyr = pricing.balanceDueMyr;
+        clean.serverPricedMyr = pricing.grandTotalMyr;
+        clean.promoDiscountMyr = pricing.discountAmountMyr;
+      }
+    }
+
+    return clean;
+  };
+
+  const sanitizeBookingForCustomerLookup = (booking: any) => {
+    if (!booking || typeof booking !== 'object') return null;
+    const {
+      adminNotes: _adminNotes,
+      internalMargin: _internalMargin,
+      supplierCostMyr: _supplierCostMyr,
+      agentCommissionMyr: _agentCommissionMyr,
+      ...customerSafe
+    } = booking;
+    return customerSafe;
+  };
+
   app.get('/api/cms', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (isAdminRequest(req)) {
-      return res.json({ collections: store.collections });
+    const session = getAdminSession(req);
+    if (session) {
+      const filtered: Record<string, CollectionEntry> = {};
+      for (const [col, entry] of Object.entries(store.collections)) {
+        if (PRIVATE_CMS_COLLECTIONS.has(col) && !canSessionAccessCollection(session, col)) {
+          continue;
+        }
+        filtered[col] =
+          col === 'settings' && !canSessionAccessCollection(session, 'settings')
+            ? { data: entry.data.map((i) => sanitizeSettingsForPublic(i)), updatedAt: entry.updatedAt }
+            : entry;
+      }
+      return res.json({ collections: filtered });
     }
     const sanitized: Record<string, CollectionEntry> = {};
     for (const [col, entry] of Object.entries(store.collections)) {
@@ -624,15 +827,17 @@ async function startServer() {
   app.get('/api/cms/:collection', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const col = String(req.params.collection || '').trim();
-    const isAdmin = isAdminRequest(req);
-    if (!isAdmin && PRIVATE_CMS_COLLECTIONS.has(col)) {
-      return res.json({ data: [], updatedAt: 0 });
+    const session = getAdminSession(req);
+    if (PRIVATE_CMS_COLLECTIONS.has(col)) {
+      if (!session || !canSessionAccessCollection(session, col)) {
+        return res.json({ data: [], updatedAt: 0 });
+      }
     }
     const entry = store.collections[col];
     if (!entry) {
       return res.json({ data: null, updatedAt: 0 });
     }
-    if (!isAdmin) {
+    if (!session || (col === 'settings' && !canSessionAccessCollection(session, 'settings'))) {
       return res.json({
         data: sanitizeCollectionForPublic(col, entry.data),
         updatedAt: entry.updatedAt
@@ -645,13 +850,13 @@ async function startServer() {
     const col = String(req.params.collection || '').trim();
     const incomingData = req.body?.data;
     const incomingUpdatedAt = Number(req.body?.updatedAt) || Date.now();
-    const isAdmin = isAdminRequest(req);
+    const session = getAdminSession(req);
 
     if (!Array.isArray(incomingData)) {
       return res.status(400).json({ error: 'Expected data array' });
     }
 
-    if (!isAdmin) {
+    if (!session) {
       if (!PUBLIC_APPEND_COLLECTIONS.has(col)) {
         return res.status(401).json({
           ok: false,
@@ -659,7 +864,16 @@ async function startServer() {
           error: 'Admin sign-in is required to modify this collection.'
         });
       }
-      // For public guest bookings, flight inquiries & reviews: allow additive merges only (block wipes/mass overwrites)
+      const limit = guestWriteLimiter(req);
+      if (!limit.allowed) {
+        return res.status(429).json({
+          ok: false,
+          code: 'RATE_LIMITED',
+          error: `Too many submissions. Please retry in ${limit.retryAfterSec}s.`
+        });
+      }
+
+      // Create-only additive append for guest bookings, flight inquiries & reviews (never overwrite existing records)
       const existingList = Array.isArray(store.collections[col]?.data)
         ? store.collections[col].data
         : [];
@@ -667,38 +881,94 @@ async function startServer() {
       for (const item of existingList) {
         if (item?.id) existingById.set(String(item.id), item);
       }
+
       let addedCount = 0;
-      for (const item of incomingData) {
-        if (!item || typeof item !== 'object' || !item.id) continue;
-        const id = String(item.id);
-        if (!existingById.has(id)) {
-          existingById.set(id, item);
+      const createdTokens: Record<string, string> = {};
+      for (const rawItem of incomingData) {
+        if (!rawItem || typeof rawItem !== 'object' || !rawItem.id) continue;
+        const id = String(rawItem.id).trim();
+        if (existingById.has(id)) {
+          // Never allow unauthenticated callers to overwrite an existing record
+          continue;
+        }
+        if (addedCount >= 3) break;
+
+        if (col === 'bookings') {
+          const safeBooking = sanitizeGuestBookingPayload(rawItem);
+          if (!safeBooking) continue;
+          existingById.set(safeBooking.id, safeBooking);
+          createdTokens[safeBooking.id] = signBookingAccessToken(safeBooking.id, safeBooking.email);
           addedCount += 1;
-        } else if (col === 'bookings') {
-          // Allow guest checkout flow to update payment/supplier metadata on a freshly created booking (< 2 hours old)
-          const prev = existingById.get(id);
-          const createdTs = prev?.createdAt ? Date.parse(String(prev.createdAt)) : 0;
-          const isRecent = !createdTs || Date.now() - createdTs < 24 * 60 * 60 * 1000;
-          if (isRecent) {
-            existingById.set(id, { ...prev, ...item });
-          }
+        } else if (col === 'reviews') {
+          const rating = Math.max(1, Math.min(5, Math.round(Number(rawItem.rating) || 5)));
+          const author = String(rawItem.author || rawItem.name || '').trim().slice(0, 80);
+          const text = String(rawItem.text || rawItem.comment || '').trim().slice(0, 1200);
+          if (!author || !text) continue;
+          existingById.set(id, {
+            ...rawItem,
+            id: id.slice(0, 80),
+            author,
+            text,
+            rating,
+            verified: false,
+            createdAt: new Date().toISOString()
+          });
+          addedCount += 1;
+        } else if (col === 'flight_inquiries') {
+          const email = String(rawItem.email || '').trim().toLowerCase().slice(0, 160);
+          const customerName = String(rawItem.customerName || rawItem.name || '').trim().slice(0, 140);
+          if (!customerName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) continue;
+          existingById.set(id, {
+            ...rawItem,
+            id: id.slice(0, 80),
+            customerName,
+            email,
+            status: 'NEW',
+            createdAt: new Date().toISOString()
+          });
+          addedCount += 1;
         }
       }
-      if (addedCount > 5) {
-        return res.status(400).json({ ok: false, error: 'Too many records submitted at once.' });
+
+      if (addedCount > 0) {
+        const mergedEntry: CollectionEntry = {
+          data: Array.from(existingById.values()),
+          updatedAt: incomingUpdatedAt
+        };
+        store.collections[col] = mergedEntry;
+        saveStoreToDisk(store);
+        if (col === 'reviews') {
+          broadcastUpdate(col, mergedEntry);
+        }
       }
-      const mergedEntry: CollectionEntry = {
-        data: Array.from(existingById.values()),
-        updatedAt: incomingUpdatedAt
-      };
-      store.collections[col] = mergedEntry;
-      saveStoreToDisk(store);
-      return res.json({ ok: true, updatedAt: mergedEntry.updatedAt });
+      return res.json({
+        ok: true,
+        addedCount,
+        updatedAt: store.collections[col]?.updatedAt || incomingUpdatedAt,
+        ...(Object.keys(createdTokens).length > 0 ? { accessTokens: createdTokens } : {})
+      });
+    }
+
+    if (!canSessionAccessCollection(session, col)) {
+      logSecurityEvent({
+        type: 'RBAC_DENIED',
+        severity: 'warn',
+        ip: getClientIp(req),
+        actor: session.sub,
+        route: req.originalUrl,
+        detail: `Staff role ${session.staffRole} denied write access to collection '${col}'`,
+        meta: { staffRole: session.staffRole, collection: col }
+      });
+      return res.status(403).json({
+        ok: false,
+        code: 'TAB_ACCESS_DENIED',
+        error: `Your staff role (${session.staffRole}) does not have permission to update '${col}'.`
+      });
     }
 
     const entry: CollectionEntry = {
       data: incomingData,
-      updatedAt: incomingUpdatedAt,
+      updatedAt: incomingUpdatedAt
     };
 
     store.collections[col] = entry;
@@ -717,6 +987,102 @@ async function startServer() {
     }
 
     return res.json({ ok: true, updatedAt: entry.updatedAt });
+  });
+
+  // Guest booking lookup: requires exact Booking Reference ID + matching traveler email
+  app.post('/api/bookings/lookup', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const limit = bookingLookupLimiter(req);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: `Too many lookup attempts. Please wait ${limit.retryAfterSec}s.`
+      });
+    }
+
+    const bookingId = String(req.body?.bookingId || '').trim().toUpperCase().slice(0, 80);
+    const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 160);
+    if (!bookingId || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({
+        ok: false,
+        code: 'INVALID_LOOKUP_INPUT',
+        error: 'Please enter both your Booking Reference ID and the email address used at checkout.'
+      });
+    }
+
+    const allBookings = Array.isArray(store.collections.bookings?.data)
+      ? store.collections.bookings.data
+      : [];
+    const matched = allBookings.find(
+      (b: any) =>
+        String(b?.id || '').trim().toUpperCase() === bookingId &&
+        String(b?.email || '').trim().toLowerCase() === email
+    );
+
+    if (!matched) {
+      logSecurityEvent({
+        type: 'BOOKING_LOOKUP_FAILED',
+        severity: 'info',
+        ip: getClientIp(req),
+        route: req.originalUrl,
+        detail: `Failed guest booking lookup for ${bookingId}`,
+        meta: { bookingId }
+      });
+      return res.status(404).json({
+        ok: false,
+        code: 'BOOKING_NOT_FOUND',
+        error: 'No matching booking found. Please verify your Booking Reference ID and email address.'
+      });
+    }
+
+    const accessToken = signBookingAccessToken(String(matched.id), email);
+    return res.json({
+      ok: true,
+      booking: sanitizeBookingForCustomerLookup(matched),
+      accessToken
+    });
+  });
+
+  // Server-authoritative promo code validation (rules, expiry, min spend, caps)
+  app.post('/api/coupons/validate', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const limit = couponValidateLimiter(req);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: `Too many promo code attempts. Please retry in ${limit.retryAfterSec}s.`
+      });
+    }
+
+    const promoCode = String(req.body?.promoCode || '').trim().slice(0, 40);
+    const subtotalMyr = Number(req.body?.subtotalMyr) || 0;
+    const itemId = String(req.body?.itemId || '').trim().slice(0, 120);
+    const customerEmail = String(req.body?.customerEmail || '').trim().toLowerCase().slice(0, 160);
+
+    const allCatalog = [
+      ...(store.collections.packages?.data || []),
+      ...(store.collections.tickets?.data || []),
+      ...(store.collections.hotels?.data || []),
+      ...(store.collections.transport?.data || [])
+    ];
+    const product = itemId ? allCatalog.find((x: any) => String(x?.id || '') === itemId) : undefined;
+
+    const productCategory = itemId || product ? detectProductCategory(itemId, product) : undefined;
+    const result = evaluateCouponRule({
+      promoCode,
+      subtotalMyr,
+      productCategory,
+      customerEmail
+    });
+
+    if (!result.valid) {
+      return res.status(400).json({ ok: false, ...result });
+    }
+    return res.json({ ok: true, ...result });
   });
 
   const finalizeUploadedVideo = (
@@ -766,14 +1132,14 @@ async function startServer() {
 
   app.post(
     '/api/cms-video-chunk/:key',
-    requireAdminAuth,
+    requireAdminTab('settings'),
     express.raw({ type: '*/*', limit: '20mb' }),
     (req, res) => {
       try {
-        const key = String(req.params.key || 'hero_background_video').replace(
-          /[^a-zA-Z0-9_-]/g,
-          ''
-        );
+        const key = String(req.params.key || 'hero_background_video')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 64);
+        if (!key) return res.status(400).json({ error: 'Invalid video key' });
         if (!fs.existsSync(VIDEOS_DIR)) {
           fs.mkdirSync(VIDEOS_DIR, { recursive: true });
         }
@@ -783,20 +1149,14 @@ async function startServer() {
         }
 
         const chunkIndex = Math.max(0, Number(req.query.index || 0));
-        const totalChunks = Math.max(1, Number(req.query.total || 1));
-        const contentType = String(
-          req.query.videoType ||
-            req.headers['x-video-type'] ||
-            req.headers['content-type'] ||
-            'video/mp4'
-        );
+        const totalChunks = Math.max(1, Math.min(250, Number(req.query.total || 1)));
         const fileName = String(
           req.query.fileName || req.headers['x-video-name'] || 'uploaded-video.mp4'
-        );
+        ).slice(0, 120);
 
-        const partPath = path.join(VIDEOS_DIR, `${key}.part`);
-        const videoPath = path.join(VIDEOS_DIR, `${key}.bin`);
-        const metaPath = path.join(VIDEOS_DIR, `${key}.meta.json`);
+        const partPath = resolveConfinedPath(VIDEOS_DIR, `${key}.part`);
+        const videoPath = resolveConfinedPath(VIDEOS_DIR, `${key}.bin`);
+        const metaPath = resolveConfinedPath(VIDEOS_DIR, `${key}.meta.json`);
 
         if (chunkIndex === 0) {
           fs.writeFileSync(partPath, buf);
@@ -813,6 +1173,34 @@ async function startServer() {
           });
         }
 
+        // Validate assembled video header magic bytes before promoting
+        const headerBuf = Buffer.alloc(32);
+        const fd = fs.openSync(partPath, 'r');
+        try {
+          fs.readSync(fd, headerBuf, 0, 32, 0);
+        } finally {
+          fs.closeSync(fd);
+        }
+        const detected = detectVideoMagicBytes(headerBuf);
+        if (!detected.valid || !detected.mime) {
+          try {
+            fs.unlinkSync(partPath);
+          } catch (_e) {}
+          logSecurityEvent({
+            type: 'UPLOAD_REJECTED',
+            severity: 'warn',
+            ip: getClientIp(req),
+            route: req.originalUrl,
+            detail: `Rejected video chunk upload with invalid signature for key '${key}'`,
+            meta: { reason: 'invalid_video_magic_bytes', key }
+          });
+          return res.status(400).json({
+            ok: false,
+            code: 'INVALID_VIDEO_SIGNATURE',
+            error: 'Uploaded file is not a valid MP4, MOV, WebM, or Ogg video.'
+          });
+        }
+
         if (fs.existsSync(videoPath)) {
           try {
             fs.unlinkSync(videoPath);
@@ -820,25 +1208,25 @@ async function startServer() {
         }
         fs.renameSync(partPath, videoPath);
 
-        const result = finalizeUploadedVideo(key, videoPath, metaPath, contentType, fileName);
+        const result = finalizeUploadedVideo(key, videoPath, metaPath, detected.mime, fileName);
         return res.json(result);
       } catch (err: any) {
         console.error('[CMS Video Chunk Upload Error]:', err);
-        return res.status(500).json({ error: err?.message || 'Failed to save video chunk' });
+        return res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to save video chunk') });
       }
     }
   );
 
   app.post(
     '/api/cms-video/:key',
-    requireAdminAuth,
+    requireAdminTab('settings'),
     express.raw({ type: '*/*', limit: '250mb' }),
     (req, res) => {
       try {
-        const key = String(req.params.key || 'hero_background_video').replace(
-          /[^a-zA-Z0-9_-]/g,
-          ''
-        );
+        const key = String(req.params.key || 'hero_background_video')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 64);
+        if (!key) return res.status(400).json({ error: 'Invalid video key' });
         if (!fs.existsSync(VIDEOS_DIR)) {
           fs.mkdirSync(VIDEOS_DIR, { recursive: true });
         }
@@ -846,34 +1234,47 @@ async function startServer() {
         if (!Buffer.isBuffer(buf) || buf.length === 0) {
           return res.status(400).json({ error: 'Empty video buffer' });
         }
-        const contentType = String(
-          req.headers['x-video-type'] || req.headers['content-type'] || 'video/mp4'
-        );
-        const fileName = String(req.headers['x-video-name'] || 'uploaded-video.mp4');
-        const videoPath = path.join(VIDEOS_DIR, `${key}.bin`);
-        const metaPath = path.join(VIDEOS_DIR, `${key}.meta.json`);
+        const detected = detectVideoMagicBytes(buf);
+        if (!detected.valid || !detected.mime) {
+          logSecurityEvent({
+            type: 'UPLOAD_REJECTED',
+            severity: 'warn',
+            ip: getClientIp(req),
+            route: req.originalUrl,
+            detail: `Rejected video upload with invalid signature for key '${key}'`,
+            meta: { reason: 'invalid_video_magic_bytes', key }
+          });
+          return res.status(400).json({
+            ok: false,
+            code: 'INVALID_VIDEO_SIGNATURE',
+            error: 'Uploaded file is not a valid MP4, MOV, WebM, or Ogg video.'
+          });
+        }
+        const fileName = String(req.headers['x-video-name'] || 'uploaded-video.mp4').slice(0, 120);
+        const videoPath = resolveConfinedPath(VIDEOS_DIR, `${key}.bin`);
+        const metaPath = resolveConfinedPath(VIDEOS_DIR, `${key}.meta.json`);
 
         fs.writeFileSync(videoPath, buf);
-        const result = finalizeUploadedVideo(key, videoPath, metaPath, contentType, fileName);
+        const result = finalizeUploadedVideo(key, videoPath, metaPath, detected.mime, fileName);
         return res.json(result);
       } catch (err: any) {
         console.error('[CMS Video Upload Error]:', err);
-        return res.status(500).json({ error: err?.message || 'Failed to save video' });
+        return res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to save video') });
       }
     }
   );
 
-  app.post('/api/firebase-config', requireAdminAuth, (req, res) => {
+  app.post('/api/firebase-config', requireSuperAdmin, (req, res) => {
     try {
       const cfg = req.body;
-      if (!cfg || !cfg.projectId || !cfg.apiKey) {
+      if (!cfg || typeof cfg !== 'object' || !cfg.projectId || !cfg.apiKey) {
         return res.status(400).json({ error: 'Invalid Firebase config' });
       }
       const configPath = path.join(__dirname, 'firebase-applet-config.json');
-      fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), 'utf-8');
+      fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), { encoding: 'utf-8', mode: 0o600 });
       return res.json({ ok: true, config: cfg });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Failed to save Firebase config' });
+      return res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to save Firebase config') });
     }
   });
 
@@ -986,15 +1387,15 @@ async function startServer() {
   app.head('/api/cms-video/:key', handleStreamVideo);
   app.get('/api/cms-video/:key', handleStreamVideo);
 
-  app.delete('/api/cms-video/:key', requireAdminAuth, (req, res) => {
+  app.delete('/api/cms-video/:key', requireAdminTab('settings'), (req, res) => {
     try {
-      const key = String(req.params.key || 'hero_background_video').replace(
-        /[^a-zA-Z0-9_-]/g,
-        ''
-      );
-      const videoPath = path.join(VIDEOS_DIR, `${key}.bin`);
-      const metaPath = path.join(VIDEOS_DIR, `${key}.meta.json`);
-      const publicUploadPath = path.join(PUBLIC_UPLOADS_DIR, `${key}.mp4`);
+      const key = String(req.params.key || 'hero_background_video')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 64);
+      if (!key) return res.status(400).json({ ok: false });
+      const videoPath = resolveConfinedPath(VIDEOS_DIR, `${key}.bin`);
+      const metaPath = resolveConfinedPath(VIDEOS_DIR, `${key}.meta.json`);
+      const publicUploadPath = resolveConfinedPath(PUBLIC_UPLOADS_DIR, `${key}.mp4`);
       if (fs.existsSync(videoPath)) fs.unlinkSync(videoPath);
       if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
       if (fs.existsSync(publicUploadPath)) fs.unlinkSync(publicUploadPath);
@@ -1010,30 +1411,58 @@ async function startServer() {
 
   app.post('/api/cms-photo/:key', requireAdminAuth, async (req, res) => {
     try {
-      const key = String(req.params.key || `photo_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
+      const key = String(req.params.key || `photo_${Date.now()}`)
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 80);
+      if (!key) {
+        return res.status(400).json({ ok: false, error: 'Invalid photo key' });
+      }
       const dataUrl = String(req.body?.dataUrl || '').trim();
-      const fileName = String(req.body?.fileName || `${key}.webp`);
+      const fileName = String(req.body?.fileName || `${key}.webp`)
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .slice(0, 100);
       const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
       if (!match) {
         return res.status(400).json({ ok: false, error: 'Invalid image dataUrl payload' });
       }
-      const contentType = String(req.body?.contentType || match[1] || 'image/webp');
       const buffer = Buffer.from(match[2], 'base64');
       if (buffer.length === 0 || buffer.length > 900 * 1024) {
         return res.status(400).json({ ok: false, error: 'Image too large after compression (max 900KB)' });
       }
 
+      // Strictly inspect binary magic bytes (allows PNG, JPEG, WebP, GIF; blocks SVG/HTML/XML XSS payloads)
+      const detected = detectImageMagicBytes(buffer);
+      if (!detected.valid || !detected.mime || !detected.ext) {
+        logSecurityEvent({
+          type: 'UPLOAD_REJECTED',
+          severity: 'warn',
+          ip: getClientIp(req),
+          route: req.originalUrl,
+          detail: `Rejected photo upload with invalid signature for key '${key}'`,
+          meta: { reason: 'invalid_image_magic_bytes', claimedMime: match[1], key }
+        });
+        return res.status(400).json({
+          ok: false,
+          code: 'INVALID_IMAGE_SIGNATURE',
+          error: 'Only valid PNG, JPEG, WebP, or GIF images are allowed (SVG/HTML uploads are blocked).'
+        });
+      }
+
+      const safeContentType = detected.mime;
+      const safeDataUrl = `data:${safeContentType};base64,${buffer.toString('base64')}`;
       const version = Date.now();
       try {
         if (!fs.existsSync(PHOTOS_DIR)) fs.mkdirSync(PHOTOS_DIR, { recursive: true });
-        fs.writeFileSync(path.join(PHOTOS_DIR, `${key}.bin`), buffer);
+        const binPath = resolveConfinedPath(PHOTOS_DIR, `${key}.bin`);
+        const metaPath = resolveConfinedPath(PHOTOS_DIR, `${key}.meta.json`);
+        fs.writeFileSync(binPath, buffer);
         fs.writeFileSync(
-          path.join(PHOTOS_DIR, `${key}.meta.json`),
-          JSON.stringify({ contentType, fileName, updatedAt: version }),
+          metaPath,
+          JSON.stringify({ contentType: safeContentType, fileName, updatedAt: version }),
           'utf-8'
         );
         if (!fs.existsSync(PUBLIC_PHOTOS_DIR)) fs.mkdirSync(PUBLIC_PHOTOS_DIR, { recursive: true });
-        fs.writeFileSync(path.join(PUBLIC_PHOTOS_DIR, `${key}.webp`), buffer);
+        fs.writeFileSync(resolveConfinedPath(PUBLIC_PHOTOS_DIR, `${key}.${detected.ext}`), buffer);
       } catch (diskErr) {
         console.warn('[CMS Photo] Non-fatal disk write warning:', diskErr);
       }
@@ -1045,8 +1474,8 @@ async function startServer() {
         key,
         {
           id: key,
-          dataUrl,
-          contentType,
+          dataUrl: safeDataUrl,
+          contentType: safeContentType,
           fileName,
           updatedAt: version
         },
@@ -1056,32 +1485,34 @@ async function startServer() {
       return res.json({
         ok: true,
         photoUrl: `/api/cms-photo/${key}?v=${version}`,
-        staticUrl: `/uploads/photos/${key}.webp?v=${version}`,
+        staticUrl: `/uploads/photos/${key}.${detected.ext}?v=${version}`,
         key
       });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Failed to save photo' });
+      return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Failed to save photo') });
     }
   });
 
   app.get('/api/cms-photo/:key', async (req, res) => {
     try {
-      const key = String(req.params.key || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      const key = String(req.params.key || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 80);
       if (!key) return res.status(400).send('Invalid photo key');
 
-      const binPath = path.join(PHOTOS_DIR, `${key}.bin`);
-      const metaPath = path.join(PHOTOS_DIR, `${key}.meta.json`);
+      const binPath = resolveConfinedPath(PHOTOS_DIR, `${key}.bin`);
+      const metaPath = resolveConfinedPath(PHOTOS_DIR, `${key}.meta.json`);
       if (fs.existsSync(binPath)) {
-        let contentType = 'image/webp';
-        if (fs.existsSync(metaPath)) {
-          try {
-            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
-            if (meta?.contentType) contentType = meta.contentType;
-          } catch (_e) {}
+        const buf = fs.readFileSync(binPath);
+        const detected = detectImageMagicBytes(buf);
+        if (!detected.valid || !detected.mime) {
+          return res.status(415).send('Unsupported media type');
         }
-        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Type', detected.mime);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-        return fs.createReadStream(binPath).pipe(res);
+        return res.send(buf);
       }
 
       const firestoreDoc = await fetchFirestoreDocOnServer('cms_photos', key);
@@ -1089,25 +1520,34 @@ async function startServer() {
         const parsed = parseFirestoreDoc(firestoreDoc);
         const match = String(parsed.dataUrl || '').match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
         if (match) {
-          const contentType = parsed.contentType || match[1] || 'image/webp';
           const buf = Buffer.from(match[2], 'base64');
+          const detected = detectImageMagicBytes(buf);
+          if (!detected.valid || !detected.mime) {
+            return res.status(415).send('Unsupported media type');
+          }
           try {
             if (!fs.existsSync(PHOTOS_DIR)) fs.mkdirSync(PHOTOS_DIR, { recursive: true });
             fs.writeFileSync(binPath, buf);
             fs.writeFileSync(
               metaPath,
-              JSON.stringify({ contentType, fileName: parsed.fileName || `${key}.webp`, updatedAt: parsed.updatedAt || Date.now() }),
+              JSON.stringify({
+                contentType: detected.mime,
+                fileName: parsed.fileName || `${key}.${detected.ext || 'webp'}`,
+                updatedAt: parsed.updatedAt || Date.now()
+              }),
               'utf-8'
             );
           } catch (_e) {}
-          res.setHeader('Content-Type', contentType);
+          res.setHeader('Content-Type', detected.mime);
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           return res.send(buf);
         }
       }
 
       return res.status(404).send('Photo not found');
-    } catch (err: any) {
+    } catch (_err: any) {
       return res.status(500).send('Failed to load photo');
     }
   });
@@ -1167,9 +1607,9 @@ async function startServer() {
     memorySmtpFetchedAt = Date.now();
     try {
       if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
+        fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
       }
-      fs.writeFileSync(SMTP_CONFIG_FILE, JSON.stringify(next, null, 2), 'utf-8');
+      fs.writeFileSync(SMTP_CONFIG_FILE, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 });
     } catch (err) {
       console.warn('[SMTP] Non-fatal local disk write warning:', err);
     }
@@ -1259,7 +1699,7 @@ async function startServer() {
       }
       const existing = readMailLogs();
       const next = [entry, ...existing].slice(0, 200);
-      fs.writeFileSync(MAIL_LOGS_FILE, JSON.stringify(next, null, 2), 'utf-8');
+      fs.writeFileSync(MAIL_LOGS_FILE, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 });
       saveFirestoreDocOnServer('email_config', 'mail_logs', {
         id: 'mail_logs',
         itemsJson: JSON.stringify(next),
@@ -1286,7 +1726,7 @@ async function startServer() {
     });
   };
 
-  app.get('/api/smtp-config', requireAdminAuth, async (_req, res) => {
+  app.get('/api/smtp-config', requireSuperAdmin, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const { config: cfg, persistedInDatabase } = await readServerSmtpConfigAsync(true);
     return res.json({
@@ -1304,7 +1744,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/smtp-config', requireAdminAuth, async (req, res) => {
+  app.post('/api/smtp-config', requireSuperAdmin, async (req, res) => {
     try {
       const { config: current } = await readServerSmtpConfigAsync(true);
       const body = req.body || {};
@@ -1371,21 +1811,21 @@ async function startServer() {
       return res.status(502).json({
         ok: false,
         code: 'SMTP_VERIFY_FAILED',
-        error: err?.message || 'SMTP server verification failed'
+        error: sanitizeErrorMessage(err, 'SMTP server verification failed')
       });
     }
   });
 
-  app.get('/api/mail-logs', requireAdminAuth, async (_req, res) => {
+  app.get('/api/mail-logs', requireAdminTab('emails'), async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const logs = await readMailLogsAsync();
     return res.json({ ok: true, logs });
   });
 
-  app.delete('/api/mail-logs', requireAdminAuth, async (_req, res) => {
+  app.delete('/api/mail-logs', requireSuperAdmin, async (_req, res) => {
     try {
       if (fs.existsSync(MAIL_LOGS_FILE)) {
-        fs.writeFileSync(MAIL_LOGS_FILE, '[]', 'utf-8');
+        fs.writeFileSync(MAIL_LOGS_FILE, '[]', { encoding: 'utf-8', mode: 0o600 });
       }
       await saveFirestoreDocOnServer('email_config', 'mail_logs', {
         id: 'mail_logs',
@@ -1394,12 +1834,73 @@ async function startServer() {
       });
       return res.json({ ok: true });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Failed to clear mail logs' });
+      return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Failed to clear mail logs') });
     }
   });
 
-  const emailRateLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, maxAttempts: 20 });
+  const emailRateLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, maxAttempts: 8 });
   const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const DEFAULT_GFK_OPS_EMAILS = [
+    'booking@gfkholidays.com',
+    'bookings@gfkholidays.com',
+    'flights@gfkholidays.com',
+    'tickets@gfkholidays.com',
+    'hotels@gfkholidays.com',
+    'transfers@gfkholidays.com',
+    'dining@gfkholidays.com',
+    'packages@gfkholidays.com',
+    'operations@gfkholidays.com',
+    'info@gfkholidays.com'
+  ];
+
+  const getAllowedGuestEmailRecipients = (rawBookingId?: string): Set<string> => {
+    const allowed = new Set<string>(DEFAULT_GFK_OPS_EMAILS);
+    const settingsDoc = store.collections.settings?.data?.find((d: any) => d?.id === 'global') ||
+      store.collections.settings?.data?.[0];
+    if (settingsDoc && typeof settingsDoc === 'object') {
+      for (const candidate of [
+        settingsDoc.contactEmail,
+        settingsDoc.supportEmail,
+        settingsDoc.bookingEmail,
+        settingsDoc.opsEmail
+      ]) {
+        const clean = String(candidate || '').trim().toLowerCase();
+        if (EMAIL_REGEX.test(clean)) allowed.add(clean);
+      }
+      if (settingsDoc.emailRouting && typeof settingsDoc.emailRouting === 'object') {
+        for (const val of Object.values(settingsDoc.emailRouting)) {
+          for (const part of String(val || '').split(',')) {
+            const clean = part.trim().toLowerCase();
+            if (EMAIL_REGEX.test(clean)) allowed.add(clean);
+          }
+        }
+      }
+    }
+
+    if (rawBookingId) {
+      const normalizedId = rawBookingId
+        .trim()
+        .replace(/-(CUST|PAID|OPS|FLIGHT|CONFIRM|RECEIPT)$/i, '')
+        .toUpperCase();
+      const bookingMatch = (store.collections.bookings?.data || []).find(
+        (b: any) =>
+          String(b?.id || '').trim().toUpperCase() === normalizedId ||
+          String(b?.id || '').trim().toUpperCase() === rawBookingId.trim().toUpperCase()
+      );
+      if (bookingMatch?.email && EMAIL_REGEX.test(String(bookingMatch.email).trim())) {
+        allowed.add(String(bookingMatch.email).trim().toLowerCase());
+      }
+      const inquiryMatch = (store.collections.flight_inquiries?.data || []).find(
+        (f: any) =>
+          String(f?.id || '').trim().toUpperCase() === normalizedId ||
+          String(f?.id || '').trim().toUpperCase() === rawBookingId.trim().toUpperCase()
+      );
+      if (inquiryMatch?.email && EMAIL_REGEX.test(String(inquiryMatch.email).trim())) {
+        allowed.add(String(inquiryMatch.email).trim().toLowerCase());
+      }
+    }
+    return allowed;
+  };
 
   app.post('/api/send-email', async (req, res) => {
     const isAdmin = isAdminRequest(req);
@@ -1416,11 +1917,11 @@ async function startServer() {
 
     const body = req.body || {};
     const toList = (Array.isArray(body.to) ? body.to : String(body.to || '').split(','))
-      .map((s: any) => String(s || '').trim())
-      .filter((s: string) => EMAIL_REGEX.test(s));
+      .map((s: any) => String(s || '').trim().toLowerCase())
+      .filter((s: string) => EMAIL_REGEX.test(s) && !/[\r\n]/.test(s));
     const ccList = (Array.isArray(body.cc) ? body.cc : String(body.cc || '').split(','))
-      .map((s: any) => String(s || '').trim())
-      .filter((s: string) => EMAIL_REGEX.test(s));
+      .map((s: any) => String(s || '').trim().toLowerCase())
+      .filter((s: string) => EMAIL_REGEX.test(s) && !/[\r\n]/.test(s));
 
     if (toList.length === 0) {
       return res.status(400).json({
@@ -1437,16 +1938,42 @@ async function startServer() {
       });
     }
 
+    const bookingId = body.bookingId ? String(body.bookingId).trim().slice(0, 80) : undefined;
+
+    // Anti-spam / anti-relay guard: unauthenticated callers can ONLY dispatch to GFK ops desks or the verified customer email of a matching booking/inquiry
+    if (!isAdmin) {
+      const allowedRecipients = getAllowedGuestEmailRecipients(bookingId);
+      const unauthorized = [...toList, ...ccList].filter((addr) => !allowedRecipients.has(addr));
+      if (unauthorized.length > 0) {
+        logSecurityEvent({
+          type: 'EMAIL_RELAY_BLOCKED',
+          severity: 'warn',
+          ip: getClientIp(req),
+          route: req.originalUrl,
+          detail: 'Blocked unauthenticated email dispatch to unauthorized recipient',
+          meta: { bookingId: bookingId || null, blockedCount: unauthorized.length }
+        });
+        return res.status(403).json({
+          ok: false,
+          code: 'EMAIL_RECIPIENT_NOT_ALLOWED',
+          error: 'Unauthenticated email dispatch is restricted to verified booking and GFK operations recipients.'
+        });
+      }
+    }
+
     const rawTo = toList.join(', ');
     const rawCc = ccList.join(', ');
-    const subject = String(body.subject || '').trim().slice(0, 240) || 'GFK Holidays Notification';
-    const html = String(body.html || '').slice(0, 250_000);
+    const subject =
+      String(body.subject || '')
+        .replace(/[\r\n]+/g, ' ')
+        .trim()
+        .slice(0, 240) || 'GFK Holidays Notification';
+    const html = sanitizeEmailHtml(String(body.html || '').slice(0, 250_000));
     const text = String(body.text || '').trim().slice(0, 50_000);
-    const replyToRaw = String(body.replyTo || '').trim();
+    const replyToRaw = String(body.replyTo || '').replace(/[\r\n]/g, '').trim();
     const replyTo = EMAIL_REGEX.test(replyToRaw) ? replyToRaw : '';
     const categoryKey = body.categoryKey ? String(body.categoryKey).slice(0, 60) : undefined;
     const categoryLabel = body.categoryLabel ? String(body.categoryLabel).slice(0, 120) : undefined;
-    const bookingId = body.bookingId ? String(body.bookingId).slice(0, 80) : undefined;
 
     const ALLOWED_ATTACHMENT_TYPES = new Set([
       'application/pdf',
@@ -1840,12 +2367,122 @@ async function startServer() {
     });
   });
 
+  // Helper used by Admin Password Reset to email single-use recovery token via configured SMTP or Resend
+  const sendAdminResetEmail = async (params: {
+    to: string;
+    adminId: string;
+    resetToken: string;
+    expiresMinutes: number;
+  }): Promise<boolean> => {
+    try {
+      const { config: storedSmtp } = await readServerSmtpConfigAsync(false);
+      const subject = 'GFK Holidays Admin Password Reset Code (15-Minute Single-Use)';
+      const text = [
+        `A password reset was requested for Admin ID: ${params.adminId}.`,
+        `Single-use reset token (expires in ${params.expiresMinutes} minutes):`,
+        params.resetToken,
+        '',
+        'If you did not request this reset, ignore this email — your password has not changed.'
+      ].join('\n');
+      const html = `<div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+        <h2 style="margin:0 0 12px;color:#0f172a;">GFK Holidays Admin Password Reset</h2>
+        <p style="color:#334155;font-size:14px;">A password reset was requested for Admin ID <strong>${params.adminId.replace(/[<>&]/g, '')}</strong>.</p>
+        <p style="color:#334155;font-size:14px;">Enter this single-use reset token within <strong>${params.expiresMinutes} minutes</strong>:</p>
+        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:12px 16px;font-family:monospace;font-size:15px;letter-spacing:1px;word-break:break-all;color:#0f172a;">${params.resetToken}</div>
+        <p style="color:#64748b;font-size:12px;margin-top:16px;">If you did not request this reset, you can safely ignore this email.</p>
+      </div>`;
+
+      if (storedSmtp.smtpUser && storedSmtp.smtpPass) {
+        const transporter = buildSmtpTransporter({
+          host: storedSmtp.smtpHost,
+          port: storedSmtp.smtpPort,
+          user: storedSmtp.smtpUser,
+          pass: storedSmtp.smtpPass
+        });
+        await transporter.sendMail({
+          from: `"${storedSmtp.fromName.replace(/"/g, '')}" <${storedSmtp.smtpUser}>`,
+          to: params.to,
+          subject,
+          text,
+          html
+        });
+        return true;
+      }
+      if (process.env.RESEND_API_KEY) {
+        const rRes = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${process.env.RESEND_API_KEY}`
+          },
+          body: JSON.stringify({
+            from: `${storedSmtp.fromName} <${storedSmtp.fromEmail}>`,
+            to: [params.to],
+            subject,
+            text,
+            html
+          })
+        });
+        return rRes.ok;
+      }
+    } catch (err) {
+      console.warn('[Admin Reset Email] Dispatch failed:', err);
+    }
+    return false;
+  };
+
+  // Server-authoritative payment confirmation hook (invoked ONLY by verified Stripe webhook or Stripe API verification)
+  const applyVerifiedPaymentToBooking = (update: {
+    bookingId: string;
+    stripeSessionId?: string;
+    paymentIntent?: string;
+    amountPaidMinor?: number;
+    amountPaidMajor?: number;
+    currency?: string;
+    paymentPlan?: string;
+    verifiedBy: 'stripe_webhook' | 'stripe_api';
+    eventId?: string;
+  }) => {
+    const bookingsEntry = store.collections.bookings;
+    if (!bookingsEntry || !Array.isArray(bookingsEntry.data)) return;
+    const idx = bookingsEntry.data.findIndex(
+      (b: any) => String(b?.id || '').trim().toUpperCase() === String(update.bookingId || '').trim().toUpperCase()
+    );
+    if (idx === -1) return;
+    const existing = bookingsEntry.data[idx];
+    const isDeposit =
+      update.paymentPlan === 'DEPOSIT_30' || existing.paymentPlan === 'DEPOSIT_30';
+    const nextPaymentStatus = isDeposit ? 'PARTIAL_DEPOSIT' : 'PAID';
+    bookingsEntry.data[idx] = {
+      ...existing,
+      status: 'CONFIRMED',
+      paymentStatus: nextPaymentStatus,
+      paymentVerifiedBy: update.verifiedBy,
+      stripeSessionId: update.stripeSessionId || existing.stripeSessionId,
+      stripePaymentIntent: update.paymentIntent || existing.stripePaymentIntent,
+      paidAt: existing.paidAt || new Date().toISOString(),
+      verifiedPaymentCurrency: update.currency || existing.verifiedPaymentCurrency,
+      verifiedPaymentAmount: update.amountPaidMajor ?? existing.verifiedPaymentAmount
+    };
+    bookingsEntry.updatedAt = Date.now();
+    saveStoreToDisk(store);
+  };
+
+  const getBookingById = (bookingId: string) => {
+    const list = Array.isArray(store.collections.bookings?.data)
+      ? store.collections.bookings.data
+      : [];
+    const target = String(bookingId || '').trim().toUpperCase();
+    return list.find((b: any) => String(b?.id || '').trim().toUpperCase() === target) || null;
+  };
+
   // Admin Portal & B2B Agent Authentication Routes
   registerAdminAuthRoutes(app, {
     dataDir: DATA_DIR,
     getFirebaseApiKey: () => getServerFirebaseConfig().apiKey,
     getFirestoreBaseUrl: () => getFirestoreBaseUrl(),
-    getAgents: () => (Array.isArray(store.collections['agents']?.data) ? store.collections['agents'].data : [])
+    getAgents: () => (Array.isArray(store.collections['agents']?.data) ? store.collections['agents'].data : []),
+    sendAdminResetEmail
   });
 
   // Server-authoritative 5-minute checkout reservation holds & concurrent access protection
@@ -1857,6 +2494,9 @@ async function startServer() {
   // Modular Domain Route Registrars (see /server/routes/*)
   registerFxGeoRoutes(app);
   registerStripeRoutes(app, PORT, {
+    dataDir: DATA_DIR,
+    getCollections: () => store.collections,
+    onPaymentVerified: applyVerifiedPaymentToBooking,
     validateActiveHold,
     commitInventorySlot,
     rollbackInventoryCommit,
@@ -1864,12 +2504,29 @@ async function startServer() {
     buildResourceKey
   });
   registerSupplierRoutes(app, {
+    getBookingById,
     commitInventorySlot,
     rollbackInventoryCommit,
     runWithResourceLock,
     buildResourceKey
   });
   registerSeoRoutes(app, () => store.collections);
+
+  // Global error handler — never leak raw stack traces or internal file paths to clients
+  app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('[Server Error]', req.method, req.originalUrl, err);
+    if (res.headersSent) return;
+    const status = Number(err?.status || err?.statusCode) || 500;
+    const safeStatus = status >= 400 && status < 600 ? status : 500;
+    return res.status(safeStatus).json({
+      ok: false,
+      code: err?.type === 'entity.too.large' ? 'PAYLOAD_TOO_LARGE' : 'SERVER_ERROR',
+      error:
+        err?.type === 'entity.too.large'
+          ? 'Request payload exceeds allowed size limit.'
+          : sanitizeErrorMessage(err, 'An unexpected server error occurred.')
+    });
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

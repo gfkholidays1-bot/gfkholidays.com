@@ -481,6 +481,24 @@ export const signInWithGoogle = async () => {
   }
 };
 
+const adminGoogleProvider = new GoogleAuthProvider();
+adminGoogleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const signInWithGoogleForAdmin = async () => {
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, adminGoogleProvider);
+    return { user: result.user };
+  } catch (error: any) {
+    if (error.code !== 'auth/popup-closed-user' && error.code !== 'auth/popup-closed-by-user') {
+      console.error('Admin Google sign in error:', error);
+    }
+    throw error;
+  } finally {
+    isSigningIn = false;
+  }
+};
+
 export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
 };

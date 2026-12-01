@@ -1,84 +1,302 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isAdmin() {
-      return request.auth != null
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isPrimaryOwner() {
+      return isSignedIn()
         && request.auth.token.email == "isveenkaur07@gmail.com"
         && request.auth.token.email_verified == true;
     }
 
+    function isSuperAdmin() {
+      return isPrimaryOwner()
+        || (
+          isSignedIn()
+          && request.auth.token.email_verified == true
+          && exists(/databases/$(database)/documents/admin_users/$(request.auth.token.email))
+          && get(/databases/$(database)/documents/admin_users/$(request.auth.token.email)).data.active == true
+          && get(/databases/$(database)/documents/admin_users/$(request.auth.token.email)).data.staffRole == 'super_admin'
+        );
+    }
+
+    function isAdmin() {
+      return isPrimaryOwner()
+        || (
+          isSignedIn()
+          && request.auth.token.email_verified == true
+          && exists(/databases/$(database)/documents/admin_users/$(request.auth.token.email))
+          && get(/databases/$(database)/documents/admin_users/$(request.auth.token.email)).data.active == true
+        );
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 5
+        && id.size() <= 160
+        && id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data)
+        || data[field] == null
+        || ((data[field] is int || data[field] is float) && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidAdminUser(data, emailId) {
+      return data.keys().hasAll(['email', 'fullName', 'department', 'staffRole', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'fullName', 'department', 'staffRole', 'active', 'updatedAt'])
+        && data.email == emailId
+        && isValidEmailId(data.email)
+        && isValidString(data.fullName, 1, 160)
+        && isValidString(data.department, 1, 100)
+        && data.staffRole in ['super_admin', 'operations', 'accounts', 'catalog']
+        && data.active is bool
+        && isValidString(data.updatedAt, 4, 64);
+    }
+
+    function isValidReview(data, docId) {
+      return data.keys().hasAll(['id', 'productId', 'userName', 'rating', 'comment', 'date'])
+        && data.keys().hasOnly(['id', 'productId', 'userName', 'rating', 'comment', 'date', 'avatar', 'verified', 'createdAt'])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.productId, 1, 128)
+        && isValidString(data.userName, 1, 120)
+        && (data.rating is int || data.rating is float)
+        && data.rating >= 1
+        && data.rating <= 5
+        && isValidString(data.comment, 1, 2000)
+        && isValidString(data.date, 1, 40)
+        && isOptionalString(data, 'avatar', 500)
+        && isOptionalString(data, 'createdAt', 64)
+        && (!('verified' in data) || data.verified == false);
+    }
+
+    function isValidGuestBooking(data, docId) {
+      return data.keys().hasAll(['id', 'pkgId', 'client', 'date', 'total', 'status', 'paymentMethod', 'paymentStatus', 'createdAt'])
+        && data.keys().size() <= 60
+        && data.id == docId
+        && !data.keys().hasAny([
+          'paidAt',
+          'paymentVerifiedBy',
+          'stripeSettledAt',
+          'stripeSessionId',
+          'supplierRef',
+          'operationsNotes',
+          'confirmedAt',
+          'unlockedAt',
+          'voucherIssuedAt',
+          'refundStatus',
+          'travelCreditCode',
+          'travelCreditAmountMyr',
+          'adminNotes'
+        ])
+        && (!('instantVoucherIssued' in data) || data.instantVoucherIssued == false)
+        && isValidId(data.id)
+        && isValidString(data.pkgId, 1, 128)
+        && isValidString(data.client, 1, 160)
+        && isValidString(data.date, 4, 40)
+        && isValidString(data.createdAt, 4, 64)
+        && (data.total is int || data.total is float)
+        && data.total >= 0
+        && data.total <= 10000000
+        && data.status in ['PENDING', 'REQUEST_RECEIVED', 'INVOICE_SENT', 'CONFIRMED_AWAITING_PAYMENT', 'PENDING_CONFIRMATION']
+        && data.paymentStatus in ['UNPAID', 'PENDING_STRIPE', 'PENDING_BANK_TRANSFER']
+        && data.paymentMethod in ['stripe', 'credit', 'bank_transfer']
+        && isOptionalString(data, 'email', 254)
+        && isOptionalString(data, 'phone', 40)
+        && isOptionalString(data, 'optionName', 200)
+        && isOptionalString(data, 'timeSlot', 64)
+        && isOptionalString(data, 'originCountry', 100)
+        && isOptionalString(data, 'currency', 10)
+        && isOptionalString(data, 'allotmentId', 128)
+        && isOptionalString(data, 'agentId', 128)
+        && isOptionalNumber(data, 'pax', 1, 500)
+        && isOptionalNumber(data, 'adults', 0, 500)
+        && isOptionalNumber(data, 'children', 0, 500)
+        && isOptionalNumber(data, 'infants', 0, 500)
+        && isOptionalNumber(data, 'commission', 0, 1000000);
+    }
+
+    function isValidGuestFlightInquiry(data, docId) {
+      return data.keys().hasAll(['id', 'airline', 'origin', 'destination', 'customerName', 'customerEmail', 'targetEmail', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'airline', 'flightCode', 'origin', 'destination', 'departureDate',
+          'pax', 'inquiryType', 'customerName', 'customerEmail', 'customerPhone',
+          'notes', 'targetEmail', 'status', 'createdAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.airline, 1, 120)
+        && isValidString(data.origin, 1, 120)
+        && isValidString(data.destination, 1, 120)
+        && isValidString(data.customerName, 1, 160)
+        && isValidString(data.customerEmail, 3, 254)
+        && isValidString(data.targetEmail, 3, 254)
+        && isValidString(data.createdAt, 4, 64)
+        && data.status == 'NEW'
+        && isOptionalString(data, 'flightCode', 40)
+        && isOptionalString(data, 'departureDate', 40)
+        && isOptionalString(data, 'inquiryType', 40)
+        && isOptionalString(data, 'customerPhone', 40)
+        && isOptionalString(data, 'notes', 2000)
+        && isOptionalNumber(data, 'pax', 1, 500);
+    }
+
+    function isValidCtfuPackage(data) {
+      return data.keys().hasAll(['uid', 'guestName', 'destination', 'travelDate', 'paxAdult', 'paxChild', 'cart', 'itinerary', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'guestName', 'destination', 'travelDate', 'paxAdult', 'paxChild', 'cart', 'itinerary', 'createdAt'])
+        && isSignedIn()
+        && data.uid == request.auth.uid
+        && isValidString(data.guestName, 1, 160)
+        && isValidString(data.destination, 1, 160)
+        && isValidString(data.travelDate, 0, 40)
+        && (data.paxAdult is int || data.paxAdult is float)
+        && data.paxAdult >= 1
+        && data.paxAdult <= 100
+        && (data.paxChild is int || data.paxChild is float)
+        && data.paxChild >= 0
+        && data.paxChild <= 100
+        && data.cart is list
+        && data.cart.size() <= 50
+        && data.itinerary is list
+        && data.itinerary.size() <= 30
+        && data.createdAt == request.time;
+    }
+
+    // Account Management: Authorized Google/Gmail users for Admin Portal (Primary Owner: isveenkaur07@gmail.com)
+    match /admin_users/{emailId} {
+      allow get: if isValidEmailId(emailId) && (isSuperAdmin() || (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email == emailId));
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidEmailId(emailId) && emailId != "isveenkaur07@gmail.com" && isValidAdminUser(incoming(), emailId);
+      allow delete: if isSuperAdmin() && isValidEmailId(emailId) && emailId != "isveenkaur07@gmail.com";
+    }
+
     // Strictly private administrative & credentials collections
     match /email_config/{docId} {
-      allow read, write: if isAdmin();
+      allow get, create, update, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
     }
     match /security_config/{docId} {
-      allow read, write: if isAdmin();
+      allow get, create, update, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
     }
     match /agents/{agentId} {
-      allow read, write: if isAdmin();
+      allow get, create, update, delete: if isAdmin() && isValidId(agentId);
+      allow list: if isAdmin();
     }
     match /_diagnostics/{docId} {
-      allow read, write: if isAdmin();
+      allow get, create, update, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
     }
 
     // Storefront public catalog & media collections: public read, Admin-only write
     match /packages/{docId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
     match /tickets/{docId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
     match /hotels/{docId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
     match /transport/{docId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
     match /allotments/{docId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
     match /settings/{docId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
     match /cms_snapshots/{docId} {
-      allow read: if docId in ['packages', 'tickets', 'hotels', 'transport', 'allotments', 'reviews', 'settings'] || isAdmin();
-      allow write: if isAdmin();
+      allow get: if isValidId(docId) && (docId in ['packages', 'tickets', 'hotels', 'transport', 'allotments', 'reviews', 'settings'] || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
     match /cms_photos/{docId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
     match /cms_video_chunks/{docId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
     }
 
-    // Customer reviews: public read & bounded creation, Admin-only edit/delete
+    // Customer reviews: public read, strictly validated guest create, Admin-only edit/delete
     match /reviews/{docId} {
-      allow read: if true;
-      allow create: if request.resource.data.keys().size() <= 20;
-      allow update, delete: if isAdmin();
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create: if isValidId(docId) && (isAdmin() || isValidReview(incoming(), docId));
+      allow update, delete: if isAdmin() && isValidId(docId);
     }
 
-    // Customer bookings & flight inquiries: bounded creation by guests, read/update/delete by Admin only
+    // Customer bookings: guest create restricted to unpaid pending statuses; read/update/delete Admin only
     match /bookings/{docId} {
-      allow read, update, delete: if isAdmin();
-      allow create: if request.resource.data.keys().size() <= 60;
-    }
-    match /flight_inquiries/{docId} {
-      allow read, update, delete: if isAdmin();
-      allow create: if request.resource.data.keys().size() <= 40;
+      allow get, update, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create: if isValidId(docId) && (isAdmin() || isValidGuestBooking(incoming(), docId));
     }
 
-    // Default deny for any unknown collection
-    match /{document=**} {
-      allow read, write: if false;
+    // Flight inquiries: guest create restricted to status NEW with bounded fields; read/update/delete Admin only
+    match /flight_inquiries/{docId} {
+      allow get, update, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create: if isValidId(docId) && (isAdmin() || isValidGuestFlightInquiry(incoming(), docId));
+    }
+
+    // Custom tour requests: owner or Admin read; verified signed-in user create; Admin-only edit/delete
+    match /ctfu_packages/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isValidId(docId) && isSignedIn() && request.auth.token.email_verified == true && isValidCtfuPackage(incoming());
+      allow update, delete: if isAdmin() && isValidId(docId);
     }
   }
 }

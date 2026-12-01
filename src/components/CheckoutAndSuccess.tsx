@@ -26,6 +26,7 @@ import {
 } from '../lib/pricing';
 import { getGfkUniversalTermsSections } from '../lib/legalTerms';
 import { downloadInvoicePdf, formatMyr, resolveInvoiceModel } from '../lib/invoicePdf';
+import { apiFetch } from '../lib/csrf';
 import { OfficialVoucherCard } from './TripVoucherCenter';
 import {
   ShieldCheck,
@@ -507,19 +508,61 @@ export function CheckoutForm({
     [stripeFeePercent]
   );
 
-  const handleApplyPromo = () => {
-    const res = validatePromoCode(promoInput);
-    if (!res.valid) {
+  const handleApplyPromo = async () => {
+    const code = promoInput.trim();
+    if (!code) {
       setAppliedPromoCode('');
-      setPromoFeedback({
-        ok: false,
-        text: 'Invalid code. Try MYTRULYASIA or DIRECTHOTEL.'
-      });
+      setPromoFeedback({ ok: false, text: 'Enter a promo code first.' });
       return;
     }
-    setAppliedPromoCode(res.normalizedCode);
-    setPromoFeedback({ ok: true, text: `${res.normalizedCode}: ${res.label}` });
-    showToast(`Promo ${res.normalizedCode} applied!`);
+
+    const subtotalBeforeDiscount =
+      baseFareForCalc +
+      (initialBreakdown?.hotelUpgradeMyr || 0) +
+      (initialBreakdown?.addonsTotalMyr || 0) +
+      (initialBreakdown?.transportTotalMyr || 0);
+
+    try {
+      const res = await apiFetch('/api/coupons/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          promoCode: code,
+          subtotalMyr: subtotalBeforeDiscount,
+          itemId: product?.id ? String(product.id) : '',
+          customerEmail: email.trim().toLowerCase()
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.valid) {
+        setAppliedPromoCode('');
+        setPromoFeedback({
+          ok: false,
+          text: data?.error || 'Invalid or ineligible promo code.'
+        });
+        return;
+      }
+      const normalized = String(data.code || code).toUpperCase();
+      setAppliedPromoCode(normalized);
+      setPromoFeedback({
+        ok: true,
+        text: `${normalized}: ${data.label || `RM ${data.discountMyr} off`}`
+      });
+      showToast(`Promo ${normalized} verified & applied!`);
+    } catch {
+      const fallback = validatePromoCode(code);
+      if (!fallback.valid) {
+        setAppliedPromoCode('');
+        setPromoFeedback({
+          ok: false,
+          text: 'Could not verify promo code right now.'
+        });
+        return;
+      }
+      setAppliedPromoCode(fallback.normalizedCode);
+      setPromoFeedback({ ok: true, text: `${fallback.normalizedCode}: ${fallback.label}` });
+      showToast(`Promo ${fallback.normalizedCode} applied!`);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {

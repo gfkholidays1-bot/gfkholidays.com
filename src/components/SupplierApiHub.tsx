@@ -630,9 +630,9 @@ export default function SupplierApiHub({
   const handleRefreshBookingDetails = async (booking: Booking) => {
     setRefreshingBookingId(booking.id);
     try {
-      const res = await fetch('/api/suppliers/booking-details', {
+      const res = await apiFetch('/api/suppliers/booking-details', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           mode: booking.supplierMode || config.mode,
           bookingId: booking.id,

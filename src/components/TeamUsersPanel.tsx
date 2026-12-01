@@ -1,13 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Check,
-  Copy,
-  Eye,
-  EyeOff,
-  KeyRound,
+  Mail,
   RefreshCw,
+  RotateCcw,
   Shield,
   ShieldAlert,
+  ShieldCheck,
+  Smartphone,
   Trash2,
   UserCheck,
   UserPlus,
@@ -27,21 +26,35 @@ async function getOptionalFirebaseAuthHeader(): Promise<Record<string, string>> 
       if (idToken) return { 'X-Firebase-Auth': idToken };
     }
   } catch {
-    // Standalone non-Google session
+    // Non-fatal
   }
   return {};
 }
 
 type StaffRole = 'super_admin' | 'operations' | 'accounts' | 'catalog';
 
+interface PrimaryOwnerInfo {
+  email: string;
+  fullName: string;
+  department: string;
+  staffRole: StaffRole;
+  active: boolean;
+  totpEnabled: boolean;
+  backupCodesRemaining: number;
+  lastLoginAt?: string | null;
+}
+
 interface StaffUser {
   id: string;
+  email: string;
   employeeId: string;
   fullName: string;
   department: string;
   staffRole: StaffRole;
   allowedTabs: string[];
   active: boolean;
+  totpEnabled: boolean;
+  backupCodesRemaining: number;
   createdAt: string;
   updatedAt?: string;
   createdBy?: string;
@@ -107,46 +120,36 @@ const ROLE_PRESETS: Record<
   },
   super_admin: {
     label: 'Super Admin',
-    description: 'Full access across all operations, pricing, settings, and employee management.',
+    description: 'Full access across all operations, pricing, settings, and Account Management.',
     tabs: [...PORTAL_TAB_OPTIONS.map((t) => t.id), 'team_access']
   }
 };
 
-function generateStrongPassword(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
-  const buf = new Uint32Array(14);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (n) => chars[n % chars.length]).join('');
-}
-
 export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPanelProps) {
+  const [primaryOwner, setPrimaryOwner] = useState<PrimaryOwnerInfo | null>(null);
   const [users, setUsers] = useState<StaffUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Add Employee form state
+  // Add Authorized Google User form state
   const [fullName, setFullName] = useState('');
-  const [employeeId, setEmployeeId] = useState('');
+  const [email, setEmail] = useState('');
   const [department, setDepartment] = useState('Operations');
   const [staffRole, setStaffRole] = useState<StaffRole>('operations');
   const [allowedTabs, setAllowedTabs] = useState<string[]>(ROLE_PRESETS.operations.tabs);
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState(false);
 
-  // Edit / Reset password inline modal state
+  // Edit Access modal state
   const [editingUser, setEditingUser] = useState<StaffUser | null>(null);
   const [editFullName, setEditFullName] = useState('');
   const [editDepartment, setEditDepartment] = useState('');
   const [editRole, setEditRole] = useState<StaffRole>('operations');
   const [editTabs, setEditTabs] = useState<string[]>([]);
-  const [resetPassword, setResetPassword] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
-  // Delete confirmation state
+  // Delete / Reset 2FA confirmation state
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
@@ -161,12 +164,13 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        setLoadError(data?.error || 'Unable to load company staff directory.');
+        setLoadError(data?.error || 'Unable to load authorized accounts directory.');
         return;
       }
+      setPrimaryOwner(data.primaryOwner || null);
       setUsers(Array.isArray(data.users) ? data.users : []);
     } catch {
-      setLoadError('Network error loading company staff directory.');
+      setLoadError('Network error loading authorized accounts directory.');
     } finally {
       setLoading(false);
     }
@@ -192,20 +196,16 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
     );
   };
 
-  const handleCreateEmployee = async (e: React.FormEvent) => {
+  const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
-    const cleanId = employeeId.trim().toLowerCase();
+    const cleanEmail = email.trim().toLowerCase();
     if (!fullName.trim() || fullName.trim().length < 2) {
-      setCreateError('Enter the employee full name.');
+      setCreateError('Enter the user full name.');
       return;
     }
-    if (!/^[a-z0-9._@-]{3,64}$/.test(cleanId)) {
-      setCreateError('Employee ID must be 3–64 characters (letters, numbers, ., _, -, or @).');
-      return;
-    }
-    if (password.trim().length < 8) {
-      setCreateError('Password must be at least 8 characters.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setCreateError('Enter a valid Google / Gmail email address.');
       return;
     }
 
@@ -217,27 +217,27 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json', ...fbHeaders }),
         body: JSON.stringify({
           fullName: fullName.trim(),
-          employeeId: cleanId,
+          email: cleanEmail,
           department: department.trim() || 'Operations',
           staffRole,
-          allowedTabs,
-          password: password.trim()
+          allowedTabs
         })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        setCreateError(data?.error || 'Could not create employee account.');
+        setCreateError(data?.error || 'Could not authorize Google account.');
         return;
       }
       setUsers((prev) => [...prev, data.user]);
       setFullName('');
-      setEmployeeId('');
-      setPassword('');
+      setEmail('');
       setStaffRole('operations');
       setAllowedTabs([...ROLE_PRESETS.operations.tabs]);
-      showToast(`Employee account "${cleanId}" created (password stored as salted scrypt hash).`);
+      showToast(
+        `${cleanEmail} added. They can now sign in with Google at /admin and set up mandatory 2-Step Verification.`
+      );
     } catch {
-      setCreateError('Network error creating employee account.');
+      setCreateError('Network error authorizing user account.');
     } finally {
       setCreating(false);
     }
@@ -254,14 +254,36 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        showToast(data?.error || 'Could not update employee status.');
+        showToast(data?.error || 'Could not update user status.');
         return;
       }
       setUsers((prev) => prev.map((u) => (u.id === user.id ? data.user : u)));
       showToast(
         data.user.active
-          ? `${data.user.fullName} reactivated.`
-          : `${data.user.fullName} suspended — access revoked immediately.`
+          ? `${data.user.fullName} (${data.user.email}) reactivated.`
+          : `${data.user.fullName} suspended — active sessions revoked immediately.`
+      );
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleResetUser2fa = async (user: StaffUser) => {
+    setBusyUserId(user.id);
+    try {
+      const fbHeaders = await getOptionalFirebaseAuthHeader();
+      const res = await apiFetch(`/api/admin/users/${encodeURIComponent(user.id)}/reset-2fa`, {
+        method: 'POST',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json', ...fbHeaders })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        showToast(data?.error || 'Could not reset 2-Step Verification.');
+        return;
+      }
+      setUsers((prev) => prev.map((u) => (u.id === user.id ? data.user : u)));
+      showToast(
+        `2-Step Verification reset for ${user.email}. They will scan a fresh QR code on their next Google Sign-In.`
       );
     } finally {
       setBusyUserId(null);
@@ -274,7 +296,6 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
     setEditDepartment(user.department);
     setEditRole(user.staffRole);
     setEditTabs(user.allowedTabs);
-    setResetPassword('');
     setEditError(null);
   };
 
@@ -282,11 +303,6 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
     e.preventDefault();
     if (!editingUser) return;
     setEditError(null);
-    if (resetPassword.trim() && resetPassword.trim().length < 8) {
-      setEditError('Reset password must be at least 8 characters.');
-      return;
-    }
-
     setSavingEdit(true);
     try {
       const fbHeaders = await getOptionalFirebaseAuthHeader();
@@ -297,24 +313,19 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
           fullName: editFullName.trim(),
           department: editDepartment.trim() || 'Operations',
           staffRole: editRole,
-          allowedTabs: editTabs,
-          ...(resetPassword.trim() ? { newPassword: resetPassword.trim() } : {})
+          allowedTabs: editTabs
         })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        setEditError(data?.error || 'Could not update employee account.');
+        setEditError(data?.error || 'Could not update user permissions.');
         return;
       }
       setUsers((prev) => prev.map((u) => (u.id === editingUser.id ? data.user : u)));
       setEditingUser(null);
-      showToast(
-        resetPassword.trim()
-          ? `Updated ${data.user.fullName} and re-hashed new password.`
-          : `Updated access for ${data.user.fullName}.`
-      );
+      showToast(`Updated role & permissions for ${data.user.fullName}.`);
     } catch {
-      setEditError('Network error updating employee.');
+      setEditError('Network error updating user.');
     } finally {
       setSavingEdit(false);
     }
@@ -330,26 +341,15 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        showToast(data?.error || 'Could not remove employee.');
+        showToast(data?.error || 'Could not remove user.');
         return;
       }
       setUsers((prev) => prev.filter((u) => u.id !== userId));
       setConfirmDeleteId(null);
-      showToast('Employee account removed.');
+      showToast('User removed and Admin Portal access revoked.');
     } finally {
       setBusyUserId(null);
     }
-  };
-
-  const handleCopyCredentials = () => {
-    if (!employeeId.trim() || !password.trim()) return;
-    navigator.clipboard
-      ?.writeText(`Portal: ${window.location.origin}/admin\nEmployee ID: ${employeeId.trim().toLowerCase()}\nPassword: ${password.trim()}`)
-      .then(() => {
-        setCopiedId(true);
-        setTimeout(() => setCopiedId(false), 2000);
-      })
-      .catch(() => {});
   };
 
   return (
@@ -362,10 +362,10 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
           </div>
           <div>
             <h2 className="text-xl font-black text-zinc-950 tracking-tight">
-              Company Staff & Employee Access
+              Account Management — Authorized Portal Users
             </h2>
             <p className="text-xs font-medium text-zinc-500 mt-0.5">
-              Create standalone employee accounts with custom portal permissions. Works independently with ID & password — no Google account required.
+              Control which Google / Gmail accounts can sign in to the Admin Portal. Every authorized user must complete mandatory 2-Step Verification.
             </p>
           </div>
         </div>
@@ -375,20 +375,52 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
           className="px-3.5 py-2 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-xs font-bold text-zinc-800 inline-flex items-center gap-1.5 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh Directory</span>
+          <span>Refresh Accounts</span>
         </button>
       </div>
 
+      {/* Primary Owner Card */}
+      {primaryOwner && (
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-black text-zinc-950">{primaryOwner.fullName}</span>
+                <span className="text-xs font-mono font-bold text-emerald-900 bg-white border border-emerald-200 px-2.5 py-0.5 rounded-lg inline-flex items-center gap-1">
+                  <Mail className="w-3 h-3 text-emerald-700" />
+                  {primaryOwner.email}
+                </span>
+                <span className="text-[11px] font-extrabold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-md">
+                  Primary Owner · Protected
+                </span>
+              </div>
+              <div className="text-xs text-emerald-900/80 font-medium mt-1">
+                Super Admin (Full Portal Access) ·{' '}
+                {primaryOwner.totpEnabled
+                  ? `2-Step Verification Active (${primaryOwner.backupCodesRemaining} backup codes left)`
+                  : '2-Step Verification required on first sign-in'}
+                {primaryOwner.lastLoginAt
+                  ? ` · Last sign-in ${new Date(primaryOwner.lastLoginAt).toLocaleString()}`
+                  : ''}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Add New Employee Form */}
+        {/* Left: Add Authorized Google/Gmail User Form */}
         <form
-          onSubmit={handleCreateEmployee}
+          onSubmit={handleAddUser}
           className="lg:col-span-5 bg-white border border-zinc-200 rounded-2xl p-6 shadow-sm space-y-4"
         >
           <div className="flex items-center gap-2.5 pb-3 border-b border-zinc-100">
             <UserPlus className="w-4 h-4 text-emerald-700" />
             <h3 className="text-sm font-black text-zinc-950 tracking-tight">
-              Add Company Employee
+              Add Authorized User (Google / Gmail)
             </h3>
           </div>
 
@@ -404,36 +436,39 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-zinc-700 mb-1">
-                Employee Login ID *
-              </label>
+          <div>
+            <label className="block text-xs font-bold text-zinc-700 mb-1">
+              Google / Gmail Email Address *
+            </label>
+            <div className="relative">
+              <Mail className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                type="text"
+                type="email"
                 required
-                minLength={3}
-                maxLength={64}
-                value={employeeId}
-                onChange={(e) => setEmployeeId(e.target.value)}
-                placeholder="e.g. aisha.ops"
-                className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 focus:border-zinc-900 rounded-xl text-sm font-mono font-semibold text-zinc-900 outline-none"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="e.g. ops@gfkholdings.com or staff@gmail.com"
+                className="w-full pl-9 pr-3.5 py-2.5 bg-zinc-50 border border-zinc-200 focus:border-zinc-900 rounded-xl text-sm font-mono font-semibold text-zinc-900 outline-none"
               />
             </div>
-            <div>
-              <label className="block text-xs font-bold text-zinc-700 mb-1">Department</label>
-              <input
-                type="text"
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                placeholder="Operations / Sales / Accounts"
-                className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 focus:border-zinc-900 rounded-xl text-sm font-semibold text-zinc-900 outline-none"
-              />
-            </div>
+            <p className="text-[11px] text-zinc-500 mt-1">
+              No password needed — they will sign in with this Google account and enroll their Authenticator App on first login.
+            </p>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1">Role & Access Level</label>
+            <label className="block text-xs font-bold text-zinc-700 mb-1">Department</label>
+            <input
+              type="text"
+              value={department}
+              onChange={(e) => setDepartment(e.target.value)}
+              placeholder="Operations / Sales / Accounts"
+              className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 focus:border-zinc-900 rounded-xl text-sm font-semibold text-zinc-900 outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-zinc-700 mb-1">Role &amp; Access Level</label>
             <select
               value={staffRole}
               onChange={(e) => handleRolePresetChange(e.target.value as StaffRole)}
@@ -479,58 +514,6 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
             </div>
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-xs font-bold text-zinc-700">Initial Password *</label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPassword(generateStrongPassword());
-                    setShowPassword(true);
-                  }}
-                  className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer"
-                >
-                  Generate Strong Password
-                </button>
-                {employeeId.trim() && password.trim() && (
-                  <button
-                    type="button"
-                    onClick={handleCopyCredentials}
-                    className="text-[11px] font-bold text-zinc-600 hover:text-zinc-900 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedId ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedId ? 'Copied' : 'Copy'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="relative">
-              <KeyRound className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type={showPassword ? 'text' : 'password'}
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 8 characters"
-                className="w-full pl-9 pr-10 py-2.5 bg-zinc-50 border border-zinc-200 focus:border-zinc-900 rounded-xl text-sm font-mono font-semibold text-zinc-900 outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((s) => !s)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-            <p className="text-[11px] text-zinc-500 mt-1">
-              Copy and share this once with your employee. It is immediately hashed with a unique 256-bit salt and never stored in plaintext.
-            </p>
-          </div>
-
           {createError && (
             <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
               {createError}
@@ -542,18 +525,18 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
             disabled={creating}
             className="w-full py-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
           >
-            {creating ? 'Creating & Hashing Password...' : 'Create Employee Account'}
+            {creating ? 'Authorizing Google Account...' : 'Add Authorized User'}
           </button>
         </form>
 
-        {/* Right: Existing Employees Directory */}
+        {/* Right: Authorized Users Directory */}
         <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center justify-between pb-3 mb-4 border-b border-zinc-100">
             <h3 className="text-sm font-black text-zinc-950 tracking-tight">
-              Active Staff Accounts ({users.length})
+              Additional Authorized Users ({users.length})
             </h3>
             <span className="text-[11px] font-semibold text-zinc-500">
-              Instant suspension & password reset
+              Instant suspension &amp; 2FA reset
             </span>
           </div>
 
@@ -564,13 +547,16 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
             </div>
           ) : loading ? (
             <div className="py-12 text-center text-xs font-semibold text-zinc-500">
-              Loading staff directory...
+              Loading authorized accounts...
             </div>
           ) : users.length === 0 ? (
             <div className="py-12 px-4 text-center border border-dashed border-zinc-200 rounded-2xl">
-              <p className="text-sm font-bold text-zinc-800">No company employees added yet</p>
+              <p className="text-sm font-bold text-zinc-800">
+                Only {primaryOwner?.email || 'isveenkaur07@gmail.com'} has access right now
+              </p>
               <p className="text-xs text-zinc-500 mt-1 max-w-sm mx-auto">
-                Add your reservations, accounts, or operations staff on the left. They can sign in directly at <span className="font-mono">/admin</span> using their Employee ID and password.
+                Add team members on the left using their Google / Gmail address. They will sign in with Google at{' '}
+                <span className="font-mono">/admin</span> and complete 2-Step Verification.
               </p>
             </div>
           ) : (
@@ -582,17 +568,15 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
                   <div
                     key={u.id}
                     className={`border rounded-2xl p-4 transition-colors ${
-                      u.active
-                        ? 'border-zinc-200 bg-white'
-                        : 'border-rose-200 bg-rose-50/40'
+                      u.active ? 'border-zinc-200 bg-white' : 'border-rose-200 bg-rose-50/40'
                     }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-black text-zinc-950">{u.fullName}</span>
-                          <span className="text-[11px] font-mono font-bold text-zinc-600 bg-zinc-100 px-2 py-0.5 rounded-md">
-                            {u.employeeId}
+                          <span className="text-[11px] font-mono font-bold text-zinc-700 bg-zinc-100 px-2 py-0.5 rounded-md">
+                            {u.email}
                           </span>
                           <span
                             className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
@@ -602,6 +586,16 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
                             }`}
                           >
                             {u.active ? 'Active' : 'Suspended'}
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1 ${
+                              u.totpEnabled
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            <Smartphone className="w-3 h-3" />
+                            <span>{u.totpEnabled ? '2FA Active' : '2FA Pending 1st Login'}</span>
                           </span>
                         </div>
                         <div className="text-xs text-zinc-500 font-medium mt-1">
@@ -621,8 +615,19 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
                           onClick={() => openEditModal(u)}
                           className="px-3 py-1.5 rounded-lg border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-xs font-bold text-zinc-800 cursor-pointer"
                         >
-                          Edit / Reset Password
+                          Edit Access
                         </button>
+                        {u.totpEnabled && !isSelf && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleResetUser2fa(u)}
+                            className="px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Reset 2FA</span>
+                          </button>
+                        )}
                         {!isSelf && (
                           <>
                             <button
@@ -660,7 +665,7 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(null)}
-                                  className="px-2 py-1.5 rounded-lg border border-zinc-200 text-zinc-600 text-xs font-bold cursor-pointer"
+                                  className="px-2.5 py-1.5 rounded-lg border border-zinc-200 text-zinc-600 text-xs font-bold cursor-pointer"
                                 >
                                   Cancel
                                 </button>
@@ -669,7 +674,7 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteId(u.id)}
-                                aria-label={`Delete ${u.fullName}`}
+                                aria-label={`Remove ${u.fullName}`}
                                 className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -687,16 +692,16 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
         </div>
       </div>
 
-      {/* Edit Role & Password Reset Modal */}
+      {/* Edit Role & Sections Modal */}
       {editingUser && (
         <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-sm z-[120] flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-zinc-200">
             <div className="flex items-center justify-between pb-3 mb-4 border-b border-zinc-100">
               <div>
                 <h3 className="text-base font-black text-zinc-950">
-                  Edit Employee: {editingUser.fullName}
+                  Edit User Access: {editingUser.fullName}
                 </h3>
-                <p className="text-xs font-mono text-zinc-500">{editingUser.employeeId}</p>
+                <p className="text-xs font-mono text-zinc-500">{editingUser.email}</p>
               </div>
               <button
                 type="button"
@@ -781,29 +786,6 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
                     );
                   })}
                 </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-bold text-zinc-700">
-                    Reset Password (Optional)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setResetPassword(generateStrongPassword())}
-                    className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer"
-                  >
-                    Generate New Password
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  minLength={8}
-                  value={resetPassword}
-                  onChange={(e) => setResetPassword(e.target.value)}
-                  placeholder="Leave blank to keep existing password"
-                  className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-mono font-semibold text-zinc-900 outline-none"
-                />
               </div>
 
               {editError && (
