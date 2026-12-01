@@ -1,8 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, Mail, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
-import { getAdminAuthHeaders, setAdminToken } from '../lib/adminSession';
+import { getAdminAuthHeaders, getAdminToken, setAdminToken } from '../lib/adminSession';
 import { apiFetch, setCsrfToken } from '../lib/csrf';
 import { auth } from '../lib/firebase';
+import {
+  FIREBASE_DIRECT_TOKEN_PREFIX,
+  buildClientOtpAuthUri,
+  generateClientQrDataUrl,
+  generateClientTotpSecret,
+  getFirebaseDirectMyMfaStatus,
+  isBackendApiMissing,
+  regenerateFirebaseDirectBackupCodes,
+  rotateFirebaseDirectTotp
+} from '../lib/firebaseAdminAuth';
 
 interface AdminCredentialsPanelProps {
   showToast: (msg: string) => void;
@@ -44,15 +54,37 @@ export default function AdminCredentialsPanel({ showToast }: AdminCredentialsPan
   const [freshBackupCodes, setFreshBackupCodes] = useState<string[]>([]);
   const [copiedBackupCodes, setCopiedBackupCodes] = useState(false);
 
+  const isDirectSession = () => (getAdminToken() || '').startsWith(FIREBASE_DIRECT_TOKEN_PREFIX);
+
   useEffect(() => {
     let active = true;
     (async () => {
       try {
+        const loadDirect = async () => {
+          const direct = await getFirebaseDirectMyMfaStatus();
+          if (!active || !direct) return;
+          setActiveEmail(direct.email);
+          setFullName(direct.fullName);
+          setStaffRole(direct.staffRole);
+          setIsPrimaryOwner(direct.isPrimaryOwner);
+          setBackupCodesRemaining(direct.backupCodesRemaining);
+          setUpdatedAt(direct.updatedAt);
+        };
+
+        if (isDirectSession()) {
+          await loadDirect();
+          return;
+        }
+
         const fbHeaders = await getOptionalFirebaseAuthHeader();
         const res = await apiFetch('/api/admin/auth/status', {
           cache: 'no-store',
           headers: getAdminAuthHeaders(fbHeaders)
         });
+        if (isBackendApiMissing(res)) {
+          await loadDirect();
+          return;
+        }
         const data = await res.json();
         if (!active || !data?.ok) return;
         setActiveEmail(data.email || data.adminId || '');
@@ -62,7 +94,15 @@ export default function AdminCredentialsPanel({ showToast }: AdminCredentialsPan
         setBackupCodesRemaining(Number(data.backupCodesRemaining) || 0);
         setUpdatedAt(data.updatedAt || null);
       } catch {
-        // Non-fatal
+        const direct = await getFirebaseDirectMyMfaStatus().catch(() => null);
+        if (active && direct) {
+          setActiveEmail(direct.email);
+          setFullName(direct.fullName);
+          setStaffRole(direct.staffRole);
+          setIsPrimaryOwner(direct.isPrimaryOwner);
+          setBackupCodesRemaining(direct.backupCodesRemaining);
+          setUpdatedAt(direct.updatedAt);
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -77,10 +117,30 @@ export default function AdminCredentialsPanel({ showToast }: AdminCredentialsPan
     setShowRegenForm(false);
     setTotpBusy(true);
     try {
+      const startDirect = async () => {
+        const secret = generateClientTotpSecret();
+        const uri = buildClientOtpAuthUri(activeEmail || 'admin', secret, 'GFK Holidays Admin');
+        const qr = await generateClientQrDataUrl(uri);
+        setRotateSecret(secret);
+        setRotateQrDataUrl(qr);
+        setCurrentCode('');
+        setNewCode('');
+        setFreshBackupCodes([]);
+      };
+
+      if (isDirectSession()) {
+        await startDirect();
+        return;
+      }
+
       const res = await apiFetch('/api/admin/auth/totp/setup', {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' })
       });
+      if (isBackendApiMissing(res)) {
+        await startDirect();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
         setTotpError(data?.error || 'Could not start Authenticator App transfer.');
@@ -107,6 +167,35 @@ export default function AdminCredentialsPanel({ showToast }: AdminCredentialsPan
     }
     setTotpBusy(true);
     try {
+      const confirmDirect = async () => {
+        if (!rotateSecret) {
+          setTotpError('Setup key missing. Click Switch Authenticator App again.');
+          return;
+        }
+        const result = await rotateFirebaseDirectTotp({
+          newSecret: rotateSecret,
+          currentCode: currentCode.trim(),
+          newCode: newCode.trim()
+        });
+        if (!result.ok) {
+          setTotpError('error' in result ? result.error : 'Could not update Authenticator App.');
+          return;
+        }
+        setFreshBackupCodes(result.backupCodes);
+        setBackupCodesRemaining(result.backupCodes.length);
+        setRotateSecret(null);
+        setRotateQrDataUrl('');
+        setCurrentCode('');
+        setNewCode('');
+        setUpdatedAt(new Date().toISOString());
+        showToast('Authenticator App updated & fresh backup codes generated.');
+      };
+
+      if (isDirectSession()) {
+        await confirmDirect();
+        return;
+      }
+
       const fbHeaders = await getOptionalFirebaseAuthHeader();
       const res = await apiFetch('/api/admin/auth/totp/enable', {
         method: 'POST',
@@ -116,6 +205,10 @@ export default function AdminCredentialsPanel({ showToast }: AdminCredentialsPan
           code: newCode.trim()
         })
       });
+      if (isBackendApiMissing(res)) {
+        await confirmDirect();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
         setTotpError(data?.error || 'Could not update Authenticator App.');
@@ -148,12 +241,34 @@ export default function AdminCredentialsPanel({ showToast }: AdminCredentialsPan
     }
     setTotpBusy(true);
     try {
+      const regenDirect = async () => {
+        const result = await regenerateFirebaseDirectBackupCodes(regenCode.trim());
+        if (!result.ok) {
+          setTotpError('error' in result ? result.error : 'Could not regenerate backup codes.');
+          return;
+        }
+        setFreshBackupCodes(result.backupCodes);
+        setBackupCodesRemaining(result.backupCodes.length);
+        setRegenCode('');
+        setShowRegenForm(false);
+        showToast('Generated 8 new single-use recovery backup codes.');
+      };
+
+      if (isDirectSession()) {
+        await regenDirect();
+        return;
+      }
+
       const fbHeaders = await getOptionalFirebaseAuthHeader();
       const res = await apiFetch('/api/admin/auth/totp/regenerate-backup-codes', {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json', ...fbHeaders }),
         body: JSON.stringify({ code: regenCode.trim() })
       });
+      if (isBackendApiMissing(res)) {
+        await regenDirect();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
         setTotpError(data?.error || 'Could not regenerate backup codes.');

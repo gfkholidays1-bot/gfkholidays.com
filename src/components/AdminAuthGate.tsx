@@ -12,6 +12,14 @@ import {
 import { getAdminAuthHeaders, setAdminToken } from '../lib/adminSession';
 import { apiFetch, setCsrfToken } from '../lib/csrf';
 import { signInWithGoogleForAdmin } from '../lib/firebase';
+import {
+  FirebaseDirectAdminProfile,
+  PRIMARY_OWNER_EMAIL,
+  beginFirebaseDirectAdminLogin,
+  completeFirebaseDirect2faSetup,
+  isBackendApiMissing,
+  verifyFirebaseDirect2fa
+} from '../lib/firebaseAdminAuth';
 
 interface AdminAuthGateProps {
   onAuthenticated: () => void;
@@ -43,7 +51,9 @@ export default function AdminAuthGate({
   onExitToSite
 }: AdminAuthGateProps) {
   const [loadingStatus, setLoadingStatus] = useState(true);
-  const [primaryOwnerEmail, setPrimaryOwnerEmail] = useState('isveenkaur07@gmail.com');
+  const [primaryOwnerEmail, setPrimaryOwnerEmail] = useState(PRIMARY_OWNER_EMAIL);
+  const [firebaseDirectMode, setFirebaseDirectMode] = useState(false);
+  const [directProfile, setDirectProfile] = useState<FirebaseDirectAdminProfile | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -69,41 +79,42 @@ export default function AdminAuthGate({
   useEffect(() => {
     let active = true;
     const checkStatus = async () => {
-      const maxAttempts = 3;
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        try {
-          const res = await apiFetch('/api/admin/auth/status', {
-            cache: 'no-store',
-            headers: getAdminAuthHeaders()
-          });
-          const contentType = String(res.headers.get('content-type') || '');
-          if (!res.ok || !contentType.includes('application/json')) {
-            throw new Error(`HTTP ${res.status}`);
-          }
-          const data: AuthStatusResponse = await res.json();
-          if (!active) return;
-          if (data?.primaryOwnerEmail) {
-            setPrimaryOwnerEmail(data.primaryOwnerEmail);
-          }
-          setErrorMsg(null);
-          if (data?.authenticated) {
-            onAuthenticated();
-            return;
-          }
-          setLoadingStatus(false);
-          return;
-        } catch {
-          if (attempt < maxAttempts) {
-            await new Promise((r) => setTimeout(r, 700 * attempt));
-            continue;
-          }
+      try {
+        const res = await apiFetch('/api/admin/auth/status', {
+          cache: 'no-store',
+          headers: getAdminAuthHeaders()
+        });
+        if (isBackendApiMissing(res)) {
+          // Static hosting (e.g. Netlify): use Firebase Auth + Firestore Security Rules + Mandatory 2FA directly
           if (active) {
-            setErrorMsg(
-              'Unable to reach the server authentication service. Wait a moment for the server to finish starting, then click Sign in or refresh.'
-            );
+            setFirebaseDirectMode(true);
+            setErrorMsg(null);
             setLoadingStatus(false);
           }
+          return;
         }
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data: AuthStatusResponse = await res.json();
+        if (!active) return;
+        setFirebaseDirectMode(false);
+        if (data?.primaryOwnerEmail) {
+          setPrimaryOwnerEmail(data.primaryOwnerEmail);
+        }
+        setErrorMsg(null);
+        if (data?.authenticated) {
+          onAuthenticated();
+          return;
+        }
+      } catch {
+        // Fallback smoothly to Firebase-Direct auth so Admin Portal stays usable even without Node backend
+        if (active) {
+          setFirebaseDirectMode(true);
+          setErrorMsg(null);
+        }
+      } finally {
+        if (active) setLoadingStatus(false);
       }
     };
     checkStatus();
@@ -130,6 +141,7 @@ export default function AdminAuthGate({
   const resetToSignIn = () => {
     setMfaStage('idle');
     setMfaChallengeToken(null);
+    setDirectProfile(null);
     setSetupSecret('');
     setSetupQrDataUrl('');
     setMfaCode('');
@@ -141,6 +153,28 @@ export default function AdminAuthGate({
     setErrorMsg(null);
   };
 
+  const runFirebaseDirectStep1 = async (user: any) => {
+    const directRes = await beginFirebaseDirectAdminLogin(user);
+    if (!directRes.ok) {
+      setErrorMsg('error' in directRes ? directRes.error : 'Unable to authorize this Google account.');
+      return;
+    }
+    setFirebaseDirectMode(true);
+    setDirectProfile(directRes.profile);
+    setSignedInEmail(directRes.profile.email);
+    setSignedInName(directRes.profile.fullName);
+
+    if (directRes.stage === 'setup') {
+      setSetupSecret(directRes.secret);
+      setSetupQrDataUrl(directRes.qrCodeDataUrl);
+      setMfaCode('');
+      setMfaStage('setup');
+      return;
+    }
+    setMfaCode('');
+    setMfaStage('verify');
+  };
+
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setGoogleBusy(true);
@@ -150,18 +184,22 @@ export default function AdminAuthGate({
       const idToken = await user.getIdToken();
       setFirebaseIdToken(idToken);
 
+      if (firebaseDirectMode) {
+        await runFirebaseDirectStep1(user);
+        return;
+      }
+
       const res = await apiFetch('/api/admin/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ firebaseIdToken: idToken })
       });
-      const contentType = String(res.headers.get('content-type') || '');
-      if (!contentType.includes('application/json')) {
-        setErrorMsg(
-          `The authentication server returned an unexpected response (HTTP ${res.status}). Make sure you opened the full app server URL rather than a static-only host, then refresh and try again.`
-        );
+
+      if (isBackendApiMissing(res)) {
+        await runFirebaseDirectStep1(user);
         return;
       }
+
       const data = await res.json().catch(() => ({}));
 
       if (!res.ok || !data?.ok) {
@@ -224,13 +262,49 @@ export default function AdminAuthGate({
   const handleComplete2faSetup = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (!mfaChallengeToken || !mfaCode.trim()) {
+    if (!mfaCode.trim()) {
       setErrorMsg('Enter the 6-digit code from your Authenticator App.');
       return;
     }
 
     setSubmitting(true);
     try {
+      if (firebaseDirectMode && directProfile && setupSecret) {
+        const result = await completeFirebaseDirect2faSetup({
+          profile: directProfile,
+          secret: setupSecret,
+          code: mfaCode.trim()
+        });
+        if (!result.ok) {
+          setErrorMsg('error' in result ? result.error : 'That 6-digit code did not match.');
+          return;
+        }
+        const successPayload: PendingAuthSuccess = {
+          token: result.token,
+          expiresAt: result.expiresAt,
+          email: result.profile.email,
+          adminId: result.profile.email,
+          userId: result.profile.userId,
+          fullName: result.profile.fullName,
+          staffRole: result.profile.staffRole,
+          allowedTabs: result.profile.allowedTabs,
+          isPrimaryOwner: result.profile.isPrimaryOwner
+        };
+        if (result.backupCodes.length > 0) {
+          setBackupCodes(result.backupCodes);
+          setPendingSuccess(successPayload);
+          setMfaStage('backup_codes');
+        } else {
+          finalizeSession(successPayload);
+        }
+        return;
+      }
+
+      if (!mfaChallengeToken) {
+        setErrorMsg('Your 2-Step Verification setup session expired. Please sign in with Google again.');
+        return;
+      }
+
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (firebaseIdToken) headers['X-Firebase-Auth'] = firebaseIdToken;
 
@@ -256,8 +330,8 @@ export default function AdminAuthGate({
       } else {
         finalizeSession(data);
       }
-    } catch {
-      setErrorMsg('Network error completing 2-Step Verification setup.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error completing 2-Step Verification setup. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -266,13 +340,41 @@ export default function AdminAuthGate({
   const handleVerify2fa = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (!mfaChallengeToken || !mfaCode.trim()) {
+    if (!mfaCode.trim()) {
       setErrorMsg('Enter the 6-digit code from your Authenticator App or a single-use backup code.');
       return;
     }
 
     setSubmitting(true);
     try {
+      if (firebaseDirectMode && directProfile) {
+        const result = await verifyFirebaseDirect2fa({
+          profile: directProfile,
+          code: mfaCode.trim()
+        });
+        if (!result.ok) {
+          setErrorMsg('error' in result ? result.error : 'Invalid 6-digit verification code.');
+          return;
+        }
+        finalizeSession({
+          token: result.token,
+          expiresAt: result.expiresAt,
+          email: result.profile.email,
+          adminId: result.profile.email,
+          userId: result.profile.userId,
+          fullName: result.profile.fullName,
+          staffRole: result.profile.staffRole,
+          allowedTabs: result.profile.allowedTabs,
+          isPrimaryOwner: result.profile.isPrimaryOwner
+        });
+        return;
+      }
+
+      if (!mfaChallengeToken) {
+        setErrorMsg('Your 2-Step Verification window expired. Please sign in with Google again.');
+        return;
+      }
+
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (firebaseIdToken) headers['X-Firebase-Auth'] = firebaseIdToken;
 
@@ -291,8 +393,8 @@ export default function AdminAuthGate({
       }
 
       finalizeSession(data);
-    } catch {
-      setErrorMsg('Network error verifying 2-Step Verification code.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error verifying 2-Step Verification code. Please try again.');
     } finally {
       setSubmitting(false);
     }

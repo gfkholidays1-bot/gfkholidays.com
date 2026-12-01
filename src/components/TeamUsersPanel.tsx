@@ -13,9 +13,18 @@ import {
   UserX,
   X
 } from 'lucide-react';
-import { getAdminAuthHeaders } from '../lib/adminSession';
+import { getAdminAuthHeaders, getAdminToken } from '../lib/adminSession';
 import { apiFetch } from '../lib/csrf';
 import { auth } from '../lib/firebase';
+import {
+  FIREBASE_DIRECT_TOKEN_PREFIX,
+  addFirebaseDirectUser,
+  deleteFirebaseDirectUser,
+  isBackendApiMissing,
+  listFirebaseDirectUsers,
+  resetFirebaseDirectUser2fa,
+  updateFirebaseDirectUser
+} from '../lib/firebaseAdminAuth';
 import { FEATURES } from '../config/features';
 
 async function getOptionalFirebaseAuthHeader(): Promise<Record<string, string>> {
@@ -153,15 +162,29 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
+  const isDirectSession = () => (getAdminToken() || '').startsWith(FIREBASE_DIRECT_TOKEN_PREFIX);
+
   const fetchUsers = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
+      if (isDirectSession()) {
+        const direct = await listFirebaseDirectUsers();
+        setPrimaryOwner(direct.primaryOwner);
+        setUsers(direct.users);
+        return;
+      }
       const fbHeaders = await getOptionalFirebaseAuthHeader();
       const res = await apiFetch('/api/admin/users', {
         cache: 'no-store',
         headers: getAdminAuthHeaders(fbHeaders)
       });
+      if (isBackendApiMissing(res)) {
+        const direct = await listFirebaseDirectUsers();
+        setPrimaryOwner(direct.primaryOwner);
+        setUsers(direct.users);
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
         setLoadError(data?.error || 'Unable to load authorized accounts directory.');
@@ -170,7 +193,13 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
       setPrimaryOwner(data.primaryOwner || null);
       setUsers(Array.isArray(data.users) ? data.users : []);
     } catch {
-      setLoadError('Network error loading authorized accounts directory.');
+      try {
+        const direct = await listFirebaseDirectUsers();
+        setPrimaryOwner(direct.primaryOwner);
+        setUsers(direct.users);
+      } catch {
+        setLoadError('Unable to load authorized accounts directory.');
+      }
     } finally {
       setLoading(false);
     }
@@ -211,6 +240,29 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
 
     setCreating(true);
     try {
+      const runDirectAdd = async () => {
+        const created = await addFirebaseDirectUser({
+          fullName: fullName.trim(),
+          email: cleanEmail,
+          department: department.trim() || 'Operations',
+          staffRole,
+          allowedTabs
+        });
+        setUsers((prev) => [...prev.filter((u) => u.email !== created.email), created]);
+        setFullName('');
+        setEmail('');
+        setStaffRole('operations');
+        setAllowedTabs([...ROLE_PRESETS.operations.tabs]);
+        showToast(
+          `${cleanEmail} added. They can now sign in with Google at /admin and set up mandatory 2-Step Verification.`
+        );
+      };
+
+      if (isDirectSession()) {
+        await runDirectAdd();
+        return;
+      }
+
       const fbHeaders = await getOptionalFirebaseAuthHeader();
       const res = await apiFetch('/api/admin/users', {
         method: 'POST',
@@ -223,6 +275,10 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
           allowedTabs
         })
       });
+      if (isBackendApiMissing(res)) {
+        await runDirectAdd();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
         setCreateError(data?.error || 'Could not authorize Google account.');
@@ -236,8 +292,8 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
       showToast(
         `${cleanEmail} added. They can now sign in with Google at /admin and set up mandatory 2-Step Verification.`
       );
-    } catch {
-      setCreateError('Network error authorizing user account.');
+    } catch (err: any) {
+      setCreateError(err?.message || 'Could not authorize user account.');
     } finally {
       setCreating(false);
     }
@@ -246,12 +302,31 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
   const handleToggleActive = async (user: StaffUser) => {
     setBusyUserId(user.id);
     try {
+      const runDirectToggle = async () => {
+        const updated = await updateFirebaseDirectUser(user, { active: !user.active });
+        setUsers((prev) => prev.map((u) => (u.id === user.id ? updated : u)));
+        showToast(
+          updated.active
+            ? `${updated.fullName} (${updated.email}) reactivated.`
+            : `${updated.fullName} suspended — Admin Portal access revoked.`
+        );
+      };
+
+      if (isDirectSession()) {
+        await runDirectToggle();
+        return;
+      }
+
       const fbHeaders = await getOptionalFirebaseAuthHeader();
       const res = await apiFetch(`/api/admin/users/${encodeURIComponent(user.id)}`, {
         method: 'PATCH',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json', ...fbHeaders }),
         body: JSON.stringify({ active: !user.active })
       });
+      if (isBackendApiMissing(res)) {
+        await runDirectToggle();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
         showToast(data?.error || 'Could not update user status.');
@@ -271,11 +346,28 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
   const handleResetUser2fa = async (user: StaffUser) => {
     setBusyUserId(user.id);
     try {
+      const runDirectReset = async () => {
+        const updated = await resetFirebaseDirectUser2fa(user);
+        setUsers((prev) => prev.map((u) => (u.id === user.id ? updated : u)));
+        showToast(
+          `2-Step Verification reset for ${user.email}. They will scan a fresh QR code on their next Google Sign-In.`
+        );
+      };
+
+      if (isDirectSession()) {
+        await runDirectReset();
+        return;
+      }
+
       const fbHeaders = await getOptionalFirebaseAuthHeader();
       const res = await apiFetch(`/api/admin/users/${encodeURIComponent(user.id)}/reset-2fa`, {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json', ...fbHeaders })
       });
+      if (isBackendApiMissing(res)) {
+        await runDirectReset();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
         showToast(data?.error || 'Could not reset 2-Step Verification.');
@@ -305,6 +397,23 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
     setEditError(null);
     setSavingEdit(true);
     try {
+      const runDirectEdit = async () => {
+        const updated = await updateFirebaseDirectUser(editingUser, {
+          fullName: editFullName.trim(),
+          department: editDepartment.trim() || 'Operations',
+          staffRole: editRole,
+          allowedTabs: editTabs
+        });
+        setUsers((prev) => prev.map((u) => (u.id === editingUser.id ? updated : u)));
+        setEditingUser(null);
+        showToast(`Updated role & permissions for ${updated.fullName}.`);
+      };
+
+      if (isDirectSession()) {
+        await runDirectEdit();
+        return;
+      }
+
       const fbHeaders = await getOptionalFirebaseAuthHeader();
       const res = await apiFetch(`/api/admin/users/${encodeURIComponent(editingUser.id)}`, {
         method: 'PATCH',
@@ -316,6 +425,10 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
           allowedTabs: editTabs
         })
       });
+      if (isBackendApiMissing(res)) {
+        await runDirectEdit();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
         setEditError(data?.error || 'Could not update user permissions.');
@@ -324,8 +437,8 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
       setUsers((prev) => prev.map((u) => (u.id === editingUser.id ? data.user : u)));
       setEditingUser(null);
       showToast(`Updated role & permissions for ${data.user.fullName}.`);
-    } catch {
-      setEditError('Network error updating user.');
+    } catch (err: any) {
+      setEditError(err?.message || 'Error updating user.');
     } finally {
       setSavingEdit(false);
     }
@@ -334,11 +447,30 @@ export default function TeamUsersPanel({ showToast, currentUserId }: TeamUsersPa
   const handleDeleteUser = async (userId: string) => {
     setBusyUserId(userId);
     try {
+      const targetUser = users.find((u) => u.id === userId);
+      const runDirectDelete = async () => {
+        if (targetUser) {
+          await deleteFirebaseDirectUser(targetUser);
+        }
+        setUsers((prev) => prev.filter((u) => u.id !== userId));
+        setConfirmDeleteId(null);
+        showToast('User removed and Admin Portal access revoked.');
+      };
+
+      if (isDirectSession()) {
+        await runDirectDelete();
+        return;
+      }
+
       const fbHeaders = await getOptionalFirebaseAuthHeader();
       const res = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
         method: 'DELETE',
         headers: getAdminAuthHeaders(fbHeaders)
       });
+      if (isBackendApiMissing(res)) {
+        await runDirectDelete();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
         showToast(data?.error || 'Could not remove user.');
