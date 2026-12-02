@@ -40,7 +40,7 @@ export interface TicketCategory {
 }
 
 export type SupplierProviderId = 'globaltix' | 'viator' | 'klook' | 'hotelbeds';
-export type SupplierApiMode = 'sandbox_test' | 'live_production';
+export type SupplierApiMode = 'sandbox_test' | 'uat_staging' | 'live_production';
 export type SupplierFulfillmentStatus =
   | 'NOT_APPLICABLE'
   | 'PENDING_PAYMENT'
@@ -63,6 +63,65 @@ export interface GlobalTixSyncRunLog {
   durationMs: number;
   httpStatus?: number;
   errorMessage?: string;
+}
+
+export type GlobalTixCertStepId =
+  | 'auth_login'
+  | 'countries_map'
+  | 'catalog_hydrate'
+  | 'cea_availability'
+  | 'booking_reserve'
+  | 'booking_confirm_release'
+  | 'booking_details'
+  | 'transaction_cancel';
+
+export interface GlobalTixCertificationStepResult {
+  stepId: GlobalTixCertStepId;
+  order: number;
+  title: string;
+  endpoint: string;
+  status: 'PASS' | 'FAIL' | 'SKIPPED';
+  durationMs: number;
+  httpStatus?: number;
+  summary: string;
+  detail?: string;
+}
+
+export interface GlobalTixCertificationRun {
+  id: string;
+  mode: SupplierApiMode;
+  executedAt: string;
+  executedBy?: string;
+  overallStatus: 'PASSED' | 'PARTIAL' | 'FAILED';
+  passedCount: number;
+  totalCount: number;
+  steps: GlobalTixCertificationStepResult[];
+}
+
+export interface SupplierBookingLedgerRecord {
+  id: string;
+  bookingId: string;
+  provider: SupplierProviderId;
+  mode: SupplierApiMode;
+  supplierProductId: string;
+  supplierTicketTypeId?: string;
+  supplierReferenceNumber?: string;
+  supplierBookingRef?: string;
+  supplierReservationId?: string;
+  supplierVoucherCode?: string;
+  supplierTicketPdfUrl?: string;
+  supplierQrData?: string;
+  fulfillmentStatus: SupplierFulfillmentStatus;
+  wholesaleNetTotalMyr: number;
+  isCancellable?: boolean;
+  travelDate?: string;
+  timeSlot?: string;
+  customerName?: string;
+  errorMessage?: string;
+  fulfilledAt?: string;
+  cancelledAt?: string;
+  cancellationReason?: string;
+  updatedAt: string;
 }
 
 export interface SupplierApiConfig {

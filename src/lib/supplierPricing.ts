@@ -40,7 +40,12 @@ export function getMergedSupplierConfig(
         ? Math.max(0, Math.min(200, Number(raw.b2bMarkupPercent)))
         : DEFAULT_SUPPLIER_API_CONFIG.b2bMarkupPercent,
     roundingStepMyr: raw?.roundingStepMyr === 5 ? 5 : 1,
-    mode: raw?.mode === 'live_production' ? 'live_production' : 'sandbox_test',
+    mode:
+      raw?.mode === 'live_production'
+        ? 'live_production'
+        : raw?.mode === 'uat_staging'
+        ? 'uat_staging'
+        : 'sandbox_test',
     globaltixEnabled: raw?.globaltixEnabled !== false,
     autoIssueOnStripePaid: raw?.autoIssueOnStripePaid !== false,
     selectedCountryCodes,

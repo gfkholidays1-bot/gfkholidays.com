@@ -2,14 +2,17 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   Copy,
   ExternalLink,
   FileText,
   Globe,
+  Play,
   Plug,
   QrCode,
   RefreshCw,
+  Rocket,
   Save,
   Search,
   Server,
@@ -24,6 +27,8 @@ import {
 import {
   Booking,
   GlobalSettings,
+  GlobalTixCertStepId,
+  GlobalTixCertificationRun,
   SupplierApiConfig,
   SupplierApiMode,
   Ticket
@@ -33,8 +38,16 @@ import {
   computeTicketSellingRates,
   getMergedSupplierConfig
 } from '../lib/supplierPricing';
-import { getAdminAuthHeaders } from '../lib/adminSession';
+import { getAdminAuthHeadersAsync } from '../lib/adminSession';
 import { apiFetch } from '../lib/csrf';
+import {
+  listSupplierCertificationRuns,
+  listSupplierWebhookEvents,
+  saveSupplierBookingLedger,
+  saveSupplierCertificationRun,
+  saveSupplierSyncLog,
+  saveSupplierWebhookEvent
+} from '../lib/supplierFirestore';
 
 interface GlobalTixEnvStatus {
   hasBaseUrl: boolean;
@@ -44,6 +57,10 @@ interface GlobalTixEnvStatus {
   hasApiKey: boolean;
   hasWebhookSecret: boolean;
   liveReady: boolean;
+  uatReady?: boolean;
+  hasUatBaseUrl?: boolean;
+  hasUatCreds?: boolean;
+  uatBaseUrlHost?: string;
   hasCachedJwt: boolean;
   jwtExpiresAt: string | null;
   baseUrlHost: string;
@@ -150,7 +167,15 @@ export default function SupplierApiHub({
 
   // Catalog table filter
   const [catalogSearch, setCatalogSearch] = useState('');
-  const [activeSection, setActiveSection] = useState<'overview' | 'catalog' | 'fulfillment'>('overview');
+  const [activeSection, setActiveSection] = useState<
+    'overview' | 'catalog' | 'fulfillment' | 'onboarding'
+  >('overview');
+
+  // Certification suite state
+  const [certRuns, setCertRuns] = useState<GlobalTixCertificationRun[]>([]);
+  const [runningCert, setRunningCert] = useState(false);
+  const [runningSingleStep, setRunningSingleStep] = useState<GlobalTixCertStepId | null>(null);
+  const [allowLiveCertBooking, setAllowLiveCertBooking] = useState(false);
 
   // Fulfillment queue controls
   const [fulfillmentFilter, setFulfillmentFilter] = useState<
@@ -188,8 +213,9 @@ export default function SupplierApiHub({
   const loadWalletBalance = useCallback(async (mode: SupplierApiMode) => {
     setLoadingWallet(true);
     try {
+      const headers = await getAdminAuthHeadersAsync();
       const res = await apiFetch(`/api/suppliers/wallet?mode=${encodeURIComponent(mode)}`, {
-        headers: getAdminAuthHeaders()
+        headers
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data && typeof data.balanceMyr === 'number') {
@@ -208,13 +234,23 @@ export default function SupplierApiHub({
   const loadWebhookLogs = useCallback(async () => {
     setLoadingWebhooks(true);
     try {
+      const [headers, storedEvents] = await Promise.all([
+        getAdminAuthHeadersAsync(),
+        listSupplierWebhookEvents(30).catch(() => [] as GlobalTixWebhookEventLog[])
+      ]);
       const res = await apiFetch('/api/suppliers/webhooks/logs', {
-        headers: getAdminAuthHeaders()
+        headers
       });
-      const data = await res.json();
-      if (data?.ok && Array.isArray(data.events)) {
-        setWebhookLogs(data.events);
-      }
+      const data = await res.json().catch(() => null);
+      const serverEvents: GlobalTixWebhookEventLog[] =
+        data?.ok && Array.isArray(data.events) ? data.events : [];
+      const mergedMap = new Map<string, GlobalTixWebhookEventLog>();
+      for (const ev of storedEvents) if (ev?.id) mergedMap.set(ev.id, ev);
+      for (const ev of serverEvents) if (ev?.id) mergedMap.set(ev.id, ev);
+      const merged = Array.from(mergedMap.values())
+        .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime())
+        .slice(0, 30);
+      setWebhookLogs(merged);
     } catch {
       // ignore transient error
     } finally {
@@ -222,9 +258,32 @@ export default function SupplierApiHub({
     }
   }, []);
 
+  const loadCertificationHistory = useCallback(async () => {
+    try {
+      const [headers, storedRuns] = await Promise.all([
+        getAdminAuthHeadersAsync(),
+        listSupplierCertificationRuns(15).catch(() => [] as GlobalTixCertificationRun[])
+      ]);
+      const res = await apiFetch('/api/suppliers/certify/history', { headers });
+      const data = await res.json().catch(() => null);
+      const serverRuns: GlobalTixCertificationRun[] =
+        data?.ok && Array.isArray(data.runs) ? data.runs : [];
+      const mergedMap = new Map<string, GlobalTixCertificationRun>();
+      for (const r of storedRuns) if (r?.id) mergedMap.set(r.id, r);
+      for (const r of serverRuns) if (r?.id) mergedMap.set(r.id, r);
+      const merged = Array.from(mergedMap.values())
+        .sort((a, b) => new Date(b.executedAt).getTime() - new Date(a.executedAt).getTime())
+        .slice(0, 15);
+      setCertRuns(merged);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
-    fetch('/api/suppliers/status')
+    getAdminAuthHeadersAsync()
+      .then((headers) => fetch('/api/suppliers/status', { headers }))
       .then((res) => res.json())
       .then((data) => {
         if (active && data?.ok && data?.providers?.globaltix) {
@@ -244,11 +303,12 @@ export default function SupplierApiHub({
 
     loadWalletBalance(config.mode);
     loadWebhookLogs();
+    loadCertificationHistory();
 
     return () => {
       active = false;
     };
-  }, [config.mode, loadWalletBalance, loadWebhookLogs]);
+  }, [config.mode, loadWalletBalance, loadWebhookLogs, loadCertificationHistory]);
 
   const persistSupplierConfig = async (
     nextCfg: SupplierApiConfig,
@@ -329,9 +389,10 @@ export default function SupplierApiHub({
     setTestingConn(true);
     setConnResult(null);
     try {
+      const headers = await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' });
       const res = await apiFetch('/api/suppliers/test', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers,
         body: JSON.stringify({ provider: 'globaltix', mode: config.mode })
       });
       const data = await res.json();
@@ -360,12 +421,53 @@ export default function SupplierApiHub({
     }
   };
 
+  const handleRunCertification = async (stepIds?: GlobalTixCertStepId[]) => {
+    if (stepIds && stepIds.length === 1) {
+      setRunningSingleStep(stepIds[0]);
+    } else {
+      setRunningCert(true);
+    }
+    try {
+      const headers = await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' });
+      const res = await apiFetch('/api/suppliers/certify', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mode: config.mode,
+          countryCode: selectedCountries[0] || 'MY',
+          stepIds,
+          allowLiveTransactionalTest: config.mode === 'live_production' && allowLiveCertBooking
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.run) {
+        showToast(data?.error || 'Certification runner returned an error.');
+        return;
+      }
+      const run: GlobalTixCertificationRun = data.run;
+      await saveSupplierCertificationRun(run);
+      setCertRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)].slice(0, 15));
+      showToast(
+        `GlobalTix ${
+          run.mode === 'live_production' ? 'Live' : run.mode === 'uat_staging' ? 'UAT' : 'Sandbox'
+        } check: ${run.passedCount}/${run.totalCount} steps passed.`
+      );
+    } catch (err: any) {
+      showToast(`Certification check failed: ${err?.message || 'Network error'}`);
+    } finally {
+      setRunningCert(false);
+      setRunningSingleStep(null);
+    }
+  };
+
   const handleSyncCatalog = async () => {
     setSyncingCatalog(true);
+    const syncStartedAt = Date.now();
     try {
+      const headers = await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' });
       const res = await apiFetch('/api/suppliers/sync', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers,
         body: JSON.stringify({
           provider: 'globaltix',
           mode: config.mode,
@@ -376,6 +478,20 @@ export default function SupplierApiHub({
       });
       const data = await res.json();
       if (!res.ok || !data?.ok || !Array.isArray(data.tickets)) {
+        await saveSupplierSyncLog({
+          id: data?.syncLogId || `gt-sync-err-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          mode: config.mode,
+          status: 'ERROR',
+          endpoint: '/product/list',
+          countryCodes: selectedCountries,
+          importedCount: 0,
+          updatedCount: 0,
+          totalReturned: 0,
+          durationMs: typeof data?.durationMs === 'number' ? data.durationMs : Date.now() - syncStartedAt,
+          httpStatus: res.status,
+          errorMessage: data?.warning || data?.error || 'GlobalTix sync failed.'
+        });
         showToast(data?.warning || data?.error || 'GlobalTix sync failed.');
         return;
       }
@@ -425,16 +541,33 @@ export default function SupplierApiHub({
       };
       setConfig(nextCfg);
       await persistSupplierConfig(nextCfg, true);
+      await saveSupplierSyncLog({
+        id: data.syncLogId || `gt-sync-${Date.now()}`,
+        timestamp: data.syncedAt || new Date().toISOString(),
+        mode: (data.mode || config.mode) as SupplierApiMode,
+        status: 'SUCCESS',
+        endpoint: '/product/list',
+        countryCodes: Array.isArray(data.syncedCountries) ? data.syncedCountries : selectedCountries,
+        importedCount: addedCount,
+        updatedCount,
+        totalReturned: data.tickets.length,
+        durationMs: typeof data.durationMs === 'number' ? data.durationMs : Date.now() - syncStartedAt,
+        httpStatus: 200
+      });
       if (data.syncLogId) {
-        apiFetch('/api/suppliers/sync-status/counts', {
-          method: 'POST',
-          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({
-            syncLogId: data.syncLogId,
-            importedCount: addedCount,
-            updatedCount
-          })
-        }).catch(() => {});
+        getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' })
+          .then((countHeaders) =>
+            apiFetch('/api/suppliers/sync-status/counts', {
+              method: 'POST',
+              headers: countHeaders,
+              body: JSON.stringify({
+                syncLogId: data.syncLogId,
+                importedCount: addedCount,
+                updatedCount
+              })
+            })
+          )
+          .catch(() => {});
       }
       showToast(
         `Synced ${data.tickets.length} GlobalTix attractions for ${selectedCountries.join(', ')} (${addedCount} new, ${updatedCount} updated).`
@@ -556,9 +689,10 @@ export default function SupplierApiHub({
     }
     setRetryingBookingId(booking.id);
     try {
+      const headers = await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' });
       const res = await apiFetch('/api/suppliers/retry-booking', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers,
         body: JSON.stringify({
           provider: 'globaltix',
           mode: config.mode,
@@ -581,6 +715,7 @@ export default function SupplierApiHub({
         })
       });
       const data = await res.json();
+      const nowIso = new Date().toISOString();
       const nextBookings = (bookings || []).map((b) => {
         if (b.id !== booking.id) return b;
         if (data?.ok) {
@@ -603,7 +738,7 @@ export default function SupplierApiHub({
             supplierNetCostMyr: netCost,
             gfkMarginMyr: Math.max(0, (Number(b.total) || 0) - netCost),
             supplierFulfillmentStatus: nextStatus as Booking['supplierFulfillmentStatus'],
-            supplierFulfilledAt: data.fulfilledAt || new Date().toISOString(),
+            supplierFulfilledAt: data.fulfilledAt || nowIso,
             supplierErrorMessage: undefined,
             supplierMode: data.mode || config.mode,
             operationsStatus: 'VOUCHER_ISSUED' as const
@@ -616,6 +751,33 @@ export default function SupplierApiHub({
         };
       });
       await onUpdateBookings(nextBookings);
+      await saveSupplierBookingLedger({
+        id: booking.id,
+        bookingId: booking.id,
+        provider: 'globaltix',
+        mode: (data?.mode || config.mode) as SupplierApiMode,
+        supplierProductId,
+        supplierTicketTypeId: booking.supplierTicketTypeId || item?.supplierTicketTypeId,
+        supplierReferenceNumber: data?.supplierReferenceNumber || data?.supplierBookingRef,
+        supplierBookingRef: data?.supplierBookingRef || data?.supplierReferenceNumber,
+        supplierReservationId: data?.supplierReservationId,
+        supplierVoucherCode: data?.supplierVoucherCode,
+        supplierTicketPdfUrl: data?.supplierTicketPdfUrl || data?.supplierVoucherUrl,
+        supplierQrData: data?.supplierQrData,
+        fulfillmentStatus: data?.ok
+          ? data.fulfillmentStatus === 'PROCESSING_TICKET'
+            ? 'PROCESSING_TICKET'
+            : 'ISSUED'
+          : 'OPS_FALLBACK_REQUIRED',
+        wholesaleNetTotalMyr: Number(data?.wholesaleNetTotalMyr) || booking.supplierNetCostMyr || 0,
+        isCancellable: data?.supplierCancellable,
+        travelDate: booking.date,
+        timeSlot: booking.timeSlot,
+        customerName: booking.client,
+        errorMessage: data?.ok ? undefined : data?.error || 'Reserve/Confirm failed',
+        fulfilledAt: data?.ok ? data.fulfilledAt || nowIso : undefined,
+        updatedAt: nowIso
+      });
       await loadWalletBalance(config.mode);
       showToast(
         data?.ok
@@ -630,9 +792,10 @@ export default function SupplierApiHub({
   const handleRefreshBookingDetails = async (booking: Booking) => {
     setRefreshingBookingId(booking.id);
     try {
+      const headers = await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' });
       const res = await apiFetch('/api/suppliers/booking-details', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers,
         body: JSON.stringify({
           mode: booking.supplierMode || config.mode,
           bookingId: booking.id,
@@ -644,6 +807,7 @@ export default function SupplierApiHub({
         showToast(data?.error || 'Unable to refresh booking details.');
         return;
       }
+      const nowIso = new Date().toISOString();
       const nextBookings = (bookings || []).map((b) =>
         b.id === booking.id
           ? {
@@ -655,11 +819,30 @@ export default function SupplierApiHub({
               supplierVoucherUrl: data.supplierTicketPdfUrl || data.supplierVoucherUrl || b.supplierVoucherUrl,
               supplierTicketPdfUrl: data.supplierTicketPdfUrl || data.supplierVoucherUrl || b.supplierTicketPdfUrl,
               supplierQrData: data.supplierQrData || b.supplierQrData,
-              supplierWebhookUpdatedAt: data.webhookUpdatedAt || new Date().toISOString()
+              supplierWebhookUpdatedAt: data.webhookUpdatedAt || nowIso
             }
           : b
       );
       await onUpdateBookings(nextBookings);
+      const item = getNormalizedItem(booking.pkgId);
+      await saveSupplierBookingLedger({
+        id: booking.id,
+        bookingId: booking.id,
+        provider: 'globaltix',
+        mode: (booking.supplierMode || config.mode) as SupplierApiMode,
+        supplierProductId: booking.supplierProductId || item?.supplierProductId || 'unknown',
+        supplierReferenceNumber: data.supplierReferenceNumber || booking.supplierReferenceNumber,
+        supplierBookingRef: data.supplierBookingRef || booking.supplierBookingRef,
+        supplierVoucherCode: data.supplierVoucherCode || booking.supplierVoucherCode,
+        supplierTicketPdfUrl: data.supplierTicketPdfUrl || data.supplierVoucherUrl || booking.supplierTicketPdfUrl,
+        supplierQrData: data.supplierQrData || booking.supplierQrData,
+        fulfillmentStatus: data.fulfillmentStatus || booking.supplierFulfillmentStatus || 'ISSUED',
+        wholesaleNetTotalMyr: booking.supplierNetCostMyr || 0,
+        travelDate: booking.date,
+        timeSlot: booking.timeSlot,
+        customerName: booking.client,
+        updatedAt: nowIso
+      });
       showToast(`GlobalTix booking details synced for #${booking.id}.`);
     } finally {
       setRefreshingBookingId(null);
@@ -669,9 +852,10 @@ export default function SupplierApiHub({
   const handleSimulateWebhookPdf = async (booking: Booking) => {
     setRefreshingBookingId(booking.id);
     try {
+      const headers = await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' });
       const res = await apiFetch('/api/suppliers/webhooks/simulate', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers,
         body: JSON.stringify({
           bookingId: booking.id,
           referenceNumber: booking.supplierReferenceNumber || booking.supplierBookingRef,
@@ -681,20 +865,41 @@ export default function SupplierApiHub({
       const data = await res.json();
       if (data?.ok) {
         const result = data.bookingResult;
+        const nowIso = new Date().toISOString();
+        const pdfUrl =
+          result?.supplierTicketPdfUrl || `/api/suppliers/ticket-pdf/${encodeURIComponent(booking.id)}`;
         const nextBookings = (bookings || []).map((b) =>
           b.id === booking.id
             ? {
                 ...b,
                 supplierFulfillmentStatus: 'ISSUED' as const,
-                supplierTicketPdfUrl:
-                  result?.supplierTicketPdfUrl || `/api/suppliers/ticket-pdf/${encodeURIComponent(b.id)}`,
-                supplierVoucherUrl:
-                  result?.supplierVoucherUrl || `/api/suppliers/ticket-pdf/${encodeURIComponent(b.id)}`,
-                supplierWebhookUpdatedAt: new Date().toISOString()
+                supplierTicketPdfUrl: pdfUrl,
+                supplierVoucherUrl: result?.supplierVoucherUrl || pdfUrl,
+                supplierWebhookUpdatedAt: nowIso
               }
             : b
         );
         await onUpdateBookings(nextBookings);
+        if (data.event) {
+          await saveSupplierWebhookEvent(data.event);
+        }
+        const item = getNormalizedItem(booking.pkgId);
+        await saveSupplierBookingLedger({
+          id: booking.id,
+          bookingId: booking.id,
+          provider: 'globaltix',
+          mode: (booking.supplierMode || config.mode) as SupplierApiMode,
+          supplierProductId: booking.supplierProductId || item?.supplierProductId || 'unknown',
+          supplierReferenceNumber: booking.supplierReferenceNumber || booking.supplierBookingRef,
+          supplierTicketPdfUrl: pdfUrl,
+          fulfillmentStatus: 'ISSUED',
+          wholesaleNetTotalMyr: booking.supplierNetCostMyr || 0,
+          travelDate: booking.date,
+          timeSlot: booking.timeSlot,
+          customerName: booking.client,
+          fulfilledAt: nowIso,
+          updatedAt: nowIso
+        });
         await loadWebhookLogs();
         showToast(`Simulated GlobalTix PDF webhook delivered for #${booking.id}.`);
       }
@@ -711,9 +916,10 @@ export default function SupplierApiHub({
     }
     setCancellingBookingId(booking.id);
     try {
+      const headers = await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' });
       const res = await apiFetch('/api/suppliers/cancel', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers,
         body: JSON.stringify({
           mode: booking.supplierMode || config.mode,
           bookingId: booking.id,
@@ -727,19 +933,39 @@ export default function SupplierApiHub({
         showToast(data?.error || 'GlobalTix rejected cancellation for this ticket.');
         return;
       }
+      const nowIso = new Date().toISOString();
+      const cancelReason =
+        cancelReasonInput.trim() || 'Cancelled via GlobalTix transaction/cancel';
       const nextBookings = (bookings || []).map((b) =>
         b.id === booking.id
           ? {
               ...b,
               status: 'CANCELLED' as const,
               supplierFulfillmentStatus: 'CANCELLED' as const,
-              supplierCancelledAt: data.cancelledAt || new Date().toISOString(),
-              supplierCancellationReason:
-                cancelReasonInput.trim() || 'Cancelled via GlobalTix transaction/cancel'
+              supplierCancelledAt: data.cancelledAt || nowIso,
+              supplierCancellationReason: cancelReason
             }
           : b
       );
       await onUpdateBookings(nextBookings);
+      const item = getNormalizedItem(booking.pkgId);
+      await saveSupplierBookingLedger({
+        id: booking.id,
+        bookingId: booking.id,
+        provider: 'globaltix',
+        mode: (booking.supplierMode || config.mode) as SupplierApiMode,
+        supplierProductId: booking.supplierProductId || item?.supplierProductId || 'unknown',
+        supplierReferenceNumber: refNo,
+        supplierBookingRef: refNo,
+        fulfillmentStatus: 'CANCELLED',
+        wholesaleNetTotalMyr: booking.supplierNetCostMyr || 0,
+        travelDate: booking.date,
+        timeSlot: booking.timeSlot,
+        customerName: booking.client,
+        cancelledAt: data.cancelledAt || nowIso,
+        cancellationReason: cancelReason,
+        updatedAt: nowIso
+      });
       setCancelConfirmBookingId(null);
       setCancelReasonInput('');
       await loadWalletBalance(config.mode);
@@ -759,15 +985,17 @@ export default function SupplierApiHub({
       return;
     }
     const nowIso = new Date().toISOString();
+    const refVal = manualRefInput.trim();
+    const voucherVal = manualVoucherInput.trim() || refVal;
     const nextBookings = (bookings || []).map((b) =>
       b.id === booking.id
         ? {
             ...b,
-            supplierBookingRef: manualRefInput.trim(),
-            supplierReferenceNumber: manualRefInput.trim(),
-            supplierRef: manualRefInput.trim(),
-            supplierVoucherCode: manualVoucherInput.trim() || manualRefInput.trim(),
-            supplierQrData: `MANUAL|${manualRefInput.trim()}|${booking.id}`,
+            supplierBookingRef: refVal,
+            supplierReferenceNumber: refVal,
+            supplierRef: refVal,
+            supplierVoucherCode: voucherVal,
+            supplierQrData: `MANUAL|${refVal}|${booking.id}`,
             supplierFulfillmentStatus: 'MANUALLY_RESOLVED' as const,
             supplierFulfilledAt: nowIso,
             supplierErrorMessage: undefined,
@@ -776,6 +1004,25 @@ export default function SupplierApiHub({
         : b
     );
     await onUpdateBookings(nextBookings);
+    const item = getNormalizedItem(booking.pkgId);
+    await saveSupplierBookingLedger({
+      id: booking.id,
+      bookingId: booking.id,
+      provider: 'globaltix',
+      mode: (booking.supplierMode || config.mode) as SupplierApiMode,
+      supplierProductId: booking.supplierProductId || item?.supplierProductId || 'unknown',
+      supplierReferenceNumber: refVal,
+      supplierBookingRef: refVal,
+      supplierVoucherCode: voucherVal,
+      supplierQrData: `MANUAL|${refVal}|${booking.id}`,
+      fulfillmentStatus: 'MANUALLY_RESOLVED',
+      wholesaleNetTotalMyr: booking.supplierNetCostMyr || 0,
+      travelDate: booking.date,
+      timeSlot: booking.timeSlot,
+      customerName: booking.client,
+      fulfilledAt: nowIso,
+      updatedAt: nowIso
+    });
     setManualResolveBookingId(null);
     setManualRefInput('');
     setManualVoucherInput('');
@@ -813,17 +1060,23 @@ export default function SupplierApiHub({
               className={
                 config.mode === 'live_production'
                   ? 'text-emerald-700 font-bold'
+                  : config.mode === 'uat_staging'
+                  ? 'text-indigo-700 font-bold'
                   : 'text-amber-700 font-bold'
               }
             >
-              {config.mode === 'live_production' ? 'Live Production Mode' : 'Sandbox Test Mode'}
+              {config.mode === 'live_production'
+                ? 'Live Production Mode'
+                : config.mode === 'uat_staging'
+                ? 'UAT / Staging Mode'
+                : 'Sandbox Simulator Mode'}
             </span>
           </div>
           <h2 className="text-xl font-extrabold text-zinc-950 tracking-tight">
             GlobalTix API Connect &amp; Tiered Rate Distribution Hub
           </h2>
           <p className="text-xs text-zinc-600 max-w-2xl">
-            24h JWT authentication, multi-country catalog sync (Malaysia default), dynamic checkout questions, post-Stripe Reserve + Confirm with release rollback, async PDF webhooks, cancellations, and GT Wallet monitoring.
+            24h JWT authentication, multi-country catalog sync (Malaysia default), dynamic CEA pricing, post-Stripe Reserve + Confirm with release rollback, async PDF webhooks, cancellations, and 8-step UAT certification.
           </p>
         </div>
 
@@ -855,7 +1108,7 @@ export default function SupplierApiHub({
 
       {/* Section Switcher Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-zinc-200/70 rounded-xl">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-zinc-200/70 rounded-xl">
           <button
             type="button"
             onClick={() => setActiveSection('overview')}
@@ -889,6 +1142,18 @@ export default function SupplierApiHub({
           >
             Fulfillment, Cancels &amp; Webhooks (
             {fallbackCount > 0 ? `${fallbackCount} Alert` : `${issuedCount} Issued`})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSection('onboarding')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+              activeSection === 'onboarding'
+                ? 'bg-white text-zinc-950 shadow-xs'
+                : 'text-zinc-600 hover:text-zinc-950'
+            }`}
+          >
+            <ClipboardCheck className="w-3.5 h-3.5" />
+            <span>Onboarding &amp; Certification</span>
           </button>
         </div>
 
@@ -1004,19 +1269,27 @@ export default function SupplierApiHub({
                 </label>
               </div>
 
-              {/* Mode Selector */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* 3-Mode Environment Selector */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {(
                   [
                     {
                       id: 'sandbox_test' as SupplierApiMode,
-                      title: 'Sandbox Test Mode',
-                      desc: 'Simulates full API Connect v2 lifecycle: 2-Step Reserve/Confirm, Dynamic Questions, Async PDF Webhooks, Cancel & Sandbox GT Wallet.'
+                      title: 'Sandbox Simulator',
+                      badge: 'Active Today',
+                      desc: 'Full API Connect v2 simulator while awaiting GlobalTix credentials: CEA rates, Reserve/Confirm, PDF webhooks & wallet.'
+                    },
+                    {
+                      id: 'uat_staging' as SupplierApiMode,
+                      title: 'UAT / Staging API',
+                      badge: envStatus?.uatReady ? 'Ready' : 'Needs UAT Keys',
+                      desc: 'Connects to uat-api.globaltix.com via Netlify Functions to complete your 8-step GlobalTix certification.'
                     },
                     {
                       id: 'live_production' as SupplierApiMode,
-                      title: 'Live Production API',
-                      desc: 'Authenticates via POST /auth/login (24h JWT) against https://*.globaltix.com using server secrets.'
+                      title: 'Live Production',
+                      badge: envStatus?.liveReady ? 'Ready' : 'Post-UAT',
+                      desc: 'Authenticates via POST /auth/login (24h JWT) against api.globaltix.com with real GT Wallet settlement.'
                     }
                   ]
                 ).map((opt) => {
@@ -1026,17 +1299,20 @@ export default function SupplierApiHub({
                       key={opt.id}
                       type="button"
                       onClick={() => setConfig((prev) => ({ ...prev, mode: opt.id }))}
-                      className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                      className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
                         selected
                           ? 'border-zinc-950 bg-zinc-50 ring-1 ring-zinc-950'
                           : 'border-zinc-200 bg-white hover:border-zinc-300'
                       }`}
                     >
-                      <div className="text-xs font-extrabold text-zinc-950 flex items-center justify-between">
+                      <div className="text-xs font-extrabold text-zinc-950 flex items-center justify-between gap-1">
                         <span>{opt.title}</span>
                         {selected && <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />}
                       </div>
-                      <p className="text-xs text-zinc-600 mt-1.5 leading-relaxed">{opt.desc}</p>
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 mt-0.5">
+                        {opt.badge}
+                      </div>
+                      <p className="text-[11px] text-zinc-600 mt-1.5 leading-relaxed">{opt.desc}</p>
                     </button>
                   );
                 })}
@@ -1045,10 +1321,15 @@ export default function SupplierApiHub({
               {/* Server Env Secrets Read-Only Status */}
               <div className="space-y-2.5 pt-1">
                 <div className="text-xs font-bold text-zinc-900">
-                  Server Environment Secrets (Settings → Secrets — strictly server-side)
+                  Netlify / Server Environment Variables (strictly server-side)
                 </div>
                 <div className="divide-y divide-zinc-200 border border-zinc-200 rounded-xl text-xs">
                   {[
+                    {
+                      key: 'GLOBALTIX_UAT_USERNAME + GLOBALTIX_UAT_PASSWORD',
+                      present: Boolean(envStatus?.uatReady),
+                      detail: `UAT host: ${envStatus?.uatBaseUrlHost || 'uat-api.globaltix.com'} (Stage 1 certification)`
+                    },
                     {
                       key: 'GLOBALTIX_API_BASE_URL',
                       present: Boolean(envStatus?.hasBaseUrl),
@@ -1060,11 +1341,6 @@ export default function SupplierApiHub({
                       detail: envStatus?.hasCachedJwt
                         ? `24h JWT active (expires ${new Date(envStatus.jwtExpiresAt || '').toLocaleTimeString()})`
                         : 'Auto-exchanged via POST /auth/login for 24h JWT bearer token'
-                    },
-                    {
-                      key: 'GLOBALTIX_AGENT_ID / GLOBALTIX_API_KEY',
-                      present: Boolean(envStatus?.hasAgentId || envStatus?.hasApiKey),
-                      detail: 'Optional reseller header / static bearer fallback'
                     },
                     {
                       key: 'GLOBALTIX_WEBHOOK_SECRET',
@@ -1093,7 +1369,7 @@ export default function SupplierApiHub({
                         ) : (
                           <>
                             <AlertTriangle className="w-3.5 h-3.5" />
-                            <span>Not Set (Sandbox)</span>
+                            <span>Pending</span>
                           </>
                         )}
                       </span>
@@ -1357,7 +1633,15 @@ export default function SupplierApiHub({
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-200">
                   <span className="text-xs font-extrabold text-zinc-950 flex items-center gap-1.5">
                     <Wallet className="w-3.5 h-3.5 text-zinc-700" />
-                    <span>GT Wallet Credit Ledger ({walletStatus.mode === 'live_production' ? 'Live' : 'Sandbox'})</span>
+                    <span>
+                      GT Wallet Credit Ledger (
+                      {walletStatus.mode === 'live_production'
+                        ? 'Live'
+                        : walletStatus.mode === 'uat_staging'
+                        ? 'UAT'
+                        : 'Sandbox'}
+                      )
+                    </span>
                   </span>
                   <span className="text-[11px] font-bold text-zinc-500 tabular-nums">
                     RM {(walletStatus.balanceMyr ?? 0).toLocaleString()}
@@ -1612,7 +1896,15 @@ export default function SupplierApiHub({
                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
                             <span className="font-mono font-extrabold text-zinc-950">#{b.id}</span>
                             <span aria-hidden="true">·</span>
-                            <span>GlobalTix ({b.supplierMode === 'live_production' ? 'Live' : 'Sandbox'})</span>
+                            <span>
+                              GlobalTix (
+                              {b.supplierMode === 'live_production'
+                                ? 'Live'
+                                : b.supplierMode === 'uat_staging'
+                                ? 'UAT'
+                                : 'Sandbox'}
+                              )
+                            </span>
                             <span aria-hidden="true">·</span>
                             <span
                               className={`font-bold inline-flex items-center gap-1 ${
@@ -1934,6 +2226,404 @@ export default function SupplierApiHub({
           </div>
         </div>
       )}
+
+      {/* TAB 4: GLOBALTIX ONBOARDING GUIDE, NETLIFY PROXY CHECKLIST & 8-STEP CERTIFICATION */}
+      {activeSection === 'onboarding' && (() => {
+        const latestRun = certRuns[0] || null;
+        const stepDefs: Array<{
+          stepId: GlobalTixCertStepId;
+          order: number;
+          title: string;
+          endpoint: string;
+          requirement: string;
+        }> = [
+          {
+            stepId: 'auth_login',
+            order: 1,
+            title: '24h JWT Authentication',
+            endpoint: 'POST /auth/login',
+            requirement: 'Authenticates with username & password and caches JWT bearer token for 23.5h.'
+          },
+          {
+            stepId: 'countries_map',
+            order: 2,
+            title: 'Listing Countries & Numeric ID Map',
+            endpoint: 'GET /country/getAllListingCountry',
+            requirement: 'Maps ISO codes (MY, SG, TH, ID) to GlobalTix numeric countryId values.'
+          },
+          {
+            stepId: 'catalog_hydrate',
+            order: 3,
+            title: 'Catalog, Info, Options & Image Proxy',
+            endpoint: 'GET /product/list → /product/info → /product/options',
+            requirement: 'Paginates products, hydrates ticket types + questions, and rewrites images to /api/suppliers/image.'
+          },
+          {
+            stepId: 'cea_availability',
+            order: 4,
+            title: 'CEA Dynamic Pricing & <30-Day Calendar',
+            endpoint: 'GET /ticketType/checkEventAvailability',
+            requirement: 'Checks date range (< 30 days) for open/closed dates, dynamic peak rates, and time slots.'
+          },
+          {
+            stepId: 'booking_reserve',
+            order: 5,
+            title: 'Step 1 Reservation Hold',
+            endpoint: 'POST /booking/reserve',
+            requirement: 'Locks inventory allotment and checks GT Wallet sufficiency before final issuance.'
+          },
+          {
+            stepId: 'booking_confirm_release',
+            order: 6,
+            title: 'Step 2 Confirm & Rollback Safety',
+            endpoint: 'POST /booking/confirm (with /booking/release fallback)',
+            requirement: 'Confirms reservation with guest details & question answers, auto-releasing on failure.'
+          },
+          {
+            stepId: 'booking_details',
+            order: 7,
+            title: 'Voucher, Barcode & Ticket PDF Retrieval',
+            endpoint: 'GET /booking/details',
+            requirement: 'Fetches GlobalTix referenceNumber, QR/barcode string, and official ticket PDF link.'
+          },
+          {
+            stepId: 'transaction_cancel',
+            order: 8,
+            title: 'Cancellation & GT Wallet Credit Refund',
+            endpoint: 'POST /transaction/cancel',
+            requirement: 'Cancels refundable test booking and verifies GT Wallet balance refund.'
+          }
+        ];
+
+        const netlifyEnvVars = [
+          {
+            name: 'GLOBALTIX_UAT_BASE_URL',
+            example: 'https://uat-api.globaltix.com/api',
+            stage: 'UAT',
+            ready: Boolean(envStatus?.hasUatBaseUrl)
+          },
+          {
+            name: 'GLOBALTIX_UAT_USERNAME',
+            example: 'your-uat-reseller@gfkholidays.com',
+            stage: 'UAT',
+            ready: Boolean(envStatus?.hasUatCreds)
+          },
+          {
+            name: 'GLOBALTIX_UAT_PASSWORD',
+            example: '(Provided by GlobalTix API Connect)',
+            stage: 'UAT',
+            ready: Boolean(envStatus?.hasUatCreds)
+          },
+          {
+            name: 'GLOBALTIX_API_BASE_URL',
+            example: 'https://api.globaltix.com/api',
+            stage: 'Live',
+            ready: Boolean(envStatus?.hasBaseUrl)
+          },
+          {
+            name: 'GLOBALTIX_USERNAME',
+            example: 'your-live-reseller@gfkholidays.com',
+            stage: 'Live',
+            ready: Boolean(envStatus?.hasUsername)
+          },
+          {
+            name: 'GLOBALTIX_PASSWORD',
+            example: '(Provided after UAT sign-off)',
+            stage: 'Live',
+            ready: Boolean(envStatus?.hasPassword)
+          },
+          {
+            name: 'GLOBALTIX_WEBHOOK_SECRET',
+            example: 'Random 32+ char shared webhook token',
+            stage: 'UAT + Live',
+            ready: Boolean(envStatus?.hasWebhookSecret)
+          }
+        ];
+
+        return (
+          <div className="space-y-6">
+            {/* GlobalTix Onboarding Roadmap + Netlify Functions Setup */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-6 bg-white border border-zinc-200 rounded-2xl p-6 space-y-4">
+                <div className="flex items-center gap-2 pb-3 border-b border-zinc-200">
+                  <Rocket className="w-4 h-4 text-zinc-800" />
+                  <h3 className="text-sm font-extrabold text-zinc-950">
+                    GlobalTix API Connect Onboarding Roadmap
+                  </h3>
+                </div>
+                <ol className="space-y-3 text-xs">
+                  <li className="flex items-start gap-3">
+                    <span className="w-6 h-6 rounded-full bg-zinc-950 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">
+                      1
+                    </span>
+                    <div>
+                      <div className="font-bold text-zinc-950">
+                        Apply for Reseller API Access at apiconnect.globaltix.com
+                      </div>
+                      <p className="text-zinc-600 mt-0.5 leading-relaxed">
+                        Submit your GFK Holidays commercial registration &amp; reseller inquiry to GlobalTix Partner Support (<span className="font-mono">apiconnect@globaltix.com</span>). While waiting, keep <strong>Sandbox Simulator</strong> active to demo storefront bookings and markups.
+                      </p>
+                    </div>
+                  </li>
+                  <li className="flex items-start gap-3">
+                    <span className="w-6 h-6 rounded-full bg-zinc-950 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">
+                      2
+                    </span>
+                    <div>
+                      <div className="font-bold text-zinc-950">
+                        Add UAT Credentials in Netlify Environment Variables
+                      </div>
+                      <p className="text-zinc-600 mt-0.5 leading-relaxed">
+                        In Netlify Dashboard → Site Configuration → Environment Variables, paste the UAT keys listed on the right and redeploy. Your serverless proxy at <span className="font-mono">/api/suppliers/*</span> is already configured in <span className="font-mono">netlify.toml</span>.
+                      </p>
+                    </div>
+                  </li>
+                  <li className="flex items-start gap-3">
+                    <span className="w-6 h-6 rounded-full bg-zinc-950 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">
+                      3
+                    </span>
+                    <div>
+                      <div className="font-bold text-zinc-950">
+                        Switch to UAT / Staging &amp; Pass All 8 Certification Checks
+                      </div>
+                      <p className="text-zinc-600 mt-0.5 leading-relaxed">
+                        Select <strong>UAT / Staging API</strong> in the Connection tab, save, then click <strong>Run All 8 Certification Checks</strong> below. Every passed run is saved in Firestore for GlobalTix UAT sign-off.
+                      </p>
+                    </div>
+                  </li>
+                  <li className="flex items-start gap-3">
+                    <span className="w-6 h-6 rounded-full bg-emerald-700 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">
+                      4
+                    </span>
+                    <div>
+                      <div className="font-bold text-zinc-950">
+                        Receive Production Keys, Fund GT Wallet &amp; Go Live
+                      </div>
+                      <p className="text-zinc-600 mt-0.5 leading-relaxed">
+                        Add <span className="font-mono">GLOBALTIX_USERNAME</span>, <span className="font-mono">GLOBALTIX_PASSWORD</span>, and register your Webhook URL in the GlobalTix portal, then switch mode to <strong>Live Production</strong>.
+                      </p>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+
+              <div className="lg:col-span-6 bg-white border border-zinc-200 rounded-2xl p-6 space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-200">
+                  <div className="flex items-center gap-2">
+                    <Server className="w-4 h-4 text-zinc-800" />
+                    <h3 className="text-sm font-extrabold text-zinc-950">
+                      Netlify Serverless Proxy Environment Variables
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-bold text-emerald-700">
+                    netlify/functions/suppliers.ts ready
+                  </span>
+                </div>
+
+                <div className="divide-y divide-zinc-200 border border-zinc-200 rounded-xl text-xs">
+                  {netlifyEnvVars.map((item) => (
+                    <div
+                      key={item.name}
+                      className="px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-zinc-900">{item.name}</span>
+                          <span className="text-[10px] font-bold text-zinc-500 uppercase">
+                            {item.stage}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-zinc-500 truncate">{item.example}</div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`text-[11px] font-bold ${
+                            item.ready ? 'text-emerald-700' : 'text-zinc-400'
+                          }`}
+                        >
+                          {item.ready ? 'Set' : 'Pending'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(item.name).catch(() => {});
+                            showToast(`Copied ${item.name}`);
+                          }}
+                          className="p-1.5 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-600 cursor-pointer"
+                          title={`Copy ${item.name}`}
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-bold text-zinc-900">Webhook Endpoint for GlobalTix Portal</div>
+                    <div className="font-mono text-[11px] text-zinc-600 truncate">
+                      {webhookReceiverUrl}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(webhookReceiverUrl).catch(() => {});
+                      showToast('Copied Netlify webhook URL.');
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>Copy</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive 8-Step Certification Runner */}
+            <div className="bg-white border border-zinc-200 rounded-2xl overflow-hidden">
+              <div className="p-5 border-b border-zinc-200 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-extrabold text-zinc-950 flex items-center gap-2">
+                    <ClipboardCheck className="w-4 h-4 text-emerald-700" />
+                    <span>
+                      8-Step GlobalTix UAT &amp; Live Certification Suite (
+                      {config.mode === 'live_production'
+                        ? 'Live Production'
+                        : config.mode === 'uat_staging'
+                        ? 'UAT / Staging'
+                        : 'Sandbox Simulator'}
+                      )
+                    </span>
+                  </h3>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Verifies the complete GlobalTix API Connect flow end-to-end and logs audit proofs to Firestore.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  {config.mode === 'live_production' && (
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowLiveCertBooking}
+                        onChange={(e) => setAllowLiveCertBooking(e.target.checked)}
+                        className="accent-amber-700"
+                      />
+                      <span>Allow live test booking (auto-cancelled)</span>
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    disabled={runningCert || runningSingleStep !== null}
+                    onClick={() => handleRunCertification()}
+                    className="px-4 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:bg-zinc-400 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                  >
+                    {runningCert ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Play className="w-4 h-4" />
+                    )}
+                    <span>{runningCert ? 'Running 8 Steps...' : 'Run All 8 Certification Checks'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="divide-y divide-zinc-200">
+                {stepDefs.map((def) => {
+                  const result = latestRun?.steps?.find((s) => s.stepId === def.stepId);
+                  const isRunningThis = runningSingleStep === def.stepId;
+                  return (
+                    <div
+                      key={def.stepId}
+                      className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 text-xs hover:bg-zinc-50/70"
+                    >
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <span className="w-6 h-6 rounded-lg bg-zinc-100 border border-zinc-200 font-mono font-bold text-zinc-700 flex items-center justify-center shrink-0">
+                          {def.order}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-extrabold text-zinc-950">{def.title}</span>
+                            <span className="font-mono text-[11px] text-zinc-500">
+                              {def.endpoint}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-zinc-600 mt-0.5">
+                            {result ? result.summary : def.requirement}
+                          </div>
+                          {result?.detail && (
+                            <div className="text-[11px] text-zinc-500 font-mono mt-0.5 break-all">
+                              {result.detail}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                        {result ? (
+                          <div className="text-right">
+                            <div
+                              className={`font-bold inline-flex items-center gap-1 ${
+                                result.status === 'PASS'
+                                  ? 'text-emerald-700'
+                                  : result.status === 'SKIPPED'
+                                  ? 'text-amber-700'
+                                  : 'text-rose-700'
+                              }`}
+                            >
+                              {result.status === 'PASS' ? (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              ) : result.status === 'SKIPPED' ? (
+                                <Clock className="w-3.5 h-3.5" />
+                              ) : (
+                                <XCircle className="w-3.5 h-3.5" />
+                              )}
+                              <span>{result.status}</span>
+                            </div>
+                            <div className="text-[10px] text-zinc-400">
+                              {result.httpStatus ? `HTTP ${result.httpStatus} · ` : ''}
+                              {result.durationMs}ms
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-zinc-400">Not run yet</span>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={runningCert || runningSingleStep !== null}
+                          onClick={() => handleRunCertification([def.stepId])}
+                          className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-50 text-zinc-800 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isRunningThis ? 'animate-spin' : ''}`} />
+                          <span>Test</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {certRuns.length > 0 && (
+                <div className="px-5 py-3.5 bg-zinc-50 border-t border-zinc-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="font-semibold text-zinc-700">
+                    Saved Certification Runs in Firestore ({certRuns.length}): Latest{' '}
+                    <span className="font-mono text-zinc-950">{certRuns[0].id}</span> ·{' '}
+                    <strong>
+                      {certRuns[0].passedCount}/{certRuns[0].totalCount} passed
+                    </strong>{' '}
+                    ({certRuns[0].mode})
+                  </div>
+                  <div className="text-[11px] text-zinc-500 tabular-nums">
+                    {new Date(certRuns[0].executedAt).toLocaleString()}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

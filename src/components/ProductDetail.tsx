@@ -61,6 +61,7 @@ import {
   resolveEffectiveOptionPrice,
   applyMarkupToLiveNetRate
 } from '../lib/supplierPricing';
+import { apiFetch } from '../lib/csrf';
 import { useCurrencyRate } from '../lib/currency';
 import { resolveCatalogGallery, resolveCatalogPhoto } from '../lib/photoStorage';
 import {
@@ -235,6 +236,76 @@ export default function ProductDetail({
     }>;
   }>({ loading: false, available: true, slots: [] });
 
+  const [liveCalendar, setLiveCalendar] = useState<{
+    loading: boolean;
+    days: Array<{
+      date: string;
+      available: boolean;
+      closedReason?: string;
+      lowestNetMyr: number;
+      dynamicPricingApplied: boolean;
+      rateLabel?: string;
+      totalSpotsLeft: number;
+    }>;
+  }>({ loading: false, days: [] });
+
+  useEffect(() => {
+    if (!isSupplierTicket || !product?.supplierProductId) {
+      setLiveCalendar({ loading: false, days: [] });
+      return;
+    }
+    let cancelled = false;
+    const chosenCat =
+      selectedOption >= 0 && product.ticketCategories?.[selectedOption]
+        ? product.ticketCategories[selectedOption]
+        : product.ticketCategories?.[0];
+    const fallbackNet =
+      Number(chosenCat?.wholesaleNetMyr || product.wholesaleNetMyr || (product.price || 80) * 0.8) || 80;
+    const start = new Date();
+    start.setDate(start.getDate() + 1);
+    const fromDate = start.toISOString().split('T')[0];
+
+    setLiveCalendar((prev) => ({ ...prev, loading: true }));
+    apiFetch('/api/suppliers/availability-calendar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: supplierCfg.mode,
+        supplierProductId: product.supplierProductId,
+        supplierTicketTypeId: chosenCat?.supplierTicketTypeId || product.supplierTicketTypeId,
+        fromDate,
+        days: 14,
+        fallbackNetMyr: fallbackNet
+      })
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        setLiveCalendar({
+          loading: false,
+          days: Array.isArray(data?.days) ? data.days : []
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLiveCalendar({ loading: false, days: [] });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isSupplierTicket,
+    product?.supplierProductId,
+    product?.supplierTicketTypeId,
+    product?.wholesaleNetMyr,
+    product?.price,
+    product?.ticketCategories,
+    selectedOption,
+    supplierCfg.mode
+  ]);
+
   useEffect(() => {
     if (!isSupplierTicket || !travelDate || !product?.supplierProductId) {
       setLiveSupplierAvail({ loading: false, available: true, slots: [] });
@@ -249,7 +320,7 @@ export default function ProductDetail({
       Number(chosenCat?.wholesaleNetMyr || product.wholesaleNetMyr || (product.price || 80) * 0.8) || 80;
 
     setLiveSupplierAvail((prev) => ({ ...prev, loading: true, reason: undefined }));
-    fetch('/api/suppliers/availability', {
+    apiFetch('/api/suppliers/availability', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1129,6 +1200,78 @@ export default function ProductDetail({
           </select>
         </div>
       </div>
+
+      {/* 14-Day GlobalTix CEA Dynamic Pricing & Availability Calendar Strip */}
+      {isSupplierTicket && (liveCalendar.loading || liveCalendar.days.length > 0) && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-zinc-600 uppercase tracking-wider">
+              14-Day Live Rate Calendar
+            </span>
+            <span className="text-[10px] font-semibold text-zinc-500">
+              {liveCalendar.loading ? 'Loading CEA rates...' : 'Tap a date for instant slot rates'}
+            </span>
+          </div>
+          <div className="flex gap-1.5 overflow-x-auto pb-1.5 -mx-0.5 px-0.5">
+            {liveCalendar.days.map((day) => {
+              const dt = new Date(`${day.date}T00:00:00`);
+              const weekday = Number.isNaN(dt.getTime())
+                ? ''
+                : dt.toLocaleDateString('en-MY', { weekday: 'short' });
+              const dayNum = Number.isNaN(dt.getTime())
+                ? day.date.slice(-2)
+                : dt.toLocaleDateString('en-MY', { day: 'numeric', month: 'short' });
+              const isSelectedDay = travelDate === day.date;
+              const sellingRate =
+                day.available && day.lowestNetMyr > 0
+                  ? applyMarkupToLiveNetRate(day.lowestNetMyr, product, userRole, supplierCfg).sellMyr
+                  : 0;
+
+              return (
+                <button
+                  key={day.date}
+                  type="button"
+                  disabled={!day.available}
+                  onClick={() => {
+                    setTravelDate(day.date);
+                    setAvailabilityChecked(true);
+                  }}
+                  title={
+                    day.available
+                      ? `${day.date} · ${day.rateLabel || 'Standard Rate'} · ${day.totalSpotsLeft} spots`
+                      : day.closedReason || 'Closed / Sold Out'
+                  }
+                  className={`shrink-0 min-w-[78px] px-2.5 py-2 rounded-xl border text-center transition-colors tabular-nums ${
+                    isSelectedDay
+                      ? 'bg-zinc-950 text-white border-zinc-950 cursor-pointer'
+                      : !day.available
+                      ? 'bg-zinc-100 text-zinc-400 border-zinc-200 cursor-not-allowed'
+                      : 'bg-white hover:bg-zinc-50 text-zinc-900 border-zinc-200 hover:border-zinc-400 cursor-pointer'
+                  }`}
+                >
+                  <div className={`text-[10px] font-semibold ${isSelectedDay ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                    {weekday}
+                  </div>
+                  <div className="text-[11px] font-extrabold leading-tight mt-0.5">{dayNum}</div>
+                  <div
+                    className={`text-[10px] font-bold mt-1 ${
+                      !day.available
+                        ? 'text-rose-500'
+                        : isSelectedDay
+                        ? 'text-emerald-300'
+                        : day.dynamicPricingApplied
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    {day.available ? formatPrice(sellingRate) : 'Closed'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Dynamic Time Slot Selector */}
       {travelDate && (

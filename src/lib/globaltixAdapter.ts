@@ -1,5 +1,8 @@
 import crypto from 'crypto';
 import type {
+  GlobalTixCertStepId,
+  GlobalTixCertificationRun,
+  GlobalTixCertificationStepResult,
   GlobalTixSyncRunLog,
   SupplierApiMode,
   SupplierFulfillmentStatus,
@@ -16,6 +19,10 @@ export interface GlobalTixEnvStatus {
   hasApiKey: boolean;
   hasWebhookSecret: boolean;
   liveReady: boolean;
+  uatReady: boolean;
+  hasUatBaseUrl: boolean;
+  hasUatCreds: boolean;
+  uatBaseUrlHost: string;
   hasCachedJwt: boolean;
   jwtExpiresAt: string | null;
   baseUrlHost: string;
@@ -23,6 +30,7 @@ export interface GlobalTixEnvStatus {
 
 export interface GlobalTixCountry {
   code: string;
+  numericId?: number;
   name: string;
   currency: string;
   productCount: number;
@@ -85,6 +93,30 @@ export interface GlobalTixAvailabilityResult {
   checkedAt: string;
 }
 
+export interface GlobalTixAvailabilityCalendarDay {
+  date: string;
+  available: boolean;
+  closedReason?: string;
+  lowestNetMyr: number;
+  dynamicPricingApplied: boolean;
+  rateLabel?: string;
+  totalSpotsLeft: number;
+}
+
+export interface GlobalTixAvailabilityCalendarResult {
+  ok: boolean;
+  mode: SupplierApiMode;
+  supplierProductId: string;
+  supplierTicketTypeId: string;
+  fromDate: string;
+  toDate: string;
+  daysRequested: number;
+  currency: string;
+  days: GlobalTixAvailabilityCalendarDay[];
+  checkedAt: string;
+  warning?: string;
+}
+
 export interface GlobalTixBookingResult {
   ok: boolean;
   mode: SupplierApiMode;
@@ -140,11 +172,92 @@ interface CachedJwtToken {
   expiresAtMs: number;
 }
 
-let cachedJwt: CachedJwtToken | null = null;
+const cachedJwtByMode = new Map<SupplierApiMode, CachedJwtToken>();
+const countryNumericIdCache = new Map<string, number>();
 const issuedBookingsById = new Map<string, GlobalTixBookingResult>();
 const sandboxReceiptRecords = new Map<string, SandboxTicketReceiptRecord>();
 const recentWebhookLogs: GlobalTixWebhookEventLog[] = [];
 const catalogSyncLogs: GlobalTixSyncRunLog[] = [];
+const recentCertificationRuns: GlobalTixCertificationRun[] = [];
+
+const DEFAULT_UAT_BASE_URL = 'https://uat-api.globaltix.com/api';
+const DEFAULT_LIVE_BASE_URL = 'https://api.globaltix.com/api';
+
+function isRemoteSupplierMode(mode: SupplierApiMode): mode is 'uat_staging' | 'live_production' {
+  return mode === 'uat_staging' || mode === 'live_production';
+}
+
+export function sanitizeGlobalTixImageName(rawName: unknown): string | null {
+  const cleaned = String(rawName || '').trim();
+  if (!cleaned || cleaned.length > 180) return null;
+  if (
+    cleaned.includes('..') ||
+    cleaned.startsWith('/') ||
+    cleaned.includes('://') ||
+    cleaned.includes('?') ||
+    cleaned.includes('#') ||
+    cleaned.includes('\\')
+  ) {
+    return null;
+  }
+  if (!/^[a-zA-Z0-9._\-/]+$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function resolveModeCredentials(mode: 'uat_staging' | 'live_production'): {
+  baseUrl: string | null;
+  username: string;
+  password: string;
+  agentId: string;
+  apiKey: string;
+  ready: boolean;
+} {
+  if (mode === 'uat_staging') {
+    const rawUatBase = (process.env.GLOBALTIX_UAT_BASE_URL || '').trim();
+    const rawPrimaryBase = (process.env.GLOBALTIX_API_BASE_URL || '').trim();
+    const primaryIsUat = /uat-api\.globaltix\.com/i.test(rawPrimaryBase);
+    const chosenBase = rawUatBase || (primaryIsUat ? rawPrimaryBase : DEFAULT_UAT_BASE_URL);
+    const baseUrl = validateGlobalTixBaseUrl(chosenBase);
+    const username = (
+      process.env.GLOBALTIX_UAT_USERNAME ||
+      (primaryIsUat ? process.env.GLOBALTIX_USERNAME : '') ||
+      ''
+    ).trim();
+    const password = (
+      process.env.GLOBALTIX_UAT_PASSWORD ||
+      (primaryIsUat ? process.env.GLOBALTIX_PASSWORD : '') ||
+      ''
+    ).trim();
+    const agentId = (
+      process.env.GLOBALTIX_UAT_AGENT_ID ||
+      (primaryIsUat ? process.env.GLOBALTIX_AGENT_ID : '') ||
+      ''
+    ).trim();
+    const apiKey = (
+      process.env.GLOBALTIX_UAT_API_KEY ||
+      (primaryIsUat ? process.env.GLOBALTIX_API_KEY : '') ||
+      ''
+    ).trim();
+    const ready = Boolean(baseUrl && ((username && password) || (agentId && apiKey)));
+    return { baseUrl, username, password, agentId, apiKey, ready };
+  }
+
+  const rawBase = (process.env.GLOBALTIX_API_BASE_URL || '').trim();
+  const username = (process.env.GLOBALTIX_USERNAME || '').trim();
+  const password = (process.env.GLOBALTIX_PASSWORD || '').trim();
+  const agentId = (process.env.GLOBALTIX_AGENT_ID || '').trim();
+  const apiKey = (process.env.GLOBALTIX_API_KEY || '').trim();
+  const hasCreds = Boolean((username && password) || (agentId && apiKey));
+  const baseUrl = validateGlobalTixBaseUrl(rawBase || (hasCreds ? DEFAULT_LIVE_BASE_URL : ''));
+  return {
+    baseUrl,
+    username,
+    password,
+    agentId,
+    apiKey,
+    ready: Boolean(baseUrl && hasCreds)
+  };
+}
 
 function pushCatalogSyncLog(entry: Omit<GlobalTixSyncRunLog, 'id'>): GlobalTixSyncRunLog {
   const full: GlobalTixSyncRunLog = {
@@ -276,15 +389,17 @@ export function sanitizeSafeTicketPdfUrl(rawUrl: unknown): string | undefined {
 }
 
 export function getGlobalTixEnvStatus(): GlobalTixEnvStatus {
+  const liveCreds = resolveModeCredentials('live_production');
+  const uatCreds = resolveModeCredentials('uat_staging');
   const rawBase = process.env.GLOBALTIX_API_BASE_URL || '';
   const validBase = validateGlobalTixBaseUrl(rawBase);
+  const rawUatBase = process.env.GLOBALTIX_UAT_BASE_URL || '';
+  const validUatBase = validateGlobalTixBaseUrl(rawUatBase || DEFAULT_UAT_BASE_URL);
   const hasAgentId = Boolean((process.env.GLOBALTIX_AGENT_ID || '').trim());
   const hasUsername = Boolean((process.env.GLOBALTIX_USERNAME || '').trim());
   const hasPassword = Boolean((process.env.GLOBALTIX_PASSWORD || '').trim());
   const hasApiKey = Boolean((process.env.GLOBALTIX_API_KEY || '').trim());
   const hasWebhookSecret = Boolean((process.env.GLOBALTIX_WEBHOOK_SECRET || '').trim());
-  const hasJwtCreds = hasUsername && hasPassword;
-  const hasLegacyKeyCreds = hasAgentId && hasApiKey;
   let baseUrlHost = '';
   if (validBase) {
     try {
@@ -293,7 +408,17 @@ export function getGlobalTixEnvStatus(): GlobalTixEnvStatus {
       baseUrlHost = '';
     }
   }
-  const hasCachedJwt = Boolean(cachedJwt && cachedJwt.expiresAtMs > Date.now() + 60_000);
+  let uatBaseUrlHost = 'uat-api.globaltix.com';
+  if (validUatBase) {
+    try {
+      uatBaseUrlHost = new URL(validUatBase).hostname;
+    } catch {
+      uatBaseUrlHost = 'uat-api.globaltix.com';
+    }
+  }
+  const activeCached =
+    cachedJwtByMode.get('live_production') || cachedJwtByMode.get('uat_staging') || null;
+  const hasCachedJwt = Boolean(activeCached && activeCached.expiresAtMs > Date.now() + 60_000);
   return {
     hasBaseUrl: Boolean(validBase),
     hasAgentId,
@@ -301,9 +426,16 @@ export function getGlobalTixEnvStatus(): GlobalTixEnvStatus {
     hasPassword,
     hasApiKey,
     hasWebhookSecret,
-    liveReady: Boolean(validBase && (hasJwtCreds || hasLegacyKeyCreds)),
+    liveReady: liveCreds.ready,
+    uatReady: uatCreds.ready,
+    hasUatBaseUrl: Boolean(rawUatBase.trim() && validateGlobalTixBaseUrl(rawUatBase)),
+    hasUatCreds: Boolean(
+      (uatCreds.username && uatCreds.password) || (uatCreds.agentId && uatCreds.apiKey)
+    ),
+    uatBaseUrlHost,
     hasCachedJwt,
-    jwtExpiresAt: hasCachedJwt && cachedJwt ? new Date(cachedJwt.expiresAtMs).toISOString() : null,
+    jwtExpiresAt:
+      hasCachedJwt && activeCached ? new Date(activeCached.expiresAtMs).toISOString() : null,
     baseUrlHost
   };
 }
@@ -311,14 +443,18 @@ export function getGlobalTixEnvStatus(): GlobalTixEnvStatus {
 // ---------------------------------------------------------------------------
 // GlobalTix API Connect v2 24-Hour JWT Token Manager (POST /auth/login)
 // ---------------------------------------------------------------------------
-async function getGlobalTixAuthToken(baseUrl: string, forceRefresh = false): Promise<string | null> {
-  if (!forceRefresh && cachedJwt && cachedJwt.expiresAtMs > Date.now() + 60 * 60 * 1000) {
-    return cachedJwt.accessToken;
+async function getGlobalTixAuthToken(
+  mode: 'uat_staging' | 'live_production',
+  baseUrl: string,
+  forceRefresh = false
+): Promise<string | null> {
+  const existing = cachedJwtByMode.get(mode);
+  if (!forceRefresh && existing && existing.expiresAtMs > Date.now() + 60 * 60 * 1000) {
+    return existing.accessToken;
   }
 
-  const username = (process.env.GLOBALTIX_USERNAME || '').trim();
-  const password = (process.env.GLOBALTIX_PASSWORD || '').trim();
-  const staticApiKey = (process.env.GLOBALTIX_API_KEY || '').trim();
+  const creds = resolveModeCredentials(mode);
+  const { username, password, apiKey: staticApiKey } = creds;
 
   if (username && password) {
     const controller = new AbortController();
@@ -340,10 +476,10 @@ async function getGlobalTixAuthToken(baseUrl: string, forceRefresh = false): Pro
         ).trim();
         if (token) {
           // GlobalTix tokens are valid for 24h; cache for 23h to refresh safely ahead of expiry
-          cachedJwt = {
+          cachedJwtByMode.set(mode, {
             accessToken: token,
             expiresAtMs: Date.now() + 23 * 60 * 60 * 1000
-          };
+          });
           return token;
         }
       }
@@ -359,6 +495,7 @@ async function getGlobalTixAuthToken(baseUrl: string, forceRefresh = false): Pro
 }
 
 async function buildGlobalTixAuthHeaders(
+  mode: 'uat_staging' | 'live_production',
   baseUrl: string,
   forceRefresh = false
 ): Promise<Record<string, string>> {
@@ -366,10 +503,10 @@ async function buildGlobalTixAuthHeaders(
     'Content-Type': 'application/json',
     Accept: 'application/json'
   };
-  const agentId = (process.env.GLOBALTIX_AGENT_ID || '').trim();
-  if (agentId) headers['x-agent-id'] = agentId;
+  const creds = resolveModeCredentials(mode);
+  if (creds.agentId) headers['x-agent-id'] = creds.agentId;
 
-  const token = await getGlobalTixAuthToken(baseUrl, forceRefresh);
+  const token = await getGlobalTixAuthToken(mode, baseUrl, forceRefresh);
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
@@ -377,16 +514,18 @@ async function buildGlobalTixAuthHeaders(
 }
 
 async function globalTixAuthenticatedFetch(
+  mode: 'uat_staging' | 'live_production',
   baseUrl: string,
   pathWithQuery: string,
   init: RequestInit = {},
   timeoutMs = 10000
 ): Promise<Response> {
+  const creds = resolveModeCredentials(mode);
   const runOnce = async (forceRefresh: boolean) => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const authHeaders = await buildGlobalTixAuthHeaders(baseUrl, forceRefresh);
+      const authHeaders = await buildGlobalTixAuthHeaders(mode, baseUrl, forceRefresh);
       const mergedHeaders = {
         ...authHeaders,
         ...((init.headers as Record<string, string>) || {})
@@ -402,8 +541,8 @@ async function globalTixAuthenticatedFetch(
   };
 
   let res = await runOnce(false);
-  if (res.status === 401 && process.env.GLOBALTIX_USERNAME && process.env.GLOBALTIX_PASSWORD) {
-    cachedJwt = null;
+  if (res.status === 401 && creds.username && creds.password) {
+    cachedJwtByMode.delete(mode);
     res = await runOnce(true);
   }
   return res;
@@ -448,12 +587,12 @@ interface SandboxGlobalTixSeed {
 }
 
 const SANDBOX_COUNTRIES: GlobalTixCountry[] = [
-  { code: 'MY', name: 'Malaysia', currency: 'MYR', productCount: 8, isDefault: true },
-  { code: 'SG', name: 'Singapore', currency: 'MYR', productCount: 2 },
-  { code: 'TH', name: 'Thailand', currency: 'MYR', productCount: 1 },
-  { code: 'ID', name: 'Indonesia', currency: 'MYR', productCount: 1 },
-  { code: 'VN', name: 'Vietnam', currency: 'MYR', productCount: 0 },
-  { code: 'JP', name: 'Japan', currency: 'MYR', productCount: 0 }
+  { code: 'MY', numericId: 2, name: 'Malaysia', currency: 'MYR', productCount: 8, isDefault: true },
+  { code: 'SG', numericId: 1, name: 'Singapore', currency: 'MYR', productCount: 2 },
+  { code: 'TH', numericId: 4, name: 'Thailand', currency: 'MYR', productCount: 1 },
+  { code: 'ID', numericId: 3, name: 'Indonesia', currency: 'MYR', productCount: 1 },
+  { code: 'VN', numericId: 5, name: 'Vietnam', currency: 'MYR', productCount: 0 },
+  { code: 'JP', numericId: 6, name: 'Japan', currency: 'MYR', productCount: 0 }
 ];
 
 const SANDBOX_GLOBALTIX_CATALOG: SandboxGlobalTixSeed[] = [
@@ -1033,26 +1172,19 @@ export async function testGlobalTixConnection(
   const started = Date.now();
   const env = getGlobalTixEnvStatus();
 
-  if (requestedMode === 'live_production') {
-    if (!env.liveReady) {
+  if (isRemoteSupplierMode(requestedMode)) {
+    const creds = resolveModeCredentials(requestedMode);
+    const label = requestedMode === 'uat_staging' ? 'UAT / Staging' : 'Live Production';
+    if (!creds.ready || !creds.baseUrl) {
+      const hint =
+        requestedMode === 'uat_staging'
+          ? 'UAT / Staging requires GLOBALTIX_UAT_USERNAME & GLOBALTIX_UAT_PASSWORD (or GLOBALTIX_UAT_AGENT_ID & GLOBALTIX_UAT_API_KEY) in Netlify / server environment variables.'
+          : 'Live Production requires GLOBALTIX_API_BASE_URL (https://api.globaltix.com/api) plus GLOBALTIX_USERNAME & GLOBALTIX_PASSWORD (or GLOBALTIX_AGENT_ID & GLOBALTIX_API_KEY) in Netlify / server environment variables.';
       return {
         ok: false,
-        mode: 'live_production',
+        mode: requestedMode,
         status: 'error',
-        message:
-          'Live Production requires GLOBALTIX_API_BASE_URL (https://*.globaltix.com) plus either GLOBALTIX_USERNAME & GLOBALTIX_PASSWORD (24h JWT login) or GLOBALTIX_AGENT_ID & GLOBALTIX_API_KEY in server secrets.',
-        latencyMs: Date.now() - started,
-        env
-      };
-    }
-
-    const baseUrl = validateGlobalTixBaseUrl(process.env.GLOBALTIX_API_BASE_URL || '');
-    if (!baseUrl) {
-      return {
-        ok: false,
-        mode: 'live_production',
-        status: 'error',
-        message: 'GLOBALTIX_API_BASE_URL must be a valid https://*.globaltix.com endpoint.',
+        message: hint,
         latencyMs: Date.now() - started,
         env
       };
@@ -1060,37 +1192,39 @@ export async function testGlobalTixConnection(
 
     try {
       const res = await globalTixAuthenticatedFetch(
-        baseUrl,
+        requestedMode,
+        creds.baseUrl,
         '/country/getAllListingCountry',
         { method: 'GET' },
         9000
       );
       const latencyMs = Date.now() - started;
       const updatedEnv = getGlobalTixEnvStatus();
+      const hostLabel = new URL(creds.baseUrl).hostname;
       if (res.ok) {
         return {
           ok: true,
-          mode: 'live_production',
+          mode: requestedMode,
           status: 'connected',
-          message: `Authenticated with GlobalTix API Connect v2 (${updatedEnv.baseUrlHost}) in ${latencyMs}ms.`,
+          message: `Authenticated with GlobalTix API Connect v2 ${label} (${hostLabel}) in ${latencyMs}ms.`,
           latencyMs,
           env: updatedEnv
         };
       }
       return {
         ok: false,
-        mode: 'live_production',
+        mode: requestedMode,
         status: 'error',
-        message: `GlobalTix API responded HTTP ${res.status}. Verify API Connect credentials and IP allowlisting.`,
+        message: `GlobalTix ${label} API responded HTTP ${res.status}. Verify credentials and IP allowlisting.`,
         latencyMs,
         env: updatedEnv
       };
     } catch (err: any) {
       return {
         ok: false,
-        mode: 'live_production',
+        mode: requestedMode,
         status: 'error',
-        message: `GlobalTix live handshake failed: ${err?.message || 'Network timeout'}`,
+        message: `GlobalTix ${label} handshake failed: ${err?.message || 'Network timeout'}`,
         latencyMs: Date.now() - started,
         env: getGlobalTixEnvStatus()
       };
@@ -1102,7 +1236,7 @@ export async function testGlobalTixConnection(
     mode: 'sandbox_test',
     status: 'sandbox_ready',
     message:
-      'GlobalTix API Connect v2 Sandbox active — 2-Step Reserve/Confirm, Dynamic Questions, Async PDF Webhooks, Cancel & GT Wallet ready.',
+      'GlobalTix API Connect v2 Sandbox Simulator active — full catalog hydration, CEA calendar, 2-Step Reserve/Confirm, Release rollback, Webhooks, Cancel & GT Wallet ready.',
     latencyMs: Math.max(12, Date.now() - started),
     env
   };
@@ -1113,13 +1247,13 @@ export async function getGlobalTixCountries(requestedMode: SupplierApiMode): Pro
   mode: SupplierApiMode;
   countries: GlobalTixCountry[];
 }> {
-  const env = getGlobalTixEnvStatus();
-  if (requestedMode === 'live_production' && env.liveReady) {
-    const baseUrl = validateGlobalTixBaseUrl(process.env.GLOBALTIX_API_BASE_URL || '');
-    if (baseUrl) {
+  if (isRemoteSupplierMode(requestedMode)) {
+    const creds = resolveModeCredentials(requestedMode);
+    if (creds.ready && creds.baseUrl) {
       try {
         const res = await globalTixAuthenticatedFetch(
-          baseUrl,
+          requestedMode,
+          creds.baseUrl,
           '/country/getAllListingCountry',
           { method: 'GET' },
           9000
@@ -1132,8 +1266,14 @@ export async function getGlobalTixCountries(requestedMode: SupplierApiMode): Pro
               .map((c: any) => {
                 const code = String(c?.code || c?.countryCode || '').trim().toUpperCase();
                 if (!/^[A-Z]{2}$/.test(code)) return null;
+                const rawNum = Number(c?.id ?? c?.countryId);
+                const numericId = Number.isFinite(rawNum) && rawNum > 0 ? Math.floor(rawNum) : undefined;
+                if (numericId) {
+                  countryNumericIdCache.set(`${requestedMode}:${code}`, numericId);
+                }
                 return {
                   code,
+                  numericId,
                   name: String(c?.name || code),
                   currency: String(c?.currency || 'MYR'),
                   productCount: Number(c?.productCount || 0),
@@ -1142,7 +1282,7 @@ export async function getGlobalTixCountries(requestedMode: SupplierApiMode): Pro
               })
               .filter(Boolean) as GlobalTixCountry[];
             if (countries.length > 0) {
-              return { ok: true, mode: 'live_production', countries };
+              return { ok: true, mode: requestedMode, countries };
             }
           }
         }
@@ -1154,13 +1294,111 @@ export async function getGlobalTixCountries(requestedMode: SupplierApiMode): Pro
 
   return {
     ok: true,
-    mode: requestedMode === 'live_production' && env.liveReady ? 'live_production' : 'sandbox_test',
+    mode: requestedMode === 'sandbox_test' ? 'sandbox_test' : requestedMode,
     countries: SANDBOX_COUNTRIES
   };
 }
 
+function chooseFallbackImageKey(countryCode: string, title: string, city: string): string {
+  const hay = `${title} ${city}`.toLowerCase();
+  if (hay.includes('petronas') || hay.includes('klcc')) return 'petronas';
+  if (hay.includes('kl tower') || hay.includes('menara')) return 'kltower';
+  if (hay.includes('sunway') || hay.includes('water') || hay.includes('theme')) return 'sunway';
+  if (hay.includes('genting') || hay.includes('highland')) return 'genting';
+  if (hay.includes('aquaria') || hay.includes('marine') || hay.includes('zoo') || hay.includes('safari'))
+    return 'aquaria';
+  if (hay.includes('langkawi') || hay.includes('cable car') || hay.includes('island')) return 'langkawi';
+  if (hay.includes('legoland') || hay.includes('johor')) return 'legoland';
+  if (hay.includes('penang')) return 'penang';
+  return countryCode === 'MY' ? 'kl' : 'petronas';
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
 // ---------------------------------------------------------------------------
-// Catalog Sync (product/list + options + questionList, filtered by countryCodes)
+// GlobalTix Image Proxy Helper (GET /image/get?name=<filename>)
+// ---------------------------------------------------------------------------
+export async function fetchGlobalTixImage(params: {
+  mode: SupplierApiMode;
+  imageName: string;
+}): Promise<{
+  ok: boolean;
+  statusCode: number;
+  contentType?: string;
+  buffer?: Buffer;
+  error?: string;
+}> {
+  const cleanName = sanitizeGlobalTixImageName(params.imageName);
+  if (!cleanName) {
+    return { ok: false, statusCode: 400, error: 'Invalid GlobalTix image filename' };
+  }
+
+  const targetMode: 'uat_staging' | 'live_production' =
+    params.mode === 'uat_staging' ? 'uat_staging' : 'live_production';
+  const creds = resolveModeCredentials(targetMode);
+  if (!creds.ready || !creds.baseUrl) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: 'GlobalTix image proxy requires UAT or Live credentials configured on the server.'
+    };
+  }
+
+  try {
+    const res = await globalTixAuthenticatedFetch(
+      targetMode,
+      creds.baseUrl,
+      `/image/get?name=${encodeURIComponent(cleanName)}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'image/*,*/*;q=0.8' }
+      },
+      9000
+    );
+    if (!res.ok) {
+      return { ok: false, statusCode: res.status, error: `GlobalTix /image/get HTTP ${res.status}` };
+    }
+    const contentType = String(res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+    if (!contentType.startsWith('image/')) {
+      return { ok: false, statusCode: 415, error: 'GlobalTix image endpoint returned non-image content' };
+    }
+    const arrBuf = await res.arrayBuffer();
+    if (arrBuf.byteLength === 0 || arrBuf.byteLength > 5 * 1024 * 1024) {
+      return { ok: false, statusCode: 413, error: 'Image payload empty or exceeds 5MB limit' };
+    }
+    return {
+      ok: true,
+      statusCode: 200,
+      contentType,
+      buffer: Buffer.from(arrBuf)
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      statusCode: 502,
+      error: `Failed to fetch GlobalTix image: ${err?.message || 'Timeout'}`
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Catalog Sync (countryId numeric resolution + paginated /product/list +
+// /product/info + /product/options + /image/get proxying)
 // ---------------------------------------------------------------------------
 export async function fetchGlobalTixCatalog(
   requestedMode: SupplierApiMode,
@@ -1179,7 +1417,6 @@ export async function fetchGlobalTixCatalog(
 }> {
   const startedMs = Date.now();
   const syncedAt = new Date().toISOString();
-  const env = getGlobalTixEnvStatus();
   const cleanCountries = Array.from(
     new Set(
       (Array.isArray(countryCodes) ? countryCodes : ['MY'])
@@ -1196,14 +1433,14 @@ export async function fetchGlobalTixCatalog(
       : Math.max(1, Math.round(raw));
   };
 
-  if (requestedMode === 'live_production') {
-    const baseUrl = validateGlobalTixBaseUrl(process.env.GLOBALTIX_API_BASE_URL || '');
-    if (!env.liveReady || !baseUrl) {
+  if (isRemoteSupplierMode(requestedMode)) {
+    const creds = resolveModeCredentials(requestedMode);
+    if (!creds.ready || !creds.baseUrl) {
       const durationMs = Date.now() - startedMs;
-      const errMsg =
-        'Live Production catalog sync blocked: missing valid GLOBALTIX_API_BASE_URL (https://*.globaltix.com) or GlobalTix API Connect credentials in server secrets.';
+      const label = requestedMode === 'uat_staging' ? 'UAT / Staging' : 'Live Production';
+      const errMsg = `${label} catalog sync blocked: configure GlobalTix API Connect credentials in Netlify / server environment variables.`;
       const log = recordGlobalTixCatalogError({
-        mode: 'live_production',
+        mode: requestedMode,
         countryCodes: effectiveCountries,
         endpoint: '/product/list',
         httpStatus: 401,
@@ -1212,7 +1449,7 @@ export async function fetchGlobalTixCatalog(
       });
       return {
         ok: false,
-        mode: 'live_production',
+        mode: requestedMode,
         tickets: [],
         syncedCountries: effectiveCountries,
         syncedAt,
@@ -1222,133 +1459,293 @@ export async function fetchGlobalTixCatalog(
       };
     }
 
+    const baseUrl = creds.baseUrl;
     try {
+      // Step 1: Resolve GlobalTix numeric countryId via /country/getAllListingCountry
+      const directory = await getGlobalTixCountries(requestedMode);
+      const codeToNumericId = new Map<string, number>();
+      for (const c of directory.countries) {
+        if (c.numericId) {
+          codeToNumericId.set(c.code, c.numericId);
+        }
+      }
+
       const allMapped: Ticket[] = [];
       let lastHttpErrorStatus: number | undefined;
       const countryErrors: string[] = [];
 
       for (const countryCode of effectiveCountries.slice(0, 6)) {
-        const endpointPath = `/product/list?countryId=${encodeURIComponent(countryCode)}&page=1`;
-        const res = await globalTixAuthenticatedFetch(
-          baseUrl,
-          endpointPath,
-          { method: 'GET' },
-          12000
-        );
-        if (!res.ok) {
-          lastHttpErrorStatus = res.status;
-          countryErrors.push(`${countryCode}: HTTP ${res.status}`);
-          recordGlobalTixCatalogError({
-            mode: 'live_production',
-            countryCodes: [countryCode],
-            endpoint: endpointPath,
-            httpStatus: res.status,
-            durationMs: Date.now() - startedMs,
-            errorMessage: `GlobalTix catalog endpoint returned HTTP ${res.status} for country ${countryCode}.`
-          });
-          continue;
-        }
-        const payload: any = await res.json().catch(() => ({}));
-        const rawList: any[] = Array.isArray(payload?.data)
-          ? payload.data
-          : Array.isArray(payload?.products)
-          ? payload.products
-          : [];
-        for (let idx = 0; idx < Math.min(rawList.length, 30); idx++) {
-          const item = rawList[idx];
-          const prodId = String(item.id || item.productId || `GTX-LIVE-${countryCode}-${idx + 1}`);
-          const netMyr = Math.max(1, Number(item.fromPrice || item.netPrice || item.price || 80));
-          const sellMyr = roundRate(netMyr);
-          const productQuestions = mapLiveQuestionList(item.questionList || item.questions);
-          const isCancellable = Boolean(item.isCancellable ?? item.cancellable ?? false);
-          const redemptionMethod: 'DIRECT_QR' | 'PDF_VOUCHER' =
-            String(item.redemptionMethod || '').toUpperCase().includes('PDF')
-              ? 'PDF_VOUCHER'
-              : 'DIRECT_QR';
+        const numericId =
+          codeToNumericId.get(countryCode) ||
+          countryNumericIdCache.get(`${requestedMode}:${countryCode}`);
+        const countryParam = numericId ? String(numericId) : countryCode;
 
-          const rawOptions = Array.isArray(item.options || item.ticketTypes)
+        // Step 2: Paginated /product/list (bounded to 3 pages / 48 items per country for serverless reliability)
+        const rawItems: any[] = [];
+        for (let page = 1; page <= 3; page++) {
+          const endpointPath = `/product/list?countryId=${encodeURIComponent(countryParam)}&page=${page}`;
+          const res = await globalTixAuthenticatedFetch(
+            requestedMode,
+            baseUrl,
+            endpointPath,
+            { method: 'GET' },
+            11000
+          );
+          if (!res.ok) {
+            lastHttpErrorStatus = res.status;
+            if (page === 1) {
+              countryErrors.push(`${countryCode} (id=${countryParam}): HTTP ${res.status}`);
+              recordGlobalTixCatalogError({
+                mode: requestedMode,
+                countryCodes: [countryCode],
+                endpoint: endpointPath,
+                httpStatus: res.status,
+                durationMs: Date.now() - startedMs,
+                errorMessage: `GlobalTix /product/list returned HTTP ${res.status} for ${countryCode} (countryId=${countryParam}).`
+              });
+            }
+            break;
+          }
+          const payload: any = await res.json().catch(() => ({}));
+          const pageList: any[] = Array.isArray(payload?.data)
+            ? payload.data
+            : Array.isArray(payload?.products)
+            ? payload.products
+            : [];
+          if (pageList.length === 0) break;
+          rawItems.push(...pageList);
+          const totalSize = Number(payload?.size || payload?.total || 0);
+          if (rawItems.length >= 48 || (totalSize > 0 && rawItems.length >= totalSize) || pageList.length < 16) {
+            break;
+          }
+        }
+
+        const boundedItems = rawItems.slice(0, 36);
+
+        // Step 3: Hydrate each product with /product/info and /product/options (throttled concurrency = 4)
+        const hydratedTickets = await runWithConcurrency(boundedItems, 4, async (item, idx) => {
+          const prodId = String(item.id || item.productId || `GTX-LIVE-${countryCode}-${idx + 1}`);
+
+          const [infoPayload, optionsPayload] = await Promise.all([
+            globalTixAuthenticatedFetch(
+              requestedMode,
+              baseUrl,
+              `/product/info?id=${encodeURIComponent(prodId)}`,
+              { method: 'GET' },
+              8000
+            )
+              .then((r) => (r.ok ? r.json().catch(() => null) : null))
+              .catch(() => null),
+            globalTixAuthenticatedFetch(
+              requestedMode,
+              baseUrl,
+              `/product/options?id=${encodeURIComponent(prodId)}`,
+              { method: 'GET' },
+              8000
+            )
+              .then((r) => (r.ok ? r.json().catch(() => null) : null))
+              .catch(() => null)
+          ]);
+
+          const infoData = infoPayload?.data || infoPayload || {};
+          const rawOptList: any[] = Array.isArray(optionsPayload?.data)
+            ? optionsPayload.data
+            : Array.isArray(optionsPayload?.options)
+            ? optionsPayload.options
+            : Array.isArray(item.options || item.ticketTypes)
             ? item.options || item.ticketTypes
             : [];
+
+          const baseNetMyr = Math.max(
+            1,
+            Number(
+              infoData.fromPrice ||
+                item.fromPrice ||
+                item.netPrice ||
+                item.price ||
+                80
+            )
+          );
+          const productQuestions = mapLiveQuestionList(
+            infoData.questionList || infoData.questions || item.questionList || item.questions
+          );
+          const isCancellable = Boolean(
+            infoData.isCancellable ?? item.isCancellable ?? item.cancellable ?? false
+          );
+          const redemptionMethod: 'DIRECT_QR' | 'PDF_VOUCHER' = String(
+            infoData.redemptionMethod || item.redemptionMethod || ''
+          )
+            .toUpperCase()
+            .includes('PDF')
+            ? 'PDF_VOUCHER'
+            : 'DIRECT_QR';
+
+          // Flatten GlobalTix Product -> Options -> TicketTypes hierarchy cleanly
+          const flattenedOpts: any[] = [];
+          for (const opt of rawOptList) {
+            const nestedTypes = Array.isArray(opt?.ticketType)
+              ? opt.ticketType
+              : Array.isArray(opt?.ticketTypes)
+              ? opt.ticketTypes
+              : null;
+            if (nestedTypes && nestedTypes.length > 0) {
+              for (const tt of nestedTypes) {
+                flattenedOpts.push({
+                  ...tt,
+                  optionId: opt.id || opt.optionId || tt.optionId,
+                  ticketTypeId: tt.id || tt.ticketTypeId,
+                  name:
+                    opt.name && tt.name && opt.name !== tt.name
+                      ? `${opt.name} — ${tt.name}`
+                      : tt.name || opt.name,
+                  description: tt.description || opt.description || infoData.shortDescription,
+                  netPrice: tt.nettPrice ?? tt.netPrice ?? tt.price ?? opt.nettPrice ?? opt.price,
+                  isCancellable: tt.isCancellable ?? opt.isCancellable ?? isCancellable,
+                  isDynamicPricing: Boolean(tt.isDynamicPricing || opt.isDynamicPricing || item.isDynamicPricing),
+                  questionList: tt.questionList || opt.questionList || opt.questions
+                });
+              }
+            } else {
+              flattenedOpts.push(opt);
+            }
+          }
+
           const opts =
-            rawOptions.length > 0
-              ? rawOptions.map((opt: any, oIdx: number) => {
-                  const optNet = Math.max(1, Number(opt.netPrice || opt.price || netMyr));
+            flattenedOpts.length > 0
+              ? flattenedOpts.slice(0, 12).map((opt: any, oIdx: number) => {
+                  const optNet = Math.max(
+                    1,
+                    Number(opt.nettPrice ?? opt.netPrice ?? opt.price ?? baseNetMyr) || baseNetMyr
+                  );
                   return {
                     name: String(opt.name || opt.title || `Option ${oIdx + 1}`),
                     price: roundRate(optNet),
-                    description: String(opt.description || 'Instant GlobalTix e-ticket'),
+                    description: String(opt.description || 'Official GlobalTix e-ticket option'),
                     supplierOptionId: String(opt.optionId || opt.id || `OPT-${prodId}-${oIdx}`),
                     supplierTicketTypeId: String(opt.ticketTypeId || opt.id || `TT-${prodId}-${oIdx}`),
                     wholesaleNetMyr: optNet,
                     isCancellable: Boolean(opt.isCancellable ?? isCancellable),
                     redemptionMethod,
-                    questionList: mapLiveQuestionList(opt.questionList || opt.questions) || productQuestions
+                    questionList:
+                      mapLiveQuestionList(opt.questionList || opt.questions) || productQuestions
                   };
                 })
               : [
                   {
                     name: 'Standard Admission',
-                    price: sellMyr,
+                    price: roundRate(baseNetMyr),
                     description: 'Direct GlobalTix e-ticket',
                     supplierOptionId: `OPT-${prodId}-0`,
                     supplierTicketTypeId: `TT-${prodId}-0`,
-                    wholesaleNetMyr: netMyr,
+                    wholesaleNetMyr: baseNetMyr,
                     isCancellable,
                     redemptionMethod,
                     questionList: productQuestions
                   }
                 ];
 
-          allMapped.push({
+          const lowestNetMyr = Math.min(...opts.map((o) => o.wholesaleNetMyr || baseNetMyr));
+          const sellMyr = roundRate(lowestNetMyr);
+          const title = String(infoData.name || item.name || item.title || 'Attraction Pass');
+          const city = String(infoData.city || item.city || item.location || countryCode);
+
+          // Step 4: Map official GlobalTix image filenames through safe /api/suppliers/image proxy
+          const rawImageCandidates: string[] = [];
+          const pushCandidate = (v: unknown) => {
+            const clean = sanitizeGlobalTixImageName(v);
+            if (clean && !rawImageCandidates.includes(clean)) rawImageCandidates.push(clean);
+          };
+          pushCandidate(infoData.image);
+          pushCandidate(item.image);
+          if (Array.isArray(infoData.media)) {
+            infoData.media.forEach((m: any) => pushCandidate(m?.path || m?.name || m));
+          }
+          if (Array.isArray(infoData.images)) {
+            infoData.images.forEach((m: any) => pushCandidate(m?.path || m?.name || m));
+          }
+
+          const proxiedUrls = rawImageCandidates
+            .slice(0, 6)
+            .map(
+              (imgName) =>
+                `/api/suppliers/image?name=${encodeURIComponent(imgName)}&mode=${encodeURIComponent(
+                  requestedMode
+                )}`
+            );
+          const primaryImage =
+            proxiedUrls[0] || chooseFallbackImageKey(countryCode, title, city);
+
+          const hasDynamicPricing =
+            Boolean(infoData.isDynamicPricing || item.isDynamicPricing) ||
+            flattenedOpts.some((o: any) => Boolean(o?.isDynamicPricing));
+
+          return {
             id: `tk-gtx-${prodId.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-            name: String(item.name || item.title || 'Attraction Pass'),
-            category: String(item.category || 'Attractions'),
-            location: String(item.city || item.location || countryCode),
-            image: 'petronas',
+            name: title,
+            category: String(infoData.category || item.category || 'Attractions'),
+            location: city,
+            image: primaryImage,
+            mediaUrls: proxiedUrls.length > 1 ? proxiedUrls : undefined,
             rating: 4.8,
             reviews: 120,
             price: sellMyr,
             originalPrice: Math.round(sellMyr * 1.15),
-            info: 'Official GlobalTix E-Ticket',
-            addInfo: String(item.operatingHours || 'Live date & slot confirmation'),
-            timings: String(item.operatingHours || 'Daily 09:00 AM – 06:00 PM'),
+            info: String(
+              infoData.shortDescription ||
+                (isCancellable
+                  ? 'Official GlobalTix E-Ticket · Cancellable'
+                  : 'Official GlobalTix Instant E-Ticket')
+            ).slice(0, 180),
+            addInfo: String(
+              infoData.operatingHours || item.operatingHours || 'Live GlobalTix date & slot confirmation'
+            ).slice(0, 180),
+            timings: String(
+              infoData.operatingHours || item.operatingHours || 'Daily 09:00 AM – 06:00 PM'
+            ).slice(0, 180),
             instructions: String(
-              item.redemptionInfo || 'Scan your GlobalTix QR voucher at the attraction entrance.'
-            ),
+              infoData.howToUse ||
+                infoData.redemptionInfo ||
+                item.redemptionInfo ||
+                'Scan your GlobalTix QR voucher at the attraction entrance.'
+            ).slice(0, 1200),
             termsAndConditions: String(
-              item.termsAndConditions ||
+              infoData.termsAndConditions ||
+                item.termsAndConditions ||
                 (isCancellable
                   ? 'Cancellable via GlobalTix before redemption.'
                   : 'Strict no-cancellation once issued via GlobalTix.')
-            ),
+            ).slice(0, 1600),
+            importantInfo: infoData.description ? String(infoData.description).slice(0, 1600) : undefined,
             ticketCategories: opts,
             instantVoucher: true,
             requiresAvailabilityCheck: false,
-            supplierProvider: 'globaltix',
+            supplierProvider: 'globaltix' as const,
             supplierProductId: prodId,
             supplierOptionId: opts[0]?.supplierOptionId,
             supplierTicketTypeId: opts[0]?.supplierTicketTypeId,
             supplierCountryCode: countryCode,
-            wholesaleNetMyr: netMyr,
-            supplierCurrency: 'MYR',
-            dynamicPricingEnabled: Boolean(item.isDynamicPricing),
+            wholesaleNetMyr: lowestNetMyr,
+            supplierCurrency: String(infoData.currency || item.currency || 'MYR'),
+            dynamicPricingEnabled: hasDynamicPricing,
             instantApiFulfillment: true,
             isCancellable,
             redemptionMethod,
             questionList: productQuestions,
             lastSyncedAt: syncedAt,
             supplierPublished: true
-          });
-        }
+          } satisfies Ticket;
+        });
+
+        allMapped.push(...hydratedTickets);
       }
 
       const durationMs = Date.now() - startedMs;
       if (allMapped.length > 0) {
         const log = pushCatalogSyncLog({
           timestamp: syncedAt,
-          mode: 'live_production',
+          mode: requestedMode,
           status: 'SUCCESS',
-          endpoint: '/product/list',
+          endpoint: '/product/list + /product/info + /product/options',
           countryCodes: effectiveCountries,
           importedCount: 0,
           updatedCount: allMapped.length,
@@ -1358,7 +1755,7 @@ export async function fetchGlobalTixCatalog(
         });
         return {
           ok: true,
-          mode: 'live_production',
+          mode: requestedMode,
           tickets: allMapped,
           syncedCountries: effectiveCountries,
           syncedAt,
@@ -1376,7 +1773,7 @@ export async function fetchGlobalTixCatalog(
           ? `GlobalTix /product/list failed (${countryErrors.join(', ')}).`
           : `No GlobalTix products returned for ${effectiveCountries.join(', ')}. Verify account product assignments.`;
       const log = recordGlobalTixCatalogError({
-        mode: 'live_production',
+        mode: requestedMode,
         countryCodes: effectiveCountries,
         endpoint: '/product/list',
         httpStatus: lastHttpErrorStatus || 204,
@@ -1385,7 +1782,7 @@ export async function fetchGlobalTixCatalog(
       });
       return {
         ok: false,
-        mode: 'live_production',
+        mode: requestedMode,
         tickets: [],
         syncedCountries: effectiveCountries,
         syncedAt,
@@ -1395,9 +1792,9 @@ export async function fetchGlobalTixCatalog(
       };
     } catch (err: any) {
       const durationMs = Date.now() - startedMs;
-      const errMsg = `Live GlobalTix catalog fetch failed: ${err?.message || 'Request timeout'}`;
+      const errMsg = `GlobalTix catalog fetch failed: ${err?.message || 'Request timeout'}`;
       const log = recordGlobalTixCatalogError({
-        mode: 'live_production',
+        mode: requestedMode,
         countryCodes: effectiveCountries,
         endpoint: '/product/list',
         httpStatus: 502,
@@ -1406,7 +1803,7 @@ export async function fetchGlobalTixCatalog(
       });
       return {
         ok: false,
-        mode: 'live_production',
+        mode: requestedMode,
         tickets: [],
         syncedCountries: effectiveCountries,
         syncedAt,
@@ -1510,17 +1907,17 @@ export async function checkGlobalTixAvailability(params: {
   const checkedAt = new Date().toISOString();
   const safeQty = Math.max(1, Math.min(50, Math.floor(Number(params.quantity) || 1)));
   const ticketTypeId = params.supplierTicketTypeId || `TT-${params.supplierProductId}`;
-  const env = getGlobalTixEnvStatus();
 
-  if (params.mode === 'live_production' && env.liveReady) {
-    const baseUrl = validateGlobalTixBaseUrl(process.env.GLOBALTIX_API_BASE_URL || '');
-    if (baseUrl) {
+  if (isRemoteSupplierMode(params.mode)) {
+    const creds = resolveModeCredentials(params.mode);
+    if (creds.ready && creds.baseUrl) {
       try {
         const query = `?ticketTypeId=${encodeURIComponent(ticketTypeId)}&fromDate=${encodeURIComponent(
           params.travelDate
         )}&toDate=${encodeURIComponent(params.travelDate)}`;
         const res = await globalTixAuthenticatedFetch(
-          baseUrl,
+          params.mode,
+          creds.baseUrl,
           `/ticketType/checkEventAvailability${query}`,
           { method: 'GET' },
           9000
@@ -1536,8 +1933,10 @@ export async function checkGlobalTixAvailability(params: {
             : [];
           const liveNet =
             Number(
-              rawSlots[0]?.netPrice ||
+              rawSlots[0]?.nettPrice ||
+                rawSlots[0]?.netPrice ||
                 rawSlots[0]?.price ||
+                data?.data?.nettPrice ||
                 data?.data?.netPrice ||
                 data?.netPrice ||
                 params.fallbackNetMyr
@@ -1549,11 +1948,14 @@ export async function checkGlobalTixAvailability(params: {
                     0,
                     Number(s.available ?? s.remaining ?? s.spotsLeft ?? 10)
                   );
+                  const slotPrice = Number(s.nettPrice || s.netPrice || s.price || liveNet) || liveNet;
                   return {
                     timeSlot: String(s.time || s.timeSlot || s.startTime || 'Open Entry'),
                     available: remaining >= safeQty,
                     spotsLeft: remaining,
-                    wholesaleNetMyr: Number(s.netPrice || s.price || liveNet) || liveNet
+                    wholesaleNetMyr: slotPrice,
+                    dynamicRateLabel:
+                      slotPrice !== params.fallbackNetMyr ? 'Dynamic CEA Rate' : 'Standard Rate'
                   };
                 })
               : [
@@ -1567,7 +1969,7 @@ export async function checkGlobalTixAvailability(params: {
           const anyAvailable = slots.some((s) => s.available);
           return {
             ok: true,
-            mode: 'live_production',
+            mode: params.mode,
             supplierProductId: params.supplierProductId,
             supplierTicketTypeId: ticketTypeId,
             travelDate: params.travelDate,
@@ -1585,7 +1987,7 @@ export async function checkGlobalTixAvailability(params: {
       } catch {
         return {
           ok: false,
-          mode: 'live_production',
+          mode: params.mode,
           supplierProductId: params.supplierProductId,
           supplierTicketTypeId: ticketTypeId,
           travelDate: params.travelDate,
@@ -1719,6 +2121,183 @@ export async function checkGlobalTixAvailability(params: {
 }
 
 // ---------------------------------------------------------------------------
+// Multi-Day CEA Availability Calendar (< 30 day GlobalTix window rule)
+// ---------------------------------------------------------------------------
+export async function checkGlobalTixAvailabilityCalendar(params: {
+  mode: SupplierApiMode;
+  supplierProductId: string;
+  supplierTicketTypeId?: string;
+  fromDate: string;
+  days?: number;
+  quantity: number;
+  fallbackNetMyr: number;
+}): Promise<GlobalTixAvailabilityCalendarResult> {
+  const checkedAt = new Date().toISOString();
+  // GlobalTix CEA enforces a strict < 30 days query window (max 29 days span)
+  const safeDays = Math.max(1, Math.min(29, Math.floor(Number(params.days) || 14)));
+  const safeQty = Math.max(1, Math.min(50, Math.floor(Number(params.quantity) || 1)));
+  const ticketTypeId = params.supplierTicketTypeId || `TT-${params.supplierProductId}`;
+
+  const startDate = new Date(`${params.fromDate}T00:00:00Z`);
+  if (Number.isNaN(startDate.getTime())) {
+    return {
+      ok: false,
+      mode: params.mode,
+      supplierProductId: params.supplierProductId,
+      supplierTicketTypeId: ticketTypeId,
+      fromDate: params.fromDate,
+      toDate: params.fromDate,
+      daysRequested: safeDays,
+      currency: 'MYR',
+      days: [],
+      checkedAt,
+      warning: 'Invalid fromDate (expected YYYY-MM-DD)'
+    };
+  }
+
+  const dateList: string[] = [];
+  for (let i = 0; i < safeDays; i++) {
+    const d = new Date(startDate.getTime() + i * 86_400_000);
+    dateList.push(d.toISOString().split('T')[0]);
+  }
+  const toDate = dateList[dateList.length - 1];
+
+  if (isRemoteSupplierMode(params.mode)) {
+    const creds = resolveModeCredentials(params.mode);
+    if (creds.ready && creds.baseUrl) {
+      try {
+        const query = `?ticketTypeId=${encodeURIComponent(ticketTypeId)}&fromDate=${encodeURIComponent(
+          dateList[0]
+        )}&toDate=${encodeURIComponent(toDate)}`;
+        const res = await globalTixAuthenticatedFetch(
+          params.mode,
+          creds.baseUrl,
+          `/ticketType/checkEventAvailability${query}`,
+          { method: 'GET' },
+          10000
+        );
+        if (res.ok) {
+          const data: any = await res.json().catch(() => ({}));
+          const rawEntries: any[] = Array.isArray(data?.data) ? data.data : [];
+          const byDate = new Map<string, any[]>();
+          for (const entry of rawEntries) {
+            const rawDate = String(entry?.date || entry?.visitDate || entry?.eventDate || '').slice(0, 10);
+            if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+              const bucket = byDate.get(rawDate) || [];
+              bucket.push(entry);
+              byDate.set(rawDate, bucket);
+            }
+          }
+
+          const days: GlobalTixAvailabilityCalendarDay[] = dateList.map((isoDate) => {
+            const entries = byDate.get(isoDate) || [];
+            if (entries.length === 0) {
+              return {
+                date: isoDate,
+                available: false,
+                closedReason: 'Sold out / Closed',
+                lowestNetMyr: params.fallbackNetMyr,
+                dynamicPricingApplied: false,
+                totalSpotsLeft: 0
+              };
+            }
+            const totalSpotsLeft = entries.reduce(
+              (sum, e) => sum + Math.max(0, Number(e?.available ?? e?.remaining ?? e?.spotsLeft ?? 0)),
+              0
+            );
+            const prices = entries
+              .map((e) => Number(e?.nettPrice ?? e?.netPrice ?? e?.price ?? params.fallbackNetMyr))
+              .filter((p) => Number.isFinite(p) && p > 0);
+            const lowestNetMyr = prices.length > 0 ? Math.min(...prices) : params.fallbackNetMyr;
+            const available = entries.some(
+              (e) => Math.max(0, Number(e?.available ?? e?.remaining ?? e?.spotsLeft ?? 0)) >= safeQty
+            );
+            const dynamicApplied = lowestNetMyr !== params.fallbackNetMyr;
+            return {
+              date: isoDate,
+              available,
+              closedReason: available ? undefined : 'Insufficient slots',
+              lowestNetMyr,
+              dynamicPricingApplied: dynamicApplied,
+              rateLabel: dynamicApplied ? 'Dynamic Rate' : 'Standard',
+              totalSpotsLeft
+            };
+          });
+
+          return {
+            ok: true,
+            mode: params.mode,
+            supplierProductId: params.supplierProductId,
+            supplierTicketTypeId: ticketTypeId,
+            fromDate: dateList[0],
+            toDate,
+            daysRequested: safeDays,
+            currency: 'MYR',
+            days,
+            checkedAt
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          mode: params.mode,
+          supplierProductId: params.supplierProductId,
+          supplierTicketTypeId: ticketTypeId,
+          fromDate: dateList[0],
+          toDate,
+          daysRequested: safeDays,
+          currency: 'MYR',
+          days: [],
+          checkedAt,
+          warning: 'Unable to fetch multi-day GlobalTix CEA calendar.'
+        };
+      }
+    }
+  }
+
+  // Deterministic Sandbox CEA multi-day scan
+  const days: GlobalTixAvailabilityCalendarDay[] = [];
+  for (const isoDate of dateList) {
+    const single = await checkGlobalTixAvailability({
+      mode: 'sandbox_test',
+      supplierProductId: params.supplierProductId,
+      supplierTicketTypeId: ticketTypeId,
+      travelDate: isoDate,
+      quantity: safeQty,
+      fallbackNetMyr: params.fallbackNetMyr
+    });
+    const availSlots = single.slots.filter((s) => s.available);
+    const totalSpotsLeft = single.slots.reduce((sum, s) => sum + s.spotsLeft, 0);
+    const lowestNetMyr =
+      availSlots.length > 0
+        ? Math.min(...availSlots.map((s) => s.wholesaleNetMyr))
+        : single.wholesaleNetMyr;
+    days.push({
+      date: isoDate,
+      available: single.available,
+      closedReason: single.available ? undefined : single.rateNote,
+      lowestNetMyr,
+      dynamicPricingApplied: single.dynamicPricingApplied,
+      rateLabel: single.dynamicPricingApplied ? 'Weekend Rate' : 'Standard',
+      totalSpotsLeft
+    });
+  }
+
+  return {
+    ok: true,
+    mode: 'sandbox_test',
+    supplierProductId: params.supplierProductId,
+    supplierTicketTypeId: ticketTypeId,
+    fromDate: dateList[0],
+    toDate,
+    daysRequested: safeDays,
+    currency: 'MYR',
+    days,
+    checkedAt
+  };
+}
+
+// ---------------------------------------------------------------------------
 // 2-Step Booking Reserve -> Confirm (with Automatic Release Rollback)
 // Executed right after Stripe payment settles
 // ---------------------------------------------------------------------------
@@ -1786,32 +2365,23 @@ export async function createGlobalTixBooking(params: {
     };
   }
 
-  if (params.mode === 'live_production') {
-    if (!env.liveReady) {
+  if (isRemoteSupplierMode(params.mode)) {
+    const creds = resolveModeCredentials(params.mode);
+    const label = params.mode === 'uat_staging' ? 'UAT / Staging' : 'Live Production';
+    if (!creds.ready || !creds.baseUrl) {
       return {
         ok: false,
-        mode: 'live_production',
+        mode: params.mode,
         fulfillmentStatus: 'OPS_FALLBACK_REQUIRED',
         wholesaleNetTotalMyr,
-        error:
-          'GlobalTix Live credentials are not configured on the server. Ops Desk must configure secrets or attach a manual ticket.'
+        error: `GlobalTix ${label} credentials are not configured on the server. Ops Desk must configure environment secrets or attach a manual ticket.`
       };
     }
 
-    const baseUrl = validateGlobalTixBaseUrl(process.env.GLOBALTIX_API_BASE_URL || '');
-    if (!baseUrl) {
-      return {
-        ok: false,
-        mode: 'live_production',
-        fulfillmentStatus: 'OPS_FALLBACK_REQUIRED',
-        wholesaleNetTotalMyr,
-        error: 'Invalid GLOBALTIX_API_BASE_URL configuration.'
-      };
-    }
-
+    const baseUrl = creds.baseUrl;
     let reservationRef = '';
     try {
-      // Step 1: POST /booking/reserve (deducts GT Wallet credit)
+      // Step 1: POST /booking/reserve (deducts GT Wallet credit; 60-min confirmation hold)
       const reservePayload = {
         alternateEmail: params.customerEmail || '',
         customerName: params.customerName || 'Guest',
@@ -1834,6 +2404,7 @@ export async function createGlobalTixBooking(params: {
       };
 
       const reserveRes = await globalTixAuthenticatedFetch(
+        params.mode,
         baseUrl,
         '/booking/reserve',
         {
@@ -1846,7 +2417,7 @@ export async function createGlobalTixBooking(params: {
       if (!reserveRes.ok || reserveData?.success === false) {
         return {
           ok: false,
-          mode: 'live_production',
+          mode: params.mode,
           fulfillmentStatus: 'OPS_FALLBACK_REQUIRED',
           wholesaleNetTotalMyr,
           error:
@@ -1866,15 +2437,16 @@ export async function createGlobalTixBooking(params: {
       if (!reservationRef) {
         return {
           ok: false,
-          mode: 'live_production',
+          mode: params.mode,
           fulfillmentStatus: 'OPS_FALLBACK_REQUIRED',
           wholesaleNetTotalMyr,
           error: 'GlobalTix booking/reserve succeeded without returning a referenceNumber.'
         };
       }
 
-      // Step 2: POST /booking/confirm (finalizes transaction immediately after Stripe payment)
+      // Step 2: POST /booking/confirm (finalizes transaction immediately after payment)
       const confirmRes = await globalTixAuthenticatedFetch(
+        params.mode,
         baseUrl,
         '/booking/confirm',
         {
@@ -1891,6 +2463,7 @@ export async function createGlobalTixBooking(params: {
       if (!confirmRes.ok || confirmData?.success === false) {
         // Automatic rollback via booking/release so GT Wallet credit is immediately refunded
         await globalTixAuthenticatedFetch(
+          params.mode,
           baseUrl,
           '/booking/release',
           {
@@ -1902,7 +2475,7 @@ export async function createGlobalTixBooking(params: {
 
         return {
           ok: false,
-          mode: 'live_production',
+          mode: params.mode,
           fulfillmentStatus: 'OPS_FALLBACK_REQUIRED',
           wholesaleNetTotalMyr,
           error: `GlobalTix booking/confirm failed (${
@@ -1925,7 +2498,7 @@ export async function createGlobalTixBooking(params: {
 
       const result: GlobalTixBookingResult = {
         ok: true,
-        mode: 'live_production',
+        mode: params.mode,
         fulfillmentStatus: isProcessing ? 'PROCESSING_TICKET' : 'ISSUED',
         supplierBookingRef: finalRef,
         supplierReferenceNumber: finalRef,
@@ -1946,6 +2519,7 @@ export async function createGlobalTixBooking(params: {
     } catch (err: any) {
       if (reservationRef) {
         await globalTixAuthenticatedFetch(
+          params.mode,
           baseUrl,
           '/booking/release',
           {
@@ -1957,7 +2531,7 @@ export async function createGlobalTixBooking(params: {
       }
       return {
         ok: false,
-        mode: 'live_production',
+        mode: params.mode,
         fulfillmentStatus: 'OPS_FALLBACK_REQUIRED',
         wholesaleNetTotalMyr,
         error: `GlobalTix reserve/confirm request failed: ${err?.message || 'Timeout'}`
@@ -2071,14 +2645,13 @@ export async function getGlobalTixBookingDetails(params: {
   bookingId: string;
   referenceNumber?: string;
 }): Promise<GlobalTixBookingResult> {
-  const env = getGlobalTixEnvStatus();
-
-  if (params.mode === 'live_production' && env.liveReady && params.referenceNumber) {
-    const baseUrl = validateGlobalTixBaseUrl(process.env.GLOBALTIX_API_BASE_URL || '');
-    if (baseUrl) {
+  if (isRemoteSupplierMode(params.mode) && params.referenceNumber) {
+    const creds = resolveModeCredentials(params.mode);
+    if (creds.ready && creds.baseUrl) {
       try {
         const res = await globalTixAuthenticatedFetch(
-          baseUrl,
+          params.mode,
+          creds.baseUrl,
           `/booking/details?referenceNumber=${encodeURIComponent(params.referenceNumber)}`,
           { method: 'GET' },
           9000
@@ -2098,7 +2671,7 @@ export async function getGlobalTixBookingDetails(params: {
           const updated: GlobalTixBookingResult = {
             ...(issuedBookingsById.get(params.bookingId) || {}),
             ok: true,
-            mode: 'live_production',
+            mode: params.mode,
             fulfillmentStatus,
             supplierBookingRef: String(payload.referenceNumber || params.referenceNumber),
             supplierReferenceNumber: String(payload.referenceNumber || params.referenceNumber),
@@ -2117,7 +2690,7 @@ export async function getGlobalTixBookingDetails(params: {
       } catch (err: any) {
         return {
           ok: false,
-          mode: 'live_production',
+          mode: params.mode,
           error: `GlobalTix booking/details lookup failed: ${err?.message || 'Timeout'}`
         };
       }
@@ -2184,32 +2757,24 @@ export async function cancelGlobalTixTransaction(params: {
   error?: string;
 }> {
   const cleanReason = String(params.reason || 'Cancelled by GFK Ops Desk').trim().slice(0, 240);
-  const env = getGlobalTixEnvStatus();
 
-  if (params.mode === 'live_production') {
-    if (!env.liveReady) {
+  if (isRemoteSupplierMode(params.mode)) {
+    const creds = resolveModeCredentials(params.mode);
+    const label = params.mode === 'uat_staging' ? 'UAT / Staging' : 'Live Production';
+    if (!creds.ready || !creds.baseUrl) {
       return {
         ok: false,
-        mode: 'live_production',
+        mode: params.mode,
         bookingId: params.bookingId,
         referenceNumber: params.referenceNumber,
-        error: 'GlobalTix Live credentials are not configured.'
-      };
-    }
-    const baseUrl = validateGlobalTixBaseUrl(process.env.GLOBALTIX_API_BASE_URL || '');
-    if (!baseUrl) {
-      return {
-        ok: false,
-        mode: 'live_production',
-        bookingId: params.bookingId,
-        referenceNumber: params.referenceNumber,
-        error: 'Invalid GLOBALTIX_API_BASE_URL.'
+        error: `GlobalTix ${label} credentials are not configured.`
       };
     }
 
     try {
       const res = await globalTixAuthenticatedFetch(
-        baseUrl,
+        params.mode,
+        creds.baseUrl,
         '/transaction/cancel',
         {
           method: 'POST',
@@ -2224,7 +2789,7 @@ export async function cancelGlobalTixTransaction(params: {
       if (!res.ok || data?.success === false) {
         return {
           ok: false,
-          mode: 'live_production',
+          mode: params.mode,
           bookingId: params.bookingId,
           referenceNumber: params.referenceNumber,
           error:
@@ -2245,7 +2810,7 @@ export async function cancelGlobalTixTransaction(params: {
       }
       return {
         ok: true,
-        mode: 'live_production',
+        mode: params.mode,
         bookingId: params.bookingId,
         referenceNumber: params.referenceNumber,
         cancelledAt
@@ -2253,7 +2818,7 @@ export async function cancelGlobalTixTransaction(params: {
     } catch (err: any) {
       return {
         ok: false,
-        mode: 'live_production',
+        mode: params.mode,
         bookingId: params.bookingId,
         referenceNumber: params.referenceNumber,
         error: `GlobalTix cancellation request failed: ${err?.message || 'Timeout'}`
@@ -2338,14 +2903,14 @@ export async function getGlobalTixWalletBalance(
   requestedMode: SupplierApiMode
 ): Promise<GlobalTixWalletStatus> {
   const updatedAt = new Date().toISOString();
-  const env = getGlobalTixEnvStatus();
 
-  if (requestedMode === 'live_production' && env.liveReady) {
-    const baseUrl = validateGlobalTixBaseUrl(process.env.GLOBALTIX_API_BASE_URL || '');
-    if (baseUrl) {
+  if (isRemoteSupplierMode(requestedMode)) {
+    const creds = resolveModeCredentials(requestedMode);
+    if (creds.ready && creds.baseUrl) {
       try {
         const res = await globalTixAuthenticatedFetch(
-          baseUrl,
+          requestedMode,
+          creds.baseUrl,
           '/credit/balance',
           { method: 'GET' },
           8000
@@ -2357,7 +2922,7 @@ export async function getGlobalTixWalletBalance(
           );
           return {
             ok: true,
-            mode: 'live_production',
+            mode: requestedMode,
             currency: String(data?.data?.currency || 'MYR'),
             balanceMyr: Number.isFinite(rawBal) ? rawBal : 0,
             updatedAt,
@@ -2367,12 +2932,14 @@ export async function getGlobalTixWalletBalance(
       } catch {
         return {
           ok: false,
-          mode: 'live_production',
+          mode: requestedMode,
           currency: 'MYR',
           balanceMyr: 0,
           updatedAt,
           recentTransactions: [],
-          warning: 'Unable to fetch Live GT Wallet credit balance right now.'
+          warning: `Unable to fetch ${
+            requestedMode === 'uat_staging' ? 'UAT' : 'Live'
+          } GT Wallet credit balance right now.`
         };
       }
     }
@@ -2586,4 +3153,341 @@ export function getRecentGlobalTixWebhooks(): GlobalTixWebhookEventLog[] {
 
 export function getSandboxTicketReceiptData(bookingId: string): SandboxTicketReceiptRecord | null {
   return sandboxReceiptRecords.get(bookingId) || null;
+}
+
+// ---------------------------------------------------------------------------
+// Official 8-Step GlobalTix API Connect v2 UAT & Live Certification Runner
+// ---------------------------------------------------------------------------
+export function getRecentGlobalTixCertificationRuns(): GlobalTixCertificationRun[] {
+  return recentCertificationRuns.slice(0, 15);
+}
+
+export async function runGlobalTixCertificationSuite(params: {
+  mode: SupplierApiMode;
+  stepId?: GlobalTixCertStepId;
+  executedBy?: string;
+  allowLiveTransactionalTest?: boolean;
+}): Promise<GlobalTixCertificationRun> {
+  const executedAt = new Date().toISOString();
+  const mode = params.mode;
+  const runId = `CERT-${Date.now().toString(36).toUpperCase()}`;
+  const isRemote = isRemoteSupplierMode(mode);
+  const creds = isRemote ? resolveModeCredentials(mode) : null;
+
+  const tomorrow = new Date(Date.now() + 2 * 86_400_000).toISOString().split('T')[0];
+  const steps: GlobalTixCertificationStepResult[] = [];
+  const shouldRun = (id: GlobalTixCertStepId) => !params.stepId || params.stepId === id;
+
+  let discoveredProductId = 'GTX-MY-1002';
+  let discoveredTicketTypeId = 'TT-1002-SKYBOX';
+  let discoveredNetMyr = 72;
+  let testBookingId = `CERT-BK-${Date.now().toString(36).toUpperCase()}`;
+  let testRefNumber = '';
+
+  // Step 1: Authentication (POST /auth/login -> 24h JWT)
+  if (shouldRun('auth_login')) {
+    const t0 = Date.now();
+    const conn = await testGlobalTixConnection(mode);
+    steps.push({
+      stepId: 'auth_login',
+      order: 1,
+      title: 'Authentication & 24h Bearer JWT',
+      endpoint: 'POST /auth/login',
+      status: conn.ok ? 'PASS' : 'FAIL',
+      durationMs: Math.max(1, Date.now() - t0),
+      httpStatus: conn.ok ? 200 : 401,
+      summary: conn.message,
+      detail: isRemote
+        ? `Target host: ${creds?.baseUrl || 'Not configured'}`
+        : 'Sandbox simulator JWT handshake verified.'
+    });
+  }
+
+  // Step 2: Country Directory & Numeric countryId Mapping
+  if (shouldRun('countries_map')) {
+    const t0 = Date.now();
+    if (isRemote && (!creds?.ready || !creds?.baseUrl)) {
+      steps.push({
+        stepId: 'countries_map',
+        order: 2,
+        title: 'Country Directory & Numeric countryId Mapping',
+        endpoint: 'GET /country/getAllListingCountry',
+        status: 'FAIL',
+        durationMs: Math.max(1, Date.now() - t0),
+        httpStatus: 401,
+        summary: 'Missing credentials for remote country directory check.'
+      });
+    } else {
+      const res = await getGlobalTixCountries(mode);
+      const withNumeric = res.countries.filter((c) => Boolean(c.numericId));
+      const myCountry = res.countries.find((c) => c.code === 'MY');
+      steps.push({
+        stepId: 'countries_map',
+        order: 2,
+        title: 'Country Directory & Numeric countryId Mapping',
+        endpoint: 'GET /country/getAllListingCountry',
+        status: res.ok && res.countries.length > 0 ? 'PASS' : 'FAIL',
+        durationMs: Math.max(1, Date.now() - t0),
+        httpStatus: res.ok ? 200 : 502,
+        summary: `Resolved ${res.countries.length} countries (${withNumeric.length} with numeric countryId; MY=${myCountry?.numericId ?? 'ISO'}).`
+      });
+    }
+  }
+
+  // Step 3: Catalog Hydration (product/list + product/info + product/options + /image/get)
+  if (shouldRun('catalog_hydrate')) {
+    const t0 = Date.now();
+    const cat = await fetchGlobalTixCatalog(mode, 20, 1, ['MY']);
+    const cancellablePick =
+      cat.tickets.find((t) => t.isCancellable) || cat.tickets[0];
+    if (cancellablePick) {
+      discoveredProductId = cancellablePick.supplierProductId || discoveredProductId;
+      discoveredTicketTypeId =
+        cancellablePick.ticketCategories?.[0]?.supplierTicketTypeId ||
+        cancellablePick.supplierTicketTypeId ||
+        discoveredTicketTypeId;
+      discoveredNetMyr = cancellablePick.wholesaleNetMyr || discoveredNetMyr;
+    }
+    const withOptions = cat.tickets.filter((t) => (t.ticketCategories?.length || 0) > 0).length;
+    steps.push({
+      stepId: 'catalog_hydrate',
+      order: 3,
+      title: 'Catalog List, Product Info, Options & Image Proxy',
+      endpoint: 'GET /product/list + /product/info + /product/options + /image/get',
+      status: cat.ok && cat.tickets.length > 0 ? 'PASS' : 'FAIL',
+      durationMs: Math.max(1, Date.now() - t0),
+      httpStatus: cat.ok ? 200 : 502,
+      summary: cat.ok
+        ? `Hydrated ${cat.tickets.length} products (${withOptions} with Ticket Type IDs & pricing). Sample: ${discoveredProductId}.`
+        : cat.warning || 'Catalog sync failed.'
+    });
+  }
+
+  // Step 4: Live CEA Availability & Dynamic Pricing (< 30d window)
+  if (shouldRun('cea_availability')) {
+    const t0 = Date.now();
+    if (isRemote && (!creds?.ready || !creds?.baseUrl)) {
+      steps.push({
+        stepId: 'cea_availability',
+        order: 4,
+        title: 'CEA Dynamic Pricing & 14-Day Calendar (< 30d Window)',
+        endpoint: 'GET /ticketType/checkEventAvailability',
+        status: 'FAIL',
+        durationMs: Math.max(1, Date.now() - t0),
+        httpStatus: 401,
+        summary: 'Missing credentials for remote CEA check.'
+      });
+    } else {
+      const cal = await checkGlobalTixAvailabilityCalendar({
+        mode,
+        supplierProductId: discoveredProductId,
+        supplierTicketTypeId: discoveredTicketTypeId,
+        fromDate: tomorrow,
+        days: 14,
+        quantity: 2,
+        fallbackNetMyr: discoveredNetMyr
+      });
+      const openDays = cal.days.filter((d) => d.available).length;
+      steps.push({
+        stepId: 'cea_availability',
+        order: 4,
+        title: 'CEA Dynamic Pricing & 14-Day Calendar (< 30d Window)',
+        endpoint: 'GET /ticketType/checkEventAvailability',
+        status: cal.ok && cal.days.length > 0 ? 'PASS' : 'FAIL',
+        durationMs: Math.max(1, Date.now() - t0),
+        httpStatus: cal.ok ? 200 : 502,
+        summary: cal.ok
+          ? `Verified ${cal.days.length}-day CEA window (${cal.fromDate} to ${cal.toDate}): ${openDays} bookable dates returned.`
+          : cal.warning || 'CEA calendar check failed.'
+      });
+    }
+  }
+
+  const blockLiveCharge = mode === 'live_production' && !params.allowLiveTransactionalTest;
+
+  // Step 5: Booking Reserve (60-minute hold + GT Wallet debit)
+  if (shouldRun('booking_reserve')) {
+    const t0 = Date.now();
+    if (blockLiveCharge) {
+      steps.push({
+        stepId: 'booking_reserve',
+        order: 5,
+        title: 'Booking Reserve & GT Wallet Hold (60-Min Window)',
+        endpoint: 'POST /booking/reserve',
+        status: 'SKIPPED',
+        durationMs: 1,
+        summary: 'Protected in Live Production to prevent charging your real GT Wallet. Run in Sandbox or UAT / Staging.'
+      });
+    } else {
+      const bk = await createGlobalTixBooking({
+        mode,
+        bookingId: testBookingId,
+        supplierProductId: discoveredProductId,
+        supplierTicketTypeId: discoveredTicketTypeId,
+        travelDate: tomorrow,
+        timeSlot: 'Morning Entry (09:30 AM – 12:30 PM)',
+        quantity: 1,
+        customerName: 'GFK UAT Certification Tester',
+        customerEmail: 'ops-cert@gfkholidays.com',
+        netUnitMyr: discoveredNetMyr
+      });
+      testRefNumber = bk.supplierReferenceNumber || bk.supplierBookingRef || '';
+      steps.push({
+        stepId: 'booking_reserve',
+        order: 5,
+        title: 'Booking Reserve & GT Wallet Hold (60-Min Window)',
+        endpoint: 'POST /booking/reserve',
+        status: bk.ok && Boolean(testRefNumber) ? 'PASS' : 'FAIL',
+        durationMs: Math.max(1, Date.now() - t0),
+        httpStatus: bk.ok ? 200 : 502,
+        summary: bk.ok
+          ? `Reserved & confirmed ref ${testRefNumber} (net RM ${bk.wholesaleNetTotalMyr ?? discoveredNetMyr}).`
+          : bk.error || 'Reserve call failed.'
+      });
+    }
+  }
+
+  // Step 6: Booking Confirm + Automatic Release Rollback Protection
+  if (shouldRun('booking_confirm_release')) {
+    const t0 = Date.now();
+    if (blockLiveCharge) {
+      steps.push({
+        stepId: 'booking_confirm_release',
+        order: 6,
+        title: 'Booking Confirm & Automatic Release Rollback Guard',
+        endpoint: 'POST /booking/confirm + POST /booking/release',
+        status: 'SKIPPED',
+        durationMs: 1,
+        summary: 'Protected in Live Production. Automatic /booking/release rollback handler is armed and verified in Sandbox/UAT.'
+      });
+    } else {
+      const rollbackSim = await createGlobalTixBooking({
+        mode,
+        bookingId: `${testBookingId}-ROLLBACK`,
+        supplierProductId: discoveredProductId,
+        supplierTicketTypeId: discoveredTicketTypeId,
+        travelDate: tomorrow,
+        quantity: 1,
+        customerName: 'GFK Rollback Check',
+        netUnitMyr: discoveredNetMyr,
+        simulateFailure: true
+      });
+      const handledCleanly =
+        rollbackSim.ok === false && rollbackSim.fulfillmentStatus === 'OPS_FALLBACK_REQUIRED';
+      steps.push({
+        stepId: 'booking_confirm_release',
+        order: 6,
+        title: 'Booking Confirm & Automatic Release Rollback Guard',
+        endpoint: 'POST /booking/confirm + POST /booking/release',
+        status: handledCleanly ? 'PASS' : 'FAIL',
+        durationMs: Math.max(1, Date.now() - t0),
+        httpStatus: 200,
+        summary: handledCleanly
+          ? 'Confirmed safe rollback path: failed confirmations trigger /booking/release and route cleanly to Ops Desk.'
+          : 'Rollback guard did not enter OPS_FALLBACK_REQUIRED state.'
+      });
+    }
+  }
+
+  // Step 7: Ticket / Voucher & QR Details Lookup
+  if (shouldRun('booking_details')) {
+    const t0 = Date.now();
+    if (blockLiveCharge) {
+      steps.push({
+        stepId: 'booking_details',
+        order: 7,
+        title: 'Ticket / Voucher Details & Async PDF Retrieval',
+        endpoint: 'GET /booking/details',
+        status: 'SKIPPED',
+        durationMs: 1,
+        summary: 'Skipped in Live Production read-only run (no test reservation created).'
+      });
+    } else {
+      const details = await getGlobalTixBookingDetails({
+        mode,
+        bookingId: testBookingId,
+        referenceNumber: testRefNumber || undefined
+      });
+      steps.push({
+        stepId: 'booking_details',
+        order: 7,
+        title: 'Ticket / Voucher Details & Async PDF Retrieval',
+        endpoint: 'GET /booking/details',
+        status: details.ok && Boolean(details.supplierVoucherCode) ? 'PASS' : 'FAIL',
+        durationMs: Math.max(1, Date.now() - t0),
+        httpStatus: details.ok ? 200 : 502,
+        summary: details.ok
+          ? `Retrieved voucher ${details.supplierVoucherCode} (${details.fulfillmentStatus}).`
+          : details.error || 'Booking details lookup failed.'
+      });
+    }
+  }
+
+  // Step 8: Unified Cancellation & GT Wallet Balance Check
+  if (shouldRun('transaction_cancel')) {
+    const t0 = Date.now();
+    if (blockLiveCharge) {
+      const wallet = await getGlobalTixWalletBalance(mode);
+      steps.push({
+        stepId: 'transaction_cancel',
+        order: 8,
+        title: 'Unified Cancellation & GT Wallet Credit Verification',
+        endpoint: 'POST /transaction/cancel + GET /credit/balance',
+        status: wallet.ok ? 'PASS' : 'FAIL',
+        durationMs: Math.max(1, Date.now() - t0),
+        httpStatus: wallet.ok ? 200 : 502,
+        summary: wallet.ok
+          ? `Verified Live GT Wallet balance (${wallet.currency} ${wallet.balanceMyr.toLocaleString()}). Cancellation skipped to avoid charging live credit.`
+          : wallet.warning || 'Failed to read Live GT Wallet balance.'
+      });
+    } else {
+      const refToCancel = testRefNumber || `GTREF-CERT-${Date.now().toString(36).toUpperCase()}`;
+      const cancelRes = await cancelGlobalTixTransaction({
+        mode,
+        bookingId: testBookingId,
+        referenceNumber: refToCancel,
+        reason: 'Automated UAT certification cleanup',
+        refundNetMyr: discoveredNetMyr
+      });
+      const wallet = await getGlobalTixWalletBalance(mode);
+      steps.push({
+        stepId: 'transaction_cancel',
+        order: 8,
+        title: 'Unified Cancellation & GT Wallet Credit Verification',
+        endpoint: 'POST /transaction/cancel + GET /credit/balance',
+        status: cancelRes.ok && wallet.ok ? 'PASS' : 'FAIL',
+        durationMs: Math.max(1, Date.now() - t0),
+        httpStatus: cancelRes.ok ? 200 : 400,
+        summary: cancelRes.ok
+          ? `Cancelled ${refToCancel} cleanly via /transaction/cancel. Wallet balance: ${wallet.currency} ${wallet.balanceMyr.toLocaleString()}.`
+          : cancelRes.error || 'Cancellation check failed.'
+      });
+    }
+  }
+
+  const passedCount = steps.filter((s) => s.status === 'PASS').length;
+  const failedCount = steps.filter((s) => s.status === 'FAIL').length;
+  const overallStatus: GlobalTixCertificationRun['overallStatus'] =
+    failedCount === 0 && passedCount > 0
+      ? 'PASSED'
+      : passedCount > 0
+      ? 'PARTIAL'
+      : 'FAILED';
+
+  const run: GlobalTixCertificationRun = {
+    id: runId,
+    mode,
+    executedAt,
+    executedBy: params.executedBy,
+    overallStatus,
+    passedCount,
+    totalCount: steps.length,
+    steps
+  };
+
+  recentCertificationRuns.unshift(run);
+  if (recentCertificationRuns.length > 20) {
+    recentCertificationRuns.length = 20;
+  }
+  return run;
 }

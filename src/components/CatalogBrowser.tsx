@@ -54,6 +54,7 @@ import {
   resolveEffectiveOptionPrice,
   applyMarkupToLiveNetRate
 } from '../lib/supplierPricing';
+import { apiFetch } from '../lib/csrf';
 import {
   extractPackageHighlights,
   formatDaysNights,
@@ -244,6 +245,18 @@ export default function CatalogBrowser({
       dynamicRateLabel?: string;
     }>;
   }>({ loading: false, available: true, slots: [] });
+  const [modalLiveCalendar, setModalLiveCalendar] = useState<{
+    loading: boolean;
+    days: Array<{
+      date: string;
+      available: boolean;
+      closedReason?: string;
+      lowestNetMyr: number;
+      dynamicPricingApplied: boolean;
+      rateLabel?: string;
+      totalSpotsLeft: number;
+    }>;
+  }>({ loading: false, days: [] });
   const [modalSelectedVariantIdx, setModalSelectedVariantIdx] = useState(0);
   const [modalNights, setModalNights] = useState(2);
   const [modalSlot, setModalSlot] = useState('10:00 AM');
@@ -252,6 +265,63 @@ export default function CatalogBrowser({
   useEffect(() => {
     setModalPhotoIdx(0);
   }, [activeTicketModal?.id, activeHotelModal?.id, activePackageModal?.id]);
+
+  useEffect(() => {
+    if (!activeTicketModal?.supplierProvider || !activeTicketModal?.supplierProductId) {
+      setModalLiveCalendar({ loading: false, days: [] });
+      return;
+    }
+    let cancelled = false;
+    const chosenCat = activeTicketModal.ticketCategories?.[modalSelectedVariantIdx];
+    const fallbackNet =
+      Number(
+        chosenCat?.wholesaleNetMyr || activeTicketModal.wholesaleNetMyr || activeTicketModal.price * 0.8
+      ) || 80;
+    const start = new Date();
+    start.setDate(start.getDate() + 1);
+    const fromDate = start.toISOString().split('T')[0];
+
+    setModalLiveCalendar((prev) => ({ ...prev, loading: true }));
+    apiFetch('/api/suppliers/availability-calendar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: supplierCfg.mode,
+        supplierProductId: activeTicketModal.supplierProductId,
+        supplierTicketTypeId: chosenCat?.supplierTicketTypeId || activeTicketModal.supplierTicketTypeId,
+        fromDate,
+        days: 14,
+        fallbackNetMyr: fallbackNet
+      })
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        setModalLiveCalendar({
+          loading: false,
+          days: Array.isArray(data?.days) ? data.days : []
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setModalLiveCalendar({ loading: false, days: [] });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeTicketModal?.id,
+    activeTicketModal?.supplierProvider,
+    activeTicketModal?.supplierProductId,
+    activeTicketModal?.supplierTicketTypeId,
+    activeTicketModal?.wholesaleNetMyr,
+    activeTicketModal?.price,
+    activeTicketModal?.ticketCategories,
+    modalSelectedVariantIdx,
+    supplierCfg.mode
+  ]);
 
   useEffect(() => {
     if (!activeTicketModal?.supplierProvider || !activeTicketModal?.supplierProductId || !modalDate) {
@@ -263,7 +333,7 @@ export default function CatalogBrowser({
     const fallbackNet =
       Number(chosenCat?.wholesaleNetMyr || activeTicketModal.wholesaleNetMyr || activeTicketModal.price * 0.8) || 80;
     setModalLiveAvail((prev) => ({ ...prev, loading: true, reason: undefined }));
-    fetch('/api/suppliers/availability', {
+    apiFetch('/api/suppliers/availability', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2983,6 +3053,85 @@ export default function CatalogBrowser({
                       </div>
                     </div>
                   </div>
+
+                  {activeTicketModal.supplierProvider &&
+                    (modalLiveCalendar.loading || modalLiveCalendar.days.length > 0) && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-zinc-700">
+                            14-Day Live Rate Calendar
+                          </span>
+                          <span className="text-[10px] font-semibold text-zinc-500">
+                            {modalLiveCalendar.loading ? 'Refreshing rates...' : 'Select an open date'}
+                          </span>
+                        </div>
+                        <div className="flex gap-1.5 overflow-x-auto pb-1">
+                          {modalLiveCalendar.days.map((day) => {
+                            const dt = new Date(`${day.date}T00:00:00`);
+                            const weekday = Number.isNaN(dt.getTime())
+                              ? ''
+                              : dt.toLocaleDateString('en-MY', { weekday: 'short' });
+                            const dayNum = Number.isNaN(dt.getTime())
+                              ? day.date.slice(-2)
+                              : dt.toLocaleDateString('en-MY', { day: 'numeric', month: 'short' });
+                            const isSelectedDay = modalDate === day.date;
+                            const daySell =
+                              day.available && day.lowestNetMyr > 0
+                                ? applyMarkupToLiveNetRate(
+                                    day.lowestNetMyr,
+                                    activeTicketModal,
+                                    userRole,
+                                    supplierCfg
+                                  ).sellMyr
+                                : 0;
+                            return (
+                              <button
+                                key={day.date}
+                                type="button"
+                                disabled={!day.available}
+                                onClick={() => setModalDate(day.date)}
+                                title={
+                                  day.available
+                                    ? `${day.date} · ${day.rateLabel || 'Standard Rate'}`
+                                    : day.closedReason || 'Closed'
+                                }
+                                className={`shrink-0 min-w-[74px] px-2 py-1.5 rounded-xl border text-center transition-colors tabular-nums ${
+                                  isSelectedDay
+                                    ? 'bg-zinc-950 text-white border-zinc-950 cursor-pointer'
+                                    : !day.available
+                                    ? 'bg-zinc-100 text-zinc-400 border-zinc-200 cursor-not-allowed'
+                                    : 'bg-white hover:bg-zinc-50 text-zinc-900 border-zinc-200 hover:border-zinc-400 cursor-pointer'
+                                }`}
+                              >
+                                <div
+                                  className={`text-[10px] font-semibold ${
+                                    isSelectedDay ? 'text-zinc-300' : 'text-zinc-500'
+                                  }`}
+                                >
+                                  {weekday}
+                                </div>
+                                <div className="text-[11px] font-extrabold leading-tight">
+                                  {dayNum}
+                                </div>
+                                <div
+                                  className={`text-[10px] font-bold mt-0.5 ${
+                                    !day.available
+                                      ? 'text-rose-500'
+                                      : isSelectedDay
+                                      ? 'text-emerald-300'
+                                      : day.dynamicPricingApplied
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {day.available ? formatCatalogPrice(daySell) : 'Closed'}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                   <div>
                     <div className="flex items-center justify-between mb-1">

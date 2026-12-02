@@ -428,6 +428,93 @@
       "properties": {
         "lastCheckedAt": { "type": "string" }
       }
+    },
+    "SupplierBooking": {
+      "title": "SupplierBooking",
+      "description": "Admin-only GlobalTix supplier booking fulfillment, voucher, and cancellation audit ledger",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "bookingId": { "type": "string" },
+        "provider": { "type": "string", "enum": ["globaltix", "viator", "klook", "hotelbeds"] },
+        "mode": { "type": "string", "enum": ["sandbox_test", "uat_staging", "live_production"] },
+        "supplierProductId": { "type": "string" },
+        "supplierTicketTypeId": { "type": "string" },
+        "supplierReferenceNumber": { "type": "string" },
+        "supplierBookingRef": { "type": "string" },
+        "supplierReservationId": { "type": "string" },
+        "supplierVoucherCode": { "type": "string" },
+        "supplierTicketPdfUrl": { "type": "string" },
+        "supplierQrData": { "type": "string" },
+        "fulfillmentStatus": {
+          "type": "string",
+          "enum": ["NOT_APPLICABLE", "PENDING_PAYMENT", "PROCESSING_TICKET", "ISSUED", "OPS_FALLBACK_REQUIRED", "MANUALLY_RESOLVED", "CANCELLED"]
+        },
+        "wholesaleNetTotalMyr": { "type": "number" },
+        "isCancellable": { "type": "boolean" },
+        "travelDate": { "type": "string" },
+        "timeSlot": { "type": "string" },
+        "customerName": { "type": "string" },
+        "errorMessage": { "type": "string" },
+        "fulfilledAt": { "type": "string" },
+        "cancelledAt": { "type": "string" },
+        "cancellationReason": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "bookingId", "provider", "mode", "supplierProductId", "fulfillmentStatus", "wholesaleNetTotalMyr", "updatedAt"]
+    },
+    "SupplierSyncLog": {
+      "title": "SupplierSyncLog",
+      "description": "Admin-only GlobalTix catalog sync execution logs across Sandbox, UAT, and Live",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "mode": { "type": "string", "enum": ["sandbox_test", "uat_staging", "live_production"] },
+        "status": { "type": "string", "enum": ["SUCCESS", "ERROR"] },
+        "endpoint": { "type": "string" },
+        "countryCodes": { "type": "array", "items": { "type": "string" } },
+        "importedCount": { "type": "number" },
+        "updatedCount": { "type": "number" },
+        "totalReturned": { "type": "number" },
+        "durationMs": { "type": "number" },
+        "httpStatus": { "type": "number" },
+        "errorMessage": { "type": "string" }
+      },
+      "required": ["id", "timestamp", "mode", "status", "endpoint", "countryCodes", "importedCount", "updatedCount", "totalReturned", "durationMs"]
+    },
+    "SupplierWebhookEvent": {
+      "title": "SupplierWebhookEvent",
+      "description": "Admin-only GlobalTix asynchronous webhook callback audit logs",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "receivedAt": { "type": "string" },
+        "eventType": { "type": "string" },
+        "mode": { "type": "string", "enum": ["sandbox_test", "uat_staging", "live_production"] },
+        "bookingId": { "type": "string" },
+        "referenceNumber": { "type": "string" },
+        "status": { "type": "string", "enum": ["APPLIED", "IGNORED", "REJECTED"] },
+        "summary": { "type": "string" },
+        "ticketPdfUrl": { "type": "string" }
+      },
+      "required": ["id", "receivedAt", "eventType", "mode", "status", "summary"]
+    },
+    "SupplierCertRun": {
+      "title": "SupplierCertRun",
+      "description": "Admin-only GlobalTix 8-step UAT and Live certification run records",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "mode": { "type": "string", "enum": ["sandbox_test", "uat_staging", "live_production"] },
+        "executedAt": { "type": "string" },
+        "executedBy": { "type": "string" },
+        "overallStatus": { "type": "string", "enum": ["PASSED", "PARTIAL", "FAILED"] },
+        "passedCount": { "type": "number" },
+        "totalCount": { "type": "number" },
+        "steps": { "type": "array" }
+      },
+      "required": ["id", "mode", "executedAt", "overallStatus", "passedCount", "totalCount", "steps"]
     }
   },
   "firestore": {
@@ -448,6 +535,10 @@
     "cms_video_chunks": { "schema": "CmsVideoChunk", "description": "Chunked fallback video data for cross-device video playback" },
     "cms_photos": { "schema": "CmsPhoto", "description": "Uploaded catalog photos synced for cross-device display" },
     "ctfu_packages": { "schema": "CtfuPackage", "description": "Custom tour builder requests scoped to submitting user or admin" },
-    "_diagnostics": { "schema": "DiagnosticPing", "description": "Admin-only Firestore write health check records" }
+    "_diagnostics": { "schema": "DiagnosticPing", "description": "Admin-only Firestore write health check records" },
+    "supplier_bookings": { "schema": "SupplierBooking", "description": "Admin-only GlobalTix supplier booking fulfillment, voucher, and cancellation audit ledger" },
+    "supplier_sync_logs": { "schema": "SupplierSyncLog", "description": "Admin-only GlobalTix catalog sync execution logs" },
+    "supplier_webhooks": { "schema": "SupplierWebhookEvent", "description": "Admin-only GlobalTix asynchronous webhook callback audit logs" },
+    "supplier_cert_runs": { "schema": "SupplierCertRun", "description": "Admin-only GlobalTix 8-step UAT and Live certification run records" }
   }
 }

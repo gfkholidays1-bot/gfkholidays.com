@@ -2,21 +2,27 @@ import type express from 'express';
 import {
   cancelGlobalTixTransaction,
   checkGlobalTixAvailability,
+  checkGlobalTixAvailabilityCalendar,
   createGlobalTixBooking,
   fetchGlobalTixCatalog,
+  fetchGlobalTixImage,
   getGlobalTixBookingDetails,
   getGlobalTixCountries,
   getGlobalTixEnvStatus,
   getGlobalTixSyncStatus,
   getGlobalTixWalletBalance,
+  getRecentGlobalTixCertificationRuns,
   getRecentGlobalTixWebhooks,
   getSandboxTicketReceiptData,
   processGlobalTixWebhook,
   recordGlobalTixCatalogError,
   recordGlobalTixSyncCounts,
+  runGlobalTixCertificationSuite,
   testGlobalTixConnection
 } from '../../src/lib/globaltixAdapter';
-import { isAdminRequest, requireAdminAuth } from '../lib/adminAuth';
+import type { GlobalTixCertStepId, SupplierApiMode } from '../../src/types';
+import { isAdminRequest } from '../lib/adminAuth';
+import { verifyFirebaseAdminIdToken } from '../lib/firebaseIdTokenVerifier';
 import type {
   AtomicCommitParams,
   AtomicCommitResult
@@ -37,8 +43,23 @@ export interface SupplierRouteConcurrencyHooks {
   ) => string;
 }
 
-const parseSupplierMode = (val: unknown): 'sandbox_test' | 'live_production' =>
-  val === 'live_production' ? 'live_production' : 'sandbox_test';
+const parseSupplierMode = (val: unknown): SupplierApiMode =>
+  val === 'live_production'
+    ? 'live_production'
+    : val === 'uat_staging'
+    ? 'uat_staging'
+    : 'sandbox_test';
+
+const VALID_CERT_STEP_IDS = new Set<GlobalTixCertStepId>([
+  'auth_login',
+  'countries_map',
+  'catalog_hydrate',
+  'cea_availability',
+  'booking_reserve',
+  'booking_confirm_release',
+  'booking_details',
+  'transaction_cancel'
+]);
 
 const isIsoDateString = (val: unknown): val is string =>
   typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
@@ -92,22 +113,64 @@ export function registerSupplierRoutes(
     return false;
   };
 
-  app.get('/api/suppliers/status', (req, res) => {
+  const isAdminCallerAsync = async (req: express.Request): Promise<{ ok: boolean; email?: string }> => {
+    if (isAdminRequest(req)) {
+      return { ok: true, email: (req as any).adminSession?.email || 'admin' };
+    }
+    const headerToken = String(req.headers['x-firebase-id-token'] || '').trim();
+    if (headerToken) {
+      const verified = await verifyFirebaseAdminIdToken(headerToken);
+      if (verified) return { ok: true, email: verified.email };
+    }
+    const authHeader = String(req.headers.authorization || '').trim();
+    if (authHeader.startsWith('Bearer ')) {
+      const bearer = authHeader.slice(7).trim();
+      if (bearer.split('.').length === 3) {
+        const verified = await verifyFirebaseAdminIdToken(bearer);
+        if (verified) return { ok: true, email: verified.email };
+      }
+    }
+    return { ok: false };
+  };
+
+  const requireSupplierAdmin: express.RequestHandler = async (req, res, next) => {
+    const check = await isAdminCallerAsync(req);
+    if (!check.ok) {
+      return res.status(401).json({
+        ok: false,
+        code: 'ADMIN_AUTH_REQUIRED',
+        error: 'Admin authentication required.'
+      });
+    }
+    (req as any).supplierAdminEmail = check.email;
+    return next();
+  };
+
+  app.get('/api/suppliers/status', async (req, res) => {
     try {
       const globaltix = getGlobalTixEnvStatus();
-      if (!isAdminRequest(req)) {
+      const adminCheck = await isAdminCallerAsync(req);
+      if (!adminCheck.ok) {
         return res.json({
           ok: true,
+          runtime: 'express_server',
           providers: {
             globaltix: {
-              configured: Boolean((globaltix as any)?.configured),
-              mode: (globaltix as any)?.configured ? 'live_production' : 'sandbox_test'
+              configured: Boolean(globaltix.liveReady || globaltix.uatReady),
+              liveReady: globaltix.liveReady,
+              uatReady: globaltix.uatReady,
+              mode: globaltix.liveReady
+                ? 'live_production'
+                : globaltix.uatReady
+                ? 'uat_staging'
+                : 'sandbox_test'
             }
           }
         });
       }
       return res.json({
         ok: true,
+        runtime: 'express_server',
         providers: { globaltix }
       });
     } catch (err: any) {
@@ -118,7 +181,7 @@ export function registerSupplierRoutes(
     }
   });
 
-  app.post('/api/suppliers/test', requireAdminAuth, async (req, res) => {
+  app.post('/api/suppliers/test', requireSupplierAdmin, async (req, res) => {
     try {
       const mode = parseSupplierMode(req.body?.mode);
       const result = await testGlobalTixConnection(mode);
@@ -144,7 +207,30 @@ export function registerSupplierRoutes(
     }
   });
 
-  app.get('/api/suppliers/wallet', requireAdminAuth, async (req, res) => {
+  app.get('/api/suppliers/image', async (req, res) => {
+    try {
+      const name = String(req.query?.name || '').trim();
+      const mode = parseSupplierMode(req.query?.mode);
+      const img = await fetchGlobalTixImage({ mode, imageName: name });
+      if (!img.ok || !img.buffer || !img.contentType) {
+        return res.status(img.statusCode || 404).json({
+          ok: false,
+          error: img.error || 'GlobalTix image unavailable'
+        });
+      }
+      res.setHeader('Content-Type', img.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(200).send(img.buffer);
+    } catch (err: any) {
+      return res.status(502).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to stream supplier image')
+      });
+    }
+  });
+
+  app.get('/api/suppliers/wallet', requireSupplierAdmin, async (req, res) => {
     try {
       const mode = parseSupplierMode(req.query?.mode);
       const result = await getGlobalTixWalletBalance(mode);
@@ -157,7 +243,7 @@ export function registerSupplierRoutes(
     }
   });
 
-  app.get('/api/suppliers/sync-status', requireAdminAuth, (_req, res) => {
+  app.get('/api/suppliers/sync-status', requireSupplierAdmin, (_req, res) => {
     try {
       return res.json({
         ok: true,
@@ -172,7 +258,7 @@ export function registerSupplierRoutes(
     }
   });
 
-  app.post('/api/suppliers/sync-status/counts', requireAdminAuth, (req, res) => {
+  app.post('/api/suppliers/sync-status/counts', requireSupplierAdmin, (req, res) => {
     try {
       const syncLogId = String(req.body?.syncLogId || '').trim().slice(0, 80);
       const importedCount = Math.max(0, Math.min(10000, Math.floor(Number(req.body?.importedCount) || 0)));
@@ -190,7 +276,7 @@ export function registerSupplierRoutes(
     }
   });
 
-  app.post('/api/suppliers/sync', requireAdminAuth, async (req, res) => {
+  app.post('/api/suppliers/sync', requireSupplierAdmin, async (req, res) => {
     const mode = parseSupplierMode(req.body?.mode);
     const countryCodes = parseCountryCodes(req.body?.countryCodes);
     try {
@@ -258,13 +344,81 @@ export function registerSupplierRoutes(
     }
   });
 
+  app.post('/api/suppliers/availability-calendar', async (req, res) => {
+    try {
+      const mode = parseSupplierMode(req.body?.mode);
+      const supplierProductId = String(req.body?.supplierProductId || '').trim().slice(0, 120);
+      const supplierTicketTypeId = req.body?.supplierTicketTypeId
+        ? String(req.body.supplierTicketTypeId).trim().slice(0, 120)
+        : undefined;
+      const fromDate = req.body?.fromDate;
+      const days = Math.max(1, Math.min(29, Math.floor(Number(req.body?.days) || 14)));
+      const quantity = Math.max(1, Math.min(50, Math.floor(Number(req.body?.quantity) || 1)));
+      const fallbackNetMyr = Math.max(0, Number(req.body?.fallbackNetMyr) || 80);
+
+      if (!supplierProductId) {
+        return res.status(400).json({ ok: false, error: 'supplierProductId is required' });
+      }
+      if (!isIsoDateString(fromDate)) {
+        return res.status(400).json({ ok: false, error: 'fromDate must be YYYY-MM-DD' });
+      }
+
+      const result = await checkGlobalTixAvailabilityCalendar({
+        mode,
+        supplierProductId,
+        supplierTicketTypeId,
+        fromDate: fromDate.trim(),
+        days,
+        quantity,
+        fallbackNetMyr
+      });
+      return res.status(result.ok ? 200 : 502).json(result);
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Availability calendar lookup failed')
+      });
+    }
+  });
+
+  app.get('/api/suppliers/certify/history', requireSupplierAdmin, (_req, res) => {
+    try {
+      return res.json({ ok: true, runs: getRecentGlobalTixCertificationRuns() });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to read certification history')
+      });
+    }
+  });
+
+  app.post('/api/suppliers/certify', requireSupplierAdmin, async (req, res) => {
+    try {
+      const mode = parseSupplierMode(req.body?.mode);
+      const rawStep = String(req.body?.stepId || '').trim() as GlobalTixCertStepId;
+      const stepId = rawStep && VALID_CERT_STEP_IDS.has(rawStep) ? rawStep : undefined;
+      const run = await runGlobalTixCertificationSuite({
+        mode,
+        stepId,
+        executedBy: (req as any).supplierAdminEmail || 'admin',
+        allowLiveTransactionalTest: Boolean(req.body?.allowLiveTransactionalTest)
+      });
+      return res.json({ ok: true, run });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Certification runner failed')
+      });
+    }
+  });
+
   const handleSupplierBookingIssuance = async (
     req: express.Request,
     res: express.Response,
     forceRetry: boolean
   ) => {
     try {
-      const adminCaller = isAdminRequest(req);
+      const adminCaller = (await isAdminCallerAsync(req)).ok;
       const mode = parseSupplierMode(req.body?.mode);
       const bookingId = String(req.body?.bookingId || '').trim().slice(0, 120);
       const itemId = String(req.body?.itemId || '').trim().slice(0, 120);
@@ -431,7 +585,7 @@ export function registerSupplierRoutes(
   };
 
   app.post('/api/suppliers/book', (req, res) => handleSupplierBookingIssuance(req, res, false));
-  app.post('/api/suppliers/retry-booking', requireAdminAuth, (req, res) =>
+  app.post('/api/suppliers/retry-booking', requireSupplierAdmin, (req, res) =>
     handleSupplierBookingIssuance(req, res, true)
   );
 
@@ -474,7 +628,7 @@ export function registerSupplierRoutes(
     }
   });
 
-  app.post('/api/suppliers/cancel', requireAdminAuth, async (req, res) => {
+  app.post('/api/suppliers/cancel', requireSupplierAdmin, async (req, res) => {
     try {
       const mode = parseSupplierMode(req.body?.mode);
       const bookingId = String(req.body?.bookingId || '').trim().slice(0, 120);
@@ -505,7 +659,7 @@ export function registerSupplierRoutes(
     }
   });
 
-  app.get('/api/suppliers/webhooks/logs', requireAdminAuth, (_req, res) => {
+  app.get('/api/suppliers/webhooks/logs', requireSupplierAdmin, (_req, res) => {
     try {
       return res.json({ ok: true, events: getRecentGlobalTixWebhooks() });
     } catch (err: any) {
@@ -552,7 +706,7 @@ export function registerSupplierRoutes(
     }
   });
 
-  app.post('/api/suppliers/webhooks/simulate', requireAdminAuth, (req, res) => {
+  app.post('/api/suppliers/webhooks/simulate', requireSupplierAdmin, (req, res) => {
     try {
       const bookingId = String(req.body?.bookingId || '').trim().slice(0, 120);
       const referenceNumber = String(req.body?.referenceNumber || '').trim().slice(0, 120);

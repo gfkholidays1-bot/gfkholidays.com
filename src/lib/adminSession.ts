@@ -71,6 +71,32 @@ export function getAdminAuthHeaders(extra: Record<string, string> = {}): Record<
   };
 }
 
+/**
+ * Async variant that also attaches the active Firebase Auth ID token (`X-Firebase-Id-Token`)
+ * so Netlify serverless proxy functions can cryptographically verify the signed-in Admin.
+ */
+export async function getAdminAuthHeadersAsync(
+  extra: Record<string, string> = {}
+): Promise<Record<string, string>> {
+  const headers = getAdminAuthHeaders(extra);
+  try {
+    const { auth } = await import('./firebase');
+    const user = auth?.currentUser;
+    if (user) {
+      const idToken = await user.getIdToken();
+      if (idToken) {
+        headers['X-Firebase-Id-Token'] = idToken;
+        if (!headers.Authorization || headers.Authorization.includes('firebase_direct_mfa:')) {
+          headers.Authorization = `Bearer ${idToken}`;
+        }
+      }
+    }
+  } catch {
+    // Keep existing headers if Firebase Auth is unavailable
+  }
+  return headers;
+}
+
 export function subscribeAdminSession(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

@@ -21,8 +21,9 @@ import {
   computeTicketSellingRates,
   getMergedSupplierConfig
 } from '../lib/supplierPricing';
-import { getAdminAuthHeaders } from '../lib/adminSession';
+import { getAdminAuthHeadersAsync } from '../lib/adminSession';
 import { apiFetch } from '../lib/csrf';
+import { listSupplierSyncLogs, saveSupplierSyncLog } from '../lib/supplierFirestore';
 
 interface GlobalTixEnvStatus {
   hasBaseUrl: boolean;
@@ -32,6 +33,10 @@ interface GlobalTixEnvStatus {
   hasApiKey: boolean;
   hasWebhookSecret: boolean;
   liveReady: boolean;
+  uatReady?: boolean;
+  hasUatBaseUrl?: boolean;
+  hasUatCreds?: boolean;
+  uatBaseUrlHost?: string;
   hasCachedJwt: boolean;
   jwtExpiresAt: string | null;
   baseUrlHost: string;
@@ -120,6 +125,7 @@ export default function GlobalTixSyncStatus({
   );
 
   const [statusData, setStatusData] = useState<SyncStatusApiResponse | null>(null);
+  const [persistedLogs, setPersistedLogs] = useState<GlobalTixSyncRunLog[]>([]);
   const [loadingStatus, setLoadingStatus] = useState<boolean>(false);
   const [syncingNow, setSyncingNow] = useState<boolean>(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -128,7 +134,14 @@ export default function GlobalTixSyncStatus({
     if (!quiet) setLoadingStatus(true);
     setFetchError(null);
     try {
-      const res = await fetch('/api/suppliers/sync-status');
+      const [headers, storedLogs] = await Promise.all([
+        getAdminAuthHeadersAsync(),
+        listSupplierSyncLogs(25).catch(() => [] as GlobalTixSyncRunLog[])
+      ]);
+      if (storedLogs.length > 0) {
+        setPersistedLogs(storedLogs);
+      }
+      const res = await fetch('/api/suppliers/sync-status', { headers });
       const data = await res.json();
       if (!res.ok || !data?.ok) {
         setFetchError(data?.error || 'Unable to load GlobalTix sync telemetry.');
@@ -160,10 +173,12 @@ export default function GlobalTixSyncStatus({
 
   const handleRunSyncNow = async () => {
     setSyncingNow(true);
+    const syncStartedAt = Date.now();
     try {
+      const authHeaders = await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' });
       const res = await apiFetch('/api/suppliers/sync', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: authHeaders,
         body: JSON.stringify({
           provider: 'globaltix',
           mode: config.mode,
@@ -175,6 +190,21 @@ export default function GlobalTixSyncStatus({
       const data = await res.json();
 
       if (!res.ok || !data?.ok || !Array.isArray(data.tickets)) {
+        const errLog: GlobalTixSyncRunLog = {
+          id: data?.syncLogId || `gt-sync-err-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          mode: config.mode,
+          status: 'ERROR',
+          endpoint: '/product/list',
+          countryCodes: selectedCountries,
+          importedCount: 0,
+          updatedCount: 0,
+          totalReturned: 0,
+          durationMs: typeof data?.durationMs === 'number' ? data.durationMs : Date.now() - syncStartedAt,
+          httpStatus: res.status,
+          errorMessage: data?.warning || data?.error || 'GlobalTix catalog sync returned an error.'
+        };
+        await saveSupplierSyncLog(errLog);
         showToast(data?.warning || data?.error || 'GlobalTix catalog sync returned an error.');
         await fetchSyncStatus(true);
         return;
@@ -228,11 +258,27 @@ export default function GlobalTixSyncStatus({
       };
       await persistSupplierConfig(nextCfg);
 
+      const syncLogRecord: GlobalTixSyncRunLog = {
+        id: data.syncLogId || `gt-sync-${Date.now()}`,
+        timestamp: data.syncedAt || new Date().toISOString(),
+        mode: (data.mode || config.mode) as GlobalTixSyncRunLog['mode'],
+        status: 'SUCCESS',
+        endpoint: '/product/list',
+        countryCodes: Array.isArray(data.syncedCountries) ? data.syncedCountries : selectedCountries,
+        importedCount: addedCount,
+        updatedCount,
+        totalReturned: data.tickets.length,
+        durationMs: typeof data.durationMs === 'number' ? data.durationMs : Date.now() - syncStartedAt,
+        httpStatus: 200
+      };
+      await saveSupplierSyncLog(syncLogRecord);
+
       if (data.syncLogId) {
         try {
+          const countHeaders = await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' });
           await apiFetch('/api/suppliers/sync-status/counts', {
             method: 'POST',
-            headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+            headers: countHeaders,
             body: JSON.stringify({
               syncLogId: data.syncLogId,
               importedCount: addedCount,
@@ -261,31 +307,67 @@ export default function GlobalTixSyncStatus({
     [tickets]
   );
 
-  const effectiveLastSuccessAt = statusData?.lastSuccessAt || config.lastSyncedAt || null;
+  const mergedLogs = useMemo(() => {
+    const byId = new Map<string, GlobalTixSyncRunLog>();
+    for (const item of persistedLogs) {
+      if (item?.id) byId.set(item.id, item);
+    }
+    for (const item of statusData?.recentLogs || []) {
+      if (item?.id) byId.set(item.id, item);
+    }
+    return Array.from(byId.values())
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 25);
+  }, [persistedLogs, statusData?.recentLogs]);
+
+  const recentLogs = mergedLogs;
+  const recentErrors = useMemo(
+    () => mergedLogs.filter((l) => l.status === 'ERROR').slice(0, 15),
+    [mergedLogs]
+  );
+  const lastSuccessLog = useMemo(
+    () => mergedLogs.find((l) => l.status === 'SUCCESS') || null,
+    [mergedLogs]
+  );
+
+  const effectiveLastSuccessAt =
+    statusData?.lastSuccessAt || lastSuccessLog?.timestamp || config.lastSyncedAt || null;
   const effectiveImportedCount =
     statusData && statusData.lastSuccessAt
       ? statusData.lastImportedCount
-      : config.lastSyncedAddedCount ?? 0;
+      : lastSuccessLog?.importedCount ?? config.lastSyncedAddedCount ?? 0;
   const effectiveUpdatedCount =
     statusData && statusData.lastSuccessAt
       ? statusData.lastUpdatedCount
-      : config.lastSyncedUpdatedCount ?? 0;
+      : lastSuccessLog?.updatedCount ?? config.lastSyncedUpdatedCount ?? 0;
   const effectiveCountries =
     statusData && statusData.lastSuccessAt && statusData.lastCountries.length > 0
       ? statusData.lastCountries
-      : config.lastSyncedCountries && config.lastSyncedCountries.length > 0
-        ? config.lastSyncedCountries
-        : selectedCountries;
+      : lastSuccessLog?.countryCodes?.length
+        ? lastSuccessLog.countryCodes
+        : config.lastSyncedCountries && config.lastSyncedCountries.length > 0
+          ? config.lastSyncedCountries
+          : selectedCountries;
   const effectiveDurationMs =
     statusData && statusData.lastSuccessAt
       ? statusData.lastDurationMs
-      : config.lastSyncDurationMs ?? null;
+      : lastSuccessLog?.durationMs ?? config.lastSyncDurationMs ?? null;
 
-  const recentErrors = statusData?.recentErrors || [];
-  const recentLogs = statusData?.recentLogs || [];
-  const errorCount = statusData?.errorRuns ?? recentErrors.length;
+  const errorCount = Math.max(statusData?.errorRuns ?? 0, recentErrors.length);
+  const successCount = Math.max(
+    statusData?.successfulRuns ?? 0,
+    mergedLogs.filter((l) => l.status === 'SUCCESS').length
+  );
   const modeLabel =
-    config.mode === 'live_production' ? 'Live Production Mode' : 'Sandbox Test Mode';
+    config.mode === 'live_production'
+      ? 'Live Production Mode'
+      : config.mode === 'uat_staging'
+        ? 'UAT / Staging Mode'
+        : 'Sandbox Simulator Mode';
+  const activeHostLabel =
+    config.mode === 'uat_staging'
+      ? statusData?.env?.uatBaseUrlHost || 'uat-api.globaltix.com'
+      : statusData?.env?.baseUrlHost || 'api.globaltix.com';
 
   return (
     <div className="space-y-6">
@@ -299,7 +381,7 @@ export default function GlobalTixSyncStatus({
           <p className="text-sm text-zinc-500">
             Catalog endpoint monitor for{' '}
             <span className="font-mono text-xs text-zinc-700">
-              {statusData?.env?.baseUrlHost || 'uat-api.globaltix.com'}/product/list
+              {activeHostLabel}/product/list
             </span>{' '}
             &middot; {modeLabel} &middot; Countries: {selectedCountries.join(', ')}
           </p>
@@ -482,7 +564,11 @@ export default function GlobalTixSyncStatus({
                       {errLog.httpStatus ?? 'ERR'}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap text-zinc-700">
-                      {errLog.mode === 'live_production' ? 'Live' : 'Sandbox'}
+                      {errLog.mode === 'live_production'
+                        ? 'Live'
+                        : errLog.mode === 'uat_staging'
+                          ? 'UAT'
+                          : 'Sandbox'}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap text-zinc-700 font-medium">
                       {(errLog.countryCodes || []).join(', ') || 'MY'}
@@ -511,7 +597,7 @@ export default function GlobalTixSyncStatus({
             </p>
           </div>
           <div className="text-xs font-semibold text-zinc-500 tabular-nums">
-            {statusData?.successfulRuns ?? 0} succeeded &middot; {statusData?.errorRuns ?? 0} failed
+            {successCount} succeeded &middot; {errorCount} failed
           </div>
         </div>
 
@@ -558,7 +644,11 @@ export default function GlobalTixSyncStatus({
                       )}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap text-zinc-700">
-                      {run.mode === 'live_production' ? 'Live' : 'Sandbox'}
+                      {run.mode === 'live_production'
+                        ? 'Live'
+                        : run.mode === 'uat_staging'
+                          ? 'UAT'
+                          : 'Sandbox'}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap text-zinc-700 font-medium">
                       {(run.countryCodes || []).join(', ') || 'MY'}

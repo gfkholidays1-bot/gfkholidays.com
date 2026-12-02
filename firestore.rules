@@ -196,6 +196,120 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidSupplierBooking(data, docId) {
+      return data.keys().hasAll([
+          'id', 'bookingId', 'provider', 'mode', 'supplierProductId',
+          'fulfillmentStatus', 'wholesaleNetTotalMyr', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'bookingId', 'provider', 'mode', 'supplierProductId',
+          'supplierTicketTypeId', 'supplierReferenceNumber', 'supplierBookingRef',
+          'supplierReservationId', 'supplierVoucherCode', 'supplierTicketPdfUrl',
+          'supplierQrData', 'fulfillmentStatus', 'wholesaleNetTotalMyr',
+          'isCancellable', 'travelDate', 'timeSlot', 'customerName',
+          'errorMessage', 'fulfilledAt', 'cancelledAt', 'cancellationReason', 'updatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.bookingId, 1, 128)
+        && data.provider in ['globaltix', 'viator', 'klook', 'hotelbeds']
+        && data.mode in ['sandbox_test', 'uat_staging', 'live_production']
+        && isValidString(data.supplierProductId, 1, 128)
+        && data.fulfillmentStatus in [
+          'NOT_APPLICABLE', 'PENDING_PAYMENT', 'PROCESSING_TICKET',
+          'ISSUED', 'OPS_FALLBACK_REQUIRED', 'MANUALLY_RESOLVED', 'CANCELLED'
+        ]
+        && (data.wholesaleNetTotalMyr is int || data.wholesaleNetTotalMyr is float)
+        && data.wholesaleNetTotalMyr >= 0
+        && data.wholesaleNetTotalMyr <= 10000000
+        && isValidString(data.updatedAt, 4, 64)
+        && (!('isCancellable' in data) || data.isCancellable is bool)
+        && isOptionalString(data, 'supplierTicketTypeId', 128)
+        && isOptionalString(data, 'supplierReferenceNumber', 128)
+        && isOptionalString(data, 'supplierBookingRef', 128)
+        && isOptionalString(data, 'supplierReservationId', 128)
+        && isOptionalString(data, 'supplierVoucherCode', 160)
+        && isOptionalString(data, 'supplierTicketPdfUrl', 1000)
+        && isOptionalString(data, 'supplierQrData', 1000)
+        && isOptionalString(data, 'travelDate', 40)
+        && isOptionalString(data, 'timeSlot', 64)
+        && isOptionalString(data, 'customerName', 160)
+        && isOptionalString(data, 'errorMessage', 1000)
+        && isOptionalString(data, 'fulfilledAt', 64)
+        && isOptionalString(data, 'cancelledAt', 64)
+        && isOptionalString(data, 'cancellationReason', 500);
+    }
+
+    function isValidSupplierSyncLog(data, docId) {
+      return data.keys().hasAll([
+          'id', 'timestamp', 'mode', 'status', 'endpoint', 'countryCodes',
+          'importedCount', 'updatedCount', 'totalReturned', 'durationMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'timestamp', 'mode', 'status', 'endpoint', 'countryCodes',
+          'importedCount', 'updatedCount', 'totalReturned', 'durationMs',
+          'httpStatus', 'errorMessage'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.timestamp, 4, 64)
+        && data.mode in ['sandbox_test', 'uat_staging', 'live_production']
+        && data.status in ['SUCCESS', 'ERROR']
+        && isValidString(data.endpoint, 1, 500)
+        && data.countryCodes is list
+        && data.countryCodes.size() <= 30
+        && (data.importedCount is int || data.importedCount is float)
+        && data.importedCount >= 0 && data.importedCount <= 100000
+        && (data.updatedCount is int || data.updatedCount is float)
+        && data.updatedCount >= 0 && data.updatedCount <= 100000
+        && (data.totalReturned is int || data.totalReturned is float)
+        && data.totalReturned >= 0 && data.totalReturned <= 100000
+        && (data.durationMs is int || data.durationMs is float)
+        && data.durationMs >= 0 && data.durationMs <= 600000
+        && isOptionalNumber(data, 'httpStatus', 100, 599)
+        && isOptionalString(data, 'errorMessage', 1000);
+    }
+
+    function isValidSupplierWebhookEvent(data, docId) {
+      return data.keys().hasAll(['id', 'receivedAt', 'eventType', 'mode', 'status', 'summary'])
+        && data.keys().hasOnly([
+          'id', 'receivedAt', 'eventType', 'mode', 'bookingId',
+          'referenceNumber', 'status', 'summary', 'ticketPdfUrl'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.receivedAt, 4, 64)
+        && isValidString(data.eventType, 1, 120)
+        && data.mode in ['sandbox_test', 'uat_staging', 'live_production']
+        && data.status in ['APPLIED', 'IGNORED', 'REJECTED']
+        && isValidString(data.summary, 1, 1000)
+        && isOptionalString(data, 'bookingId', 128)
+        && isOptionalString(data, 'referenceNumber', 128)
+        && isOptionalString(data, 'ticketPdfUrl', 1000);
+    }
+
+    function isValidSupplierCertRun(data, docId) {
+      return data.keys().hasAll([
+          'id', 'mode', 'executedAt', 'overallStatus', 'passedCount', 'totalCount', 'steps'
+        ])
+        && data.keys().hasOnly([
+          'id', 'mode', 'executedAt', 'executedBy', 'overallStatus',
+          'passedCount', 'totalCount', 'steps'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.mode in ['sandbox_test', 'uat_staging', 'live_production']
+        && isValidString(data.executedAt, 4, 64)
+        && isOptionalString(data, 'executedBy', 160)
+        && data.overallStatus in ['PASSED', 'PARTIAL', 'FAILED']
+        && (data.passedCount is int || data.passedCount is float)
+        && data.passedCount >= 0 && data.passedCount <= 20
+        && (data.totalCount is int || data.totalCount is float)
+        && data.totalCount >= 1 && data.totalCount <= 20
+        && data.steps is list
+        && data.steps.size() <= 12;
+    }
+
     // Account Management: Authorized Google/Gmail users for Admin Portal (Primary Owner: isveenkaur07@gmail.com)
     match /admin_users/{emailId} {
       allow get: if isValidEmailId(emailId) && (isSuperAdmin() || (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email == emailId));
@@ -220,6 +334,28 @@ service cloud.firestore {
     match /_diagnostics/{docId} {
       allow get, create, update, delete: if isAdmin() && isValidId(docId);
       allow list: if isAdmin();
+    }
+
+    // Admin-only GlobalTix supplier operational records, sync logs, webhook logs, and certification runs
+    match /supplier_bookings/{docId} {
+      allow get, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidSupplierBooking(incoming(), docId);
+    }
+    match /supplier_sync_logs/{docId} {
+      allow get, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidSupplierSyncLog(incoming(), docId);
+    }
+    match /supplier_webhooks/{docId} {
+      allow get, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidSupplierWebhookEvent(incoming(), docId);
+    }
+    match /supplier_cert_runs/{docId} {
+      allow get, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidSupplierCertRun(incoming(), docId);
     }
 
     // Storefront public catalog & media collections: public read, Admin-only write
