@@ -1,4 +1,4 @@
-import { jsPDF } from 'jspdf';
+import type { jsPDF as JsPdfDocument } from 'jspdf';
 import { Booking, GlobalSettings, InvoiceTemplateConfig } from '../types';
 
 export interface NormalizedInvoiceLineItem {
@@ -398,7 +398,8 @@ export async function buildInvoicePdfDocument(
   booking: Partial<Booking> & { customerName?: string },
   product?: any,
   settings?: Partial<GlobalSettings>
-): Promise<jsPDF> {
+): Promise<JsPdfDocument> {
+  const { jsPDF } = await import('jspdf');
   const model = resolveInvoiceModel(booking, product, settings);
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = 210;

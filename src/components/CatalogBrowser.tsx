@@ -42,11 +42,17 @@ import {
   ExternalLink,
   Eye,
   Camera,
-  GitCompare
+  GitCompare,
+  Maximize2
 } from 'lucide-react';
 import PackageQuickViewModal from './PackageQuickViewModal';
 import CardPhotoCarousel from './CardPhotoCarousel';
-import { resolveCatalogGallery } from '../lib/photoStorage';
+import PhotoLightboxModal from './PhotoLightboxModal';
+import {
+  getOptimizedImageUrl,
+  parsePhotoPosition,
+  resolveCatalogGallery
+} from '../lib/photoStorage';
 import { evaluateCatalogSearch, scoreCatalogTextMatch } from '../lib/smartSearchEngine';
 import {
   getMergedSupplierConfig,
@@ -261,6 +267,12 @@ export default function CatalogBrowser({
   const [modalNights, setModalNights] = useState(2);
   const [modalSlot, setModalSlot] = useState('10:00 AM');
   const [modalPhotoIdx, setModalPhotoIdx] = useState(0);
+  const [lightboxState, setLightboxState] = useState<{
+    images: string[];
+    index: number;
+    title: string;
+    fallbackUrl?: string;
+  } | null>(null);
 
   useEffect(() => {
     setModalPhotoIdx(0);
@@ -1680,7 +1692,7 @@ export default function CatalogBrowser({
                         imageMap={imageMap}
                         fallbackKey="langkawi"
                         alt={pkg.title}
-                        className="h-44 lg:h-full lg:min-h-[210px] bg-zinc-950"
+                        className="aspect-[16/10] lg:aspect-auto lg:h-full lg:min-h-[210px] bg-zinc-950"
                         accentColorClass="text-emerald-300"
                         counterPositionClass="bottom-8 right-2.5"
                       >
@@ -2021,7 +2033,7 @@ export default function CatalogBrowser({
                         imageMap={imageMap}
                         fallbackKey="petronas"
                         alt={tk.name}
-                        className="h-40 sm:h-44 bg-zinc-950"
+                        className="aspect-[4/3] bg-zinc-950"
                         accentColorClass="text-purple-300"
                         counterPositionClass="bottom-8 right-2.5"
                       >
@@ -2208,7 +2220,7 @@ export default function CatalogBrowser({
                       imageMap={imageMap}
                       fallbackKey="hotel"
                       alt={ht.name}
-                      className="h-44 lg:h-full lg:min-h-[210px] bg-zinc-950"
+                      className="aspect-[16/10] lg:aspect-auto lg:h-full lg:min-h-[210px] bg-zinc-950"
                       accentColorClass="text-emerald-300"
                       counterPositionClass="bottom-8 right-2.5"
                     >
@@ -2448,7 +2460,7 @@ export default function CatalogBrowser({
                       imageMap={imageMap}
                       fallbackKey="transfer"
                       alt={tr.name}
-                      className="h-36 sm:h-44 bg-zinc-950"
+                      className="aspect-[16/10] bg-zinc-950"
                       accentColorClass="text-blue-300"
                       counterPositionClass="top-2.5 right-2.5"
                     >
@@ -2551,7 +2563,7 @@ export default function CatalogBrowser({
                       imageMap={imageMap}
                       fallbackKey="petronas"
                       alt={tk.name}
-                      className="h-36 sm:h-44 bg-zinc-950"
+                      className="aspect-[4/3] bg-zinc-950"
                       accentColorClass="text-rose-300"
                       counterPositionClass="top-2.5 right-2.5"
                     >
@@ -2623,7 +2635,7 @@ export default function CatalogBrowser({
                       imageMap={imageMap}
                       fallbackKey="langkawi"
                       alt={pkg.title}
-                      className="h-36 sm:h-44 bg-zinc-950"
+                      className="aspect-[16/10] bg-zinc-950"
                       accentColorClass="text-cyan-300"
                       counterPositionClass="top-2.5 right-2.5"
                     >
@@ -2936,37 +2948,60 @@ export default function CatalogBrowser({
               {(() => {
                 const tkGallery = resolveCatalogGallery(activeTicketModal.image, activeTicketModal.mediaUrls, imageMap, 'petronas');
                 const safeIdx = Math.min(modalPhotoIdx, Math.max(0, tkGallery.length - 1));
+                const activeParsed = parsePhotoPosition(tkGallery[safeIdx]);
                 return (
                   <div className="space-y-2">
-                    <div className="relative h-40 sm:h-44 rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-200">
+                    <div
+                      onClick={() =>
+                        setLightboxState({
+                          images: tkGallery,
+                          index: safeIdx,
+                          title: activeTicketModal.name,
+                          fallbackUrl: imageMap.petronas
+                        })
+                      }
+                      title="Click to view full uncropped photo"
+                      className="relative aspect-[16/10] max-h-[300px] w-full rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-200 cursor-zoom-in"
+                    >
                       <img
-                        src={tkGallery[safeIdx]}
+                        src={getOptimizedImageUrl(tkGallery[safeIdx], 1000, 80)}
                         alt={activeTicketModal.name}
+                        decoding="async"
                         referrerPolicy="no-referrer"
+                        style={{ objectPosition: activeParsed.objectPosition }}
                         onError={(e) => { (e.target as HTMLImageElement).src = imageMap.petronas; }}
                         className="w-full h-full object-cover"
                       />
-                      {tkGallery.length > 1 && (
-                        <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-zinc-950/75 text-white text-[10.5px] font-bold inline-flex items-center gap-1 tabular-nums">
-                          <Camera className="w-3 h-3 text-purple-300" />
-                          {safeIdx + 1} / {tkGallery.length}
-                        </span>
-                      )}
+                      <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-zinc-950/75 text-white text-[10.5px] font-bold inline-flex items-center gap-1 tabular-nums">
+                        <Maximize2 className="w-3 h-3 text-purple-300" />
+                        {tkGallery.length > 1 ? `${safeIdx + 1} / ${tkGallery.length} · Full View` : 'Full Photo'}
+                      </span>
                     </div>
                     {tkGallery.length > 1 && (
                       <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-                        {tkGallery.map((url, idx) => (
-                          <button
-                            key={`${url}-${idx}`}
-                            type="button"
-                            onClick={() => setModalPhotoIdx(idx)}
-                            className={`w-16 h-11 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
-                              safeIdx === idx ? 'border-purple-600 opacity-100' : 'border-zinc-200 opacity-70 hover:opacity-100'
-                            }`}
-                          >
-                            <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                          </button>
-                        ))}
+                        {tkGallery.map((url, idx) => {
+                          const p = parsePhotoPosition(url);
+                          return (
+                            <button
+                              key={`${p.src}-${idx}`}
+                              type="button"
+                              onClick={() => setModalPhotoIdx(idx)}
+                              className={`w-16 h-12 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
+                                safeIdx === idx ? 'border-purple-600 opacity-100' : 'border-zinc-200 opacity-70 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={getOptimizedImageUrl(url, 240, 72)}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: p.objectPosition }}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -3378,37 +3413,60 @@ export default function CatalogBrowser({
               {(() => {
                 const htGallery = resolveCatalogGallery(activeHotelModal.image, activeHotelModal.mediaUrls, imageMap, 'hotel');
                 const safeIdx = Math.min(modalPhotoIdx, Math.max(0, htGallery.length - 1));
+                const activeParsed = parsePhotoPosition(htGallery[safeIdx]);
                 return (
                   <div className="space-y-2">
-                    <div className="relative h-40 sm:h-44 rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-200">
+                    <div
+                      onClick={() =>
+                        setLightboxState({
+                          images: htGallery,
+                          index: safeIdx,
+                          title: activeHotelModal.name,
+                          fallbackUrl: imageMap.hotel
+                        })
+                      }
+                      title="Click to view full uncropped photo"
+                      className="relative aspect-[16/10] max-h-[300px] w-full rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-200 cursor-zoom-in"
+                    >
                       <img
-                        src={htGallery[safeIdx]}
+                        src={getOptimizedImageUrl(htGallery[safeIdx], 1000, 80)}
                         alt={activeHotelModal.name}
+                        decoding="async"
                         referrerPolicy="no-referrer"
+                        style={{ objectPosition: activeParsed.objectPosition }}
                         onError={(e) => { (e.target as HTMLImageElement).src = imageMap.hotel; }}
                         className="w-full h-full object-cover"
                       />
-                      {htGallery.length > 1 && (
-                        <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-zinc-950/75 text-white text-[10.5px] font-bold inline-flex items-center gap-1 tabular-nums">
-                          <Camera className="w-3 h-3 text-emerald-300" />
-                          {safeIdx + 1} / {htGallery.length}
-                        </span>
-                      )}
+                      <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-zinc-950/75 text-white text-[10.5px] font-bold inline-flex items-center gap-1 tabular-nums">
+                        <Maximize2 className="w-3 h-3 text-emerald-300" />
+                        {htGallery.length > 1 ? `${safeIdx + 1} / ${htGallery.length} · Full View` : 'Full Photo'}
+                      </span>
                     </div>
                     {htGallery.length > 1 && (
                       <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-                        {htGallery.map((url, idx) => (
-                          <button
-                            key={`${url}-${idx}`}
-                            type="button"
-                            onClick={() => setModalPhotoIdx(idx)}
-                            className={`w-16 h-11 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
-                              safeIdx === idx ? 'border-emerald-600 opacity-100' : 'border-zinc-200 opacity-70 hover:opacity-100'
-                            }`}
-                          >
-                            <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                          </button>
-                        ))}
+                        {htGallery.map((url, idx) => {
+                          const p = parsePhotoPosition(url);
+                          return (
+                            <button
+                              key={`${p.src}-${idx}`}
+                              type="button"
+                              onClick={() => setModalPhotoIdx(idx)}
+                              className={`w-16 h-12 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
+                                safeIdx === idx ? 'border-emerald-600 opacity-100' : 'border-zinc-200 opacity-70 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={getOptimizedImageUrl(url, 240, 72)}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: p.objectPosition }}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -3740,6 +3798,16 @@ export default function CatalogBrowser({
           </div>
         );
       })()}
+
+      {lightboxState && (
+        <PhotoLightboxModal
+          images={lightboxState.images}
+          initialIndex={lightboxState.index}
+          title={lightboxState.title}
+          fallbackUrl={lightboxState.fallbackUrl}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
     </div>
   );
 }

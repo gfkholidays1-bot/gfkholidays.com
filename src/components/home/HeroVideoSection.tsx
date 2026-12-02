@@ -15,11 +15,13 @@ import {
 } from 'lucide-react';
 import { GlobalSettings, Hotel, Package, Ticket, TransportRoute } from '../../types';
 import {
+  cacheHttpVideoInBackground,
   DEFAULT_SCENIC_HERO_VIDEO,
   getCachedPlayableVideoUrl,
   getHeroPosterCache,
   getUploadedServerVideoUrl,
   getVideoSourceMode,
+  getWarmHttpBlobUrl,
   isDirectVideoSource,
   loadVideoBlob
 } from '../../lib/videoStorage';
@@ -59,9 +61,21 @@ export default function HeroVideoSection({
   const [searchFocused, setSearchFocused] = useState(false);
   const [videoSrc, setVideoSrc] = useState<string>(() => {
     const configured = settings.heroVideoUrl || DEFAULT_SCENIC_HERO_VIDEO;
-    return isDirectVideoSource(configured) ? configured : DEFAULT_SCENIC_HERO_VIDEO;
+    const direct = isDirectVideoSource(configured) ? configured : DEFAULT_SCENIC_HERO_VIDEO;
+    return getWarmHttpBlobUrl(direct) || direct;
   });
+  const [videoReady, setVideoReady] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setPrefersReducedMotion(mq.matches);
+    const onChange = (ev: MediaQueryListEvent) => setPrefersReducedMotion(ev.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
 
   const posterImage = useMemo(() => {
     const cached = getHeroPosterCache();
@@ -78,6 +92,7 @@ export default function HeroVideoSection({
 
   useEffect(() => {
     let active = true;
+    setVideoReady(false);
     const resolvePlayableVideo = async () => {
       try {
         const mode = settings.heroVideoSource || getVideoSourceMode();
@@ -182,28 +197,40 @@ export default function HeroVideoSection({
       className="relative w-full overflow-hidden text-white"
       style={{ backgroundColor: settings.heroBgColor || '#091e1a' }}
     >
-      {/* Background Video or Fallback Image */}
+      {/* Instant Frame-0 Poster + Smooth Crossfading Background Video */}
       <div className="absolute inset-0">
-        {!videoFailed && videoSrc ? (
+        <img
+          src={posterImage}
+          alt="Malaysia skyline and tropical destinations"
+          loading="eager"
+          decoding="sync"
+          fetchPriority="high"
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+        {!prefersReducedMotion && !videoFailed && videoSrc && (
           <video
             key={videoSrc}
             autoPlay
             loop
             muted
             playsInline
+            preload="metadata"
             poster={posterImage}
+            onCanPlay={() => {
+              setVideoReady(true);
+              if (videoSrc.startsWith('http://') || videoSrc.startsWith('https://')) {
+                cacheHttpVideoInBackground(videoSrc);
+              }
+            }}
+            onPlaying={() => setVideoReady(true)}
             onError={() => setVideoFailed(true)}
-            className="w-full h-full object-cover"
+            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${
+              videoReady ? 'opacity-100' : 'opacity-0'
+            }`}
           >
             <source src={videoSrc} type="video/mp4" />
           </video>
-        ) : (
-          <img
-            src={posterImage}
-            alt="Malaysia skyline and tropical destinations"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
-          />
         )}
         <div
           className="absolute inset-0"

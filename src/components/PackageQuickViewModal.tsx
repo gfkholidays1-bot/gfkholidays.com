@@ -12,7 +12,8 @@ import {
   Info,
   Camera,
   Car,
-  UtensilsCrossed
+  UtensilsCrossed,
+  Maximize2
 } from 'lucide-react';
 import { Package } from '../types';
 import {
@@ -20,6 +21,8 @@ import {
   formatDaysNights,
   formatItineraryDayDetails
 } from '../lib/editorialCopy';
+import { getOptimizedImageUrl, parsePhotoPosition } from '../lib/photoStorage';
+import PhotoLightboxModal from './PhotoLightboxModal';
 
 interface PackageQuickViewModalProps {
   pkg: Package | null;
@@ -47,21 +50,23 @@ export default function PackageQuickViewModal({
   onViewFullDetails
 }: PackageQuickViewModalProps) {
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   useEffect(() => {
     setActivePhotoIdx(0);
+    setLightboxOpen(false);
   }, [pkg?.id]);
 
   useEffect(() => {
     if (!pkg) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !lightboxOpen) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [pkg, onClose]);
+  }, [pkg, onClose, lightboxOpen]);
 
   if (!pkg) return null;
 
@@ -82,7 +87,9 @@ export default function PackageQuickViewModal({
       ? galleryImages
       : [imageUrl].filter(Boolean);
   const safePhotoIdx = Math.min(activePhotoIdx, Math.max(0, normalizedGallery.length - 1));
-  const activeHeroSrc = normalizedGallery[safePhotoIdx] || imageUrl;
+  const activeHeroRaw = normalizedGallery[safePhotoIdx] || imageUrl;
+  const activeHeroParsed = parsePhotoPosition(activeHeroRaw);
+  const activeHeroSrc = getOptimizedImageUrl(activeHeroRaw, 1100, 80);
 
   return (
     <div
@@ -94,14 +101,20 @@ export default function PackageQuickViewModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl bg-white rounded-t-3xl sm:rounded-3xl max-h-[90vh] flex flex-col overflow-hidden text-zinc-900 shadow-2xl border border-zinc-200/80"
+        className="w-full max-w-2xl bg-white rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col overflow-hidden text-zinc-900 shadow-2xl border border-zinc-200/80"
       >
-        {/* Top Hero Image Header */}
-        <div className="relative h-48 sm:h-56 bg-zinc-900 shrink-0 overflow-hidden">
+        {/* Balanced 16:10 Hero Cover (click photo to view full uncropped lightbox) */}
+        <div
+          onClick={() => setLightboxOpen(true)}
+          title="Click to view full uncropped photo"
+          className="group relative w-full aspect-[16/10] max-h-[300px] sm:max-h-[340px] bg-zinc-900 shrink-0 overflow-hidden cursor-zoom-in"
+        >
           <img
             src={activeHeroSrc}
             alt={pkg.title}
+            decoding="async"
             referrerPolicy="no-referrer"
+            style={{ objectPosition: activeHeroParsed.objectPosition }}
             onError={(e) => {
               if (fallbackImageUrl) {
                 (e.target as HTMLImageElement).src = fallbackImageUrl;
@@ -109,11 +122,14 @@ export default function PackageQuickViewModal({
             }}
             className="w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/35 to-zinc-950/20" />
+          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/25 to-zinc-950/15 pointer-events-none" />
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+            }}
             aria-label="Close Quick View"
             className="absolute top-3 right-3 min-w-[44px] min-h-[44px] rounded-full bg-zinc-950/65 hover:bg-zinc-950 text-white backdrop-blur-md border border-white/20 flex items-center justify-center cursor-pointer transition-colors"
           >
@@ -121,20 +137,29 @@ export default function PackageQuickViewModal({
           </button>
 
           {pkg.trending && (
-            <span className="absolute top-3.5 left-3.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 text-zinc-950 text-[11px] font-extrabold shadow-xs">
+            <span className="absolute top-3.5 left-3.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 text-zinc-950 text-[11px] font-extrabold shadow-xs pointer-events-none">
               <Flame className="w-3 h-3 shrink-0" />
               Trending
             </span>
           )}
 
-          {normalizedGallery.length > 1 && (
-            <span className="absolute top-3.5 right-16 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-950/70 text-white text-[11px] font-bold backdrop-blur-md border border-white/15 tabular-nums">
-              <Camera className="w-3 h-3 text-emerald-300" />
-              {safePhotoIdx + 1} / {normalizedGallery.length}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setLightboxOpen(true);
+            }}
+            className="absolute top-3.5 right-16 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950/75 hover:bg-zinc-950 text-white text-[11px] font-bold backdrop-blur-md border border-white/15 cursor-pointer transition-colors"
+          >
+            <Maximize2 className="w-3 h-3 text-emerald-300" />
+            <span>
+              {normalizedGallery.length > 1
+                ? `${safePhotoIdx + 1} / ${normalizedGallery.length} · Full View`
+                : 'Full Photo'}
             </span>
-          )}
+          </button>
 
-          <div className="absolute bottom-3.5 left-4 right-4 sm:left-6 sm:right-6">
+          <div className="absolute bottom-3.5 left-4 right-4 sm:left-6 sm:right-6 pointer-events-none">
             <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-200 font-semibold mb-1.5">
               <span className="inline-flex items-center gap-1 text-emerald-300">
                 <MapPin className="w-3.5 h-3.5 shrink-0" />
@@ -162,31 +187,48 @@ export default function PackageQuickViewModal({
         {/* Gallery Thumbnail Strip (when package has multiple photos) */}
         {normalizedGallery.length > 1 && (
           <div className="px-4 sm:px-6 py-2.5 bg-zinc-50 border-b border-zinc-200 flex items-center gap-2 overflow-x-auto shrink-0">
-            {normalizedGallery.map((url, idx) => (
-              <button
-                key={`${url}-${idx}`}
-                type="button"
-                onClick={() => setActivePhotoIdx(idx)}
-                className={`w-16 h-11 rounded-lg overflow-hidden shrink-0 border-2 transition-all cursor-pointer bg-zinc-200 ${
-                  safePhotoIdx === idx
-                    ? 'border-emerald-600 opacity-100'
-                    : 'border-zinc-200 opacity-70 hover:opacity-100'
-                }`}
-              >
-                <img
-                  src={url}
-                  alt={`${pkg.title} photo ${idx + 1}`}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    if (fallbackImageUrl) {
-                      (e.target as HTMLImageElement).src = fallbackImageUrl;
-                    }
-                  }}
-                  className="w-full h-full object-cover"
-                />
-              </button>
-            ))}
+            {normalizedGallery.map((url, idx) => {
+              const thumbParsed = parsePhotoPosition(url);
+              const thumbSrc = getOptimizedImageUrl(url, 240, 72);
+              return (
+                <button
+                  key={`${thumbParsed.src}-${idx}`}
+                  type="button"
+                  onClick={() => setActivePhotoIdx(idx)}
+                  className={`w-16 h-12 rounded-lg overflow-hidden shrink-0 border-2 transition-all cursor-pointer bg-zinc-200 ${
+                    safePhotoIdx === idx
+                      ? 'border-emerald-600 opacity-100'
+                      : 'border-zinc-200 opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  <img
+                    src={thumbSrc}
+                    alt={`${pkg.title} photo ${idx + 1}`}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    style={{ objectPosition: thumbParsed.objectPosition }}
+                    onError={(e) => {
+                      if (fallbackImageUrl) {
+                        (e.target as HTMLImageElement).src = fallbackImageUrl;
+                      }
+                    }}
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              );
+            })}
           </div>
+        )}
+
+        {lightboxOpen && (
+          <PhotoLightboxModal
+            images={normalizedGallery}
+            initialIndex={safePhotoIdx}
+            title={pkg.title}
+            fallbackUrl={fallbackImageUrl}
+            onClose={() => setLightboxOpen(false)}
+          />
         )}
 
         {/* Scrollable Summary Content */}

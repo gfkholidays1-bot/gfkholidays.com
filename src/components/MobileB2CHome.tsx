@@ -48,7 +48,8 @@ import {
   ExternalLink,
   Globe,
   Eye,
-  Camera
+  Camera,
+  Maximize2
 } from 'lucide-react';
 import {
   Package,
@@ -66,8 +67,13 @@ import {
 import PartnerAllianceSection from './PartnerAllianceSection';
 import PackageQuickViewModal from './PackageQuickViewModal';
 import CardPhotoCarousel from './CardPhotoCarousel';
+import PhotoLightboxModal from './PhotoLightboxModal';
 import { useCurrencyRate } from '../lib/currency';
-import { resolveCatalogGallery } from '../lib/photoStorage';
+import {
+  getOptimizedImageUrl,
+  parsePhotoPosition,
+  resolveCatalogGallery
+} from '../lib/photoStorage';
 
 interface MobileB2CHomeProps {
   packages: Package[];
@@ -158,6 +164,12 @@ export default function MobileB2CHome({
   const [activePackageModal, setActivePackageModal] = useState<Package | null>(null);
   const [quickViewPackage, setQuickViewPackage] = useState<Package | null>(null);
   const [modalPhotoIdx, setModalPhotoIdx] = useState(0);
+  const [lightboxState, setLightboxState] = useState<{
+    images: string[];
+    index: number;
+    title: string;
+    fallbackUrl?: string;
+  } | null>(null);
 
   useEffect(() => {
     setModalPhotoIdx(0);
@@ -669,6 +681,10 @@ export default function MobileB2CHome({
               src={mobilePosterUrl}
               alt=""
               aria-hidden="true"
+              loading="eager"
+              decoding="sync"
+              fetchPriority="high"
+              referrerPolicy="no-referrer"
               className="absolute inset-0 w-full h-full object-cover scale-105 pointer-events-none select-none"
             />
           )}
@@ -687,7 +703,7 @@ export default function MobileB2CHome({
                   loop
                   muted
                   playsInline
-                  preload="auto"
+                  preload="metadata"
                   controls={false}
                   disablePictureInPicture
                   disableRemotePlayback
@@ -696,7 +712,12 @@ export default function MobileB2CHome({
                   onContextMenu={(e) => e.preventDefault()}
                   onKeyDown={(e) => e.preventDefault()}
                   onLoadedData={() => setMobileVideoReady(true)}
-                  onCanPlay={() => setMobileVideoReady(true)}
+                  onCanPlay={() => {
+                    setMobileVideoReady(true);
+                    if (src.startsWith('http://') || src.startsWith('https://')) {
+                      cacheHttpVideoInBackground(src);
+                    }
+                  }}
                   onEnded={(e) => {
                     const v = e.currentTarget;
                     v.currentTime = 0;
@@ -1646,37 +1667,59 @@ export default function MobileB2CHome({
               {(() => {
                 const tkGallery = resolveCatalogGallery(activeTicketModal.image, activeTicketModal.mediaUrls, imageMap, 'petronas');
                 const safeIdx = Math.min(modalPhotoIdx, Math.max(0, tkGallery.length - 1));
+                const activeParsed = parsePhotoPosition(tkGallery[safeIdx]);
                 return (
                   <div className="space-y-2">
-                    <div className="relative h-36 rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800">
+                    <div
+                      onClick={() =>
+                        setLightboxState({
+                          images: tkGallery,
+                          index: safeIdx,
+                          title: activeTicketModal.name,
+                          fallbackUrl: imageMap.petronas
+                        })
+                      }
+                      className="relative aspect-[16/10] max-h-[240px] w-full rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800 cursor-zoom-in"
+                    >
                       <img
-                        src={tkGallery[safeIdx]}
+                        src={getOptimizedImageUrl(tkGallery[safeIdx], 900, 78)}
                         alt={activeTicketModal.name}
+                        decoding="async"
                         referrerPolicy="no-referrer"
+                        style={{ objectPosition: activeParsed.objectPosition }}
                         onError={(e) => { (e.target as HTMLImageElement).src = imageMap.petronas; }}
                         className="w-full h-full object-cover"
                       />
-                      {tkGallery.length > 1 && (
-                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
-                          <Camera className="w-3 h-3 text-purple-300" />
-                          {safeIdx + 1} / {tkGallery.length}
-                        </span>
-                      )}
+                      <span className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
+                        <Maximize2 className="w-3 h-3 text-purple-300" />
+                        {tkGallery.length > 1 ? `${safeIdx + 1} / ${tkGallery.length} · Full` : 'Full Photo'}
+                      </span>
                     </div>
                     {tkGallery.length > 1 && (
                       <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-                        {tkGallery.map((url, idx) => (
-                          <button
-                            key={`${url}-${idx}`}
-                            type="button"
-                            onClick={() => setModalPhotoIdx(idx)}
-                            className={`w-14 h-10 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
-                              safeIdx === idx ? 'border-emerald-500 opacity-100' : 'border-zinc-700 opacity-65 hover:opacity-100'
-                            }`}
-                          >
-                            <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                          </button>
-                        ))}
+                        {tkGallery.map((url, idx) => {
+                          const p = parsePhotoPosition(url);
+                          return (
+                            <button
+                              key={`${p.src}-${idx}`}
+                              type="button"
+                              onClick={() => setModalPhotoIdx(idx)}
+                              className={`w-14 h-10 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
+                                safeIdx === idx ? 'border-emerald-500 opacity-100' : 'border-zinc-700 opacity-65 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={getOptimizedImageUrl(url, 220, 70)}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: p.objectPosition }}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1999,37 +2042,59 @@ export default function MobileB2CHome({
               {(() => {
                 const htGallery = resolveCatalogGallery(activeHotelModal.image, activeHotelModal.mediaUrls, imageMap, 'hotel');
                 const safeIdx = Math.min(modalPhotoIdx, Math.max(0, htGallery.length - 1));
+                const activeParsed = parsePhotoPosition(htGallery[safeIdx]);
                 return (
                   <div className="space-y-2">
-                    <div className="relative h-36 rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800">
+                    <div
+                      onClick={() =>
+                        setLightboxState({
+                          images: htGallery,
+                          index: safeIdx,
+                          title: activeHotelModal.name,
+                          fallbackUrl: imageMap.hotel
+                        })
+                      }
+                      className="relative aspect-[16/10] max-h-[240px] w-full rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800 cursor-zoom-in"
+                    >
                       <img
-                        src={htGallery[safeIdx]}
+                        src={getOptimizedImageUrl(htGallery[safeIdx], 900, 78)}
                         alt={activeHotelModal.name}
+                        decoding="async"
                         referrerPolicy="no-referrer"
+                        style={{ objectPosition: activeParsed.objectPosition }}
                         onError={(e) => { (e.target as HTMLImageElement).src = imageMap.hotel; }}
                         className="w-full h-full object-cover"
                       />
-                      {htGallery.length > 1 && (
-                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
-                          <Camera className="w-3 h-3 text-emerald-300" />
-                          {safeIdx + 1} / {htGallery.length}
-                        </span>
-                      )}
+                      <span className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
+                        <Maximize2 className="w-3 h-3 text-emerald-300" />
+                        {htGallery.length > 1 ? `${safeIdx + 1} / ${htGallery.length} · Full` : 'Full Photo'}
+                      </span>
                     </div>
                     {htGallery.length > 1 && (
                       <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-                        {htGallery.map((url, idx) => (
-                          <button
-                            key={`${url}-${idx}`}
-                            type="button"
-                            onClick={() => setModalPhotoIdx(idx)}
-                            className={`w-14 h-10 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
-                              safeIdx === idx ? 'border-emerald-500 opacity-100' : 'border-zinc-700 opacity-65 hover:opacity-100'
-                            }`}
-                          >
-                            <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                          </button>
-                        ))}
+                        {htGallery.map((url, idx) => {
+                          const p = parsePhotoPosition(url);
+                          return (
+                            <button
+                              key={`${p.src}-${idx}`}
+                              type="button"
+                              onClick={() => setModalPhotoIdx(idx)}
+                              className={`w-14 h-10 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
+                                safeIdx === idx ? 'border-emerald-500 opacity-100' : 'border-zinc-700 opacity-65 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={getOptimizedImageUrl(url, 220, 70)}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: p.objectPosition }}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -2313,37 +2378,59 @@ export default function MobileB2CHome({
               {(() => {
                 const pkgGallery = resolveCatalogGallery(activePackageModal.image, activePackageModal.mediaUrls, imageMap, 'langkawi');
                 const safeIdx = Math.min(modalPhotoIdx, Math.max(0, pkgGallery.length - 1));
+                const activeParsed = parsePhotoPosition(pkgGallery[safeIdx]);
                 return (
                   <div className="space-y-2">
-                    <div className="relative h-36 rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800">
+                    <div
+                      onClick={() =>
+                        setLightboxState({
+                          images: pkgGallery,
+                          index: safeIdx,
+                          title: activePackageModal.title,
+                          fallbackUrl: imageMap.langkawi
+                        })
+                      }
+                      className="relative aspect-[16/10] max-h-[240px] w-full rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800 cursor-zoom-in"
+                    >
                       <img
-                        src={pkgGallery[safeIdx]}
+                        src={getOptimizedImageUrl(pkgGallery[safeIdx], 900, 78)}
                         alt={activePackageModal.title}
+                        decoding="async"
                         referrerPolicy="no-referrer"
+                        style={{ objectPosition: activeParsed.objectPosition }}
                         onError={(e) => { (e.target as HTMLImageElement).src = imageMap.langkawi; }}
                         className="w-full h-full object-cover"
                       />
-                      {pkgGallery.length > 1 && (
-                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
-                          <Camera className="w-3 h-3 text-amber-300" />
-                          {safeIdx + 1} / {pkgGallery.length}
-                        </span>
-                      )}
+                      <span className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
+                        <Maximize2 className="w-3 h-3 text-amber-300" />
+                        {pkgGallery.length > 1 ? `${safeIdx + 1} / ${pkgGallery.length} · Full` : 'Full Photo'}
+                      </span>
                     </div>
                     {pkgGallery.length > 1 && (
                       <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-                        {pkgGallery.map((url, idx) => (
-                          <button
-                            key={`${url}-${idx}`}
-                            type="button"
-                            onClick={() => setModalPhotoIdx(idx)}
-                            className={`w-14 h-10 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
-                              safeIdx === idx ? 'border-emerald-500 opacity-100' : 'border-zinc-700 opacity-65 hover:opacity-100'
-                            }`}
-                          >
-                            <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                          </button>
-                        ))}
+                        {pkgGallery.map((url, idx) => {
+                          const p = parsePhotoPosition(url);
+                          return (
+                            <button
+                              key={`${p.src}-${idx}`}
+                              type="button"
+                              onClick={() => setModalPhotoIdx(idx)}
+                              className={`w-14 h-10 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
+                                safeIdx === idx ? 'border-emerald-500 opacity-100' : 'border-zinc-700 opacity-65 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={getOptimizedImageUrl(url, 220, 70)}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: p.objectPosition }}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -2496,6 +2583,16 @@ export default function MobileB2CHome({
         onSelectBook={(p) => setActivePackageModal(p)}
         onViewFullDetails={(p) => onNavigate('/package', { id: p.id })}
       />
+
+      {lightboxState && (
+        <PhotoLightboxModal
+          images={lightboxState.images}
+          initialIndex={lightboxState.index}
+          title={lightboxState.title}
+          fallbackUrl={lightboxState.fallbackUrl}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
     </div>
   );
 }

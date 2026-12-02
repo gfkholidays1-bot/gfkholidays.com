@@ -1,23 +1,31 @@
-import { useState, useEffect, FormEvent } from 'react';
+import { useState, useEffect, FormEvent, lazy, Suspense } from 'react';
 import { Agent, Booking, FlightInquiry } from './types';
 import { IMAGE_MAP } from './data';
 import { useBrowserGeolocationCurrency } from './hooks/useBrowserGeolocationCurrency';
 import { useStorefrontData } from './hooks/useStorefrontData';
 import Header from './components/Header';
-import AuthModal from './components/AuthModal';
 import Footer from './components/Footer';
 import MalaysiaHome from './components/MalaysiaHome';
-import CatalogBrowser from './components/CatalogBrowser';
-import ProductDetail from './components/ProductDetail';
-import { CheckoutForm, BookingSuccess, StripeCheckoutMeta } from './components/CheckoutAndSuccess';
-import AgentPortal from './components/AgentPortal';
+import type { StripeCheckoutMeta } from './components/CheckoutAndSuccess';
 import { FEATURES } from './config/features';
-import AdminPortal from './components/AdminPortal';
-import AdminAuthGate from './components/AdminAuthGate';
 import MobileBottomNav from './components/MobileBottomNav';
-import MarketplaceBookingSection from './components/MarketplaceBookingSection';
-import TripVoucherCenter, { UnlockedBookingPaymentPayload } from './components/TripVoucherCenter';
-import TermsAndPoliciesPage from './components/TermsAndPoliciesPage';
+import type { UnlockedBookingPaymentPayload } from './components/TripVoucherCenter';
+
+const AuthModal = lazy(() => import('./components/AuthModal'));
+const CatalogBrowser = lazy(() => import('./components/CatalogBrowser'));
+const ProductDetail = lazy(() => import('./components/ProductDetail'));
+const CheckoutForm = lazy(() =>
+  import('./components/CheckoutAndSuccess').then((m) => ({ default: m.CheckoutForm }))
+);
+const BookingSuccess = lazy(() =>
+  import('./components/CheckoutAndSuccess').then((m) => ({ default: m.BookingSuccess }))
+);
+const AgentPortal = lazy(() => import('./components/AgentPortal'));
+const AdminPortal = lazy(() => import('./components/AdminPortal'));
+const AdminAuthGate = lazy(() => import('./components/AdminAuthGate'));
+const MarketplaceBookingSection = lazy(() => import('./components/MarketplaceBookingSection'));
+const TripVoucherCenter = lazy(() => import('./components/TripVoucherCenter'));
+const TermsAndPoliciesPage = lazy(() => import('./components/TermsAndPoliciesPage'));
 import {
   syncFxConfig,
   formatCurrencyValue,
@@ -107,6 +115,16 @@ export default function App() {
     if (region === 'IN') setDefaultCurrencyByCountry('IN', 'India', 'locale-timezone');
     else if (region === 'MY') setDefaultCurrencyByCountry('MY', 'Malaysia', 'locale-timezone');
     else if (region === 'SG') setDefaultCurrencyByCountry('SG', 'Singapore', 'locale-timezone');
+  }, []);
+
+  // Warm ProductDetail & CatalogBrowser chunks after initial paint so tapping any photo on mobile opens in 0ms
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const timer = window.setTimeout(() => {
+      import('./components/ProductDetail').catch(() => {});
+      import('./components/CatalogBrowser').catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(timer);
   }, []);
 
   // 2. Navigation State Engine (supports clean crawlable public URLs & /admin)
@@ -1560,17 +1578,28 @@ export default function App() {
   };
 
   // If browser navigated to /admin, require verified Admin authentication before rendering AdminPortal
+  const routeLoadingFallback = (
+    <div className="min-h-[50vh] flex items-center justify-center p-8 bg-white">
+      <div className="flex flex-col items-center gap-3 text-zinc-500">
+        <div className="w-8 h-8 rounded-full border-2 border-zinc-200 border-t-emerald-700 animate-spin" />
+        <span className="text-xs font-bold tracking-wide">Loading...</span>
+      </div>
+    </div>
+  );
+
   if (currentPath === '/admin') {
     if (!adminAuthenticated) {
       return (
-        <AdminAuthGate
-          onAuthenticated={() => {
-            setAdminAuthenticated(true);
-            setUserRole('admin');
-            showToast('Admin Portal unlocked.');
-          }}
-          onExitToSite={() => handleNavigate('/')}
-        />
+        <Suspense fallback={routeLoadingFallback}>
+          <AdminAuthGate
+            onAuthenticated={() => {
+              setAdminAuthenticated(true);
+              setUserRole('admin');
+              showToast('Admin Portal unlocked.');
+            }}
+            onExitToSite={() => handleNavigate('/')}
+          />
+        </Suspense>
       );
     }
     return (
@@ -1582,41 +1611,43 @@ export default function App() {
           </div>
         )}
         <main className="flex-grow flex flex-col">
-          <AdminPortal
-            packages={packages}
-            setPackages={setPackages}
-            onUpdatePackages={setPackages}
-            transport={transport}
-            setTransport={setTransport}
-            onUpdateTransport={setTransport}
-            hotels={hotels}
-            setHotels={setHotels}
-            onUpdateHotels={setHotels}
-            tickets={tickets}
-            setTickets={setTickets}
-            onUpdateTickets={setTickets}
-            agents={agents}
-            setAgents={setAgents}
-            onUpdateAgents={setAgents}
-            bookings={bookings}
-            setBookings={setBookings}
-            onUpdateBookings={setBookings}
-            allotments={allotments}
-            setAllotments={setAllotments}
-            onUpdateAllotments={setAllotments}
-            flightInquiries={flightInquiries}
-            setFlightInquiries={setFlightInquiries}
-            onUpdateFlightInquiries={setFlightInquiries}
-            settings={settings}
-            setSettings={setSettings}
-            onUpdateSettings={setSettings}
-            emailSettings={settings}
-            onUpdateEmailSettings={setSettings}
-            getNormalizedItem={getNormalizedItem}
-            showToast={showToast}
-            onNavigate={handleNavigate}
-            onAdminLogout={handleAdminLogout}
-          />
+          <Suspense fallback={routeLoadingFallback}>
+            <AdminPortal
+              packages={packages}
+              setPackages={setPackages}
+              onUpdatePackages={setPackages}
+              transport={transport}
+              setTransport={setTransport}
+              onUpdateTransport={setTransport}
+              hotels={hotels}
+              setHotels={setHotels}
+              onUpdateHotels={setHotels}
+              tickets={tickets}
+              setTickets={setTickets}
+              onUpdateTickets={setTickets}
+              agents={agents}
+              setAgents={setAgents}
+              onUpdateAgents={setAgents}
+              bookings={bookings}
+              setBookings={setBookings}
+              onUpdateBookings={setBookings}
+              allotments={allotments}
+              setAllotments={setAllotments}
+              onUpdateAllotments={setAllotments}
+              flightInquiries={flightInquiries}
+              setFlightInquiries={setFlightInquiries}
+              onUpdateFlightInquiries={setFlightInquiries}
+              settings={settings}
+              setSettings={setSettings}
+              onUpdateSettings={setSettings}
+              emailSettings={settings}
+              onUpdateEmailSettings={setSettings}
+              getNormalizedItem={getNormalizedItem}
+              showToast={showToast}
+              onNavigate={handleNavigate}
+              onAdminLogout={handleAdminLogout}
+            />
+          </Suspense>
         </main>
       </div>
     );
@@ -1645,15 +1676,20 @@ export default function App() {
         logoAlign={globalSettings.logoAlign as 'left' | 'center'}
       />
 
-      <AuthModal
-        isOpen={authModalRole !== null}
-        role={authModalRole || 'customer'}
-        onClose={() => setAuthModalRole(null)}
-        onLogin={handleAuthLogin}
-      />
+      {authModalRole !== null && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={true}
+            role={authModalRole}
+            onClose={() => setAuthModalRole(null)}
+            onLogin={handleAuthLogin}
+          />
+        </Suspense>
+      )}
 
       {/* Main Container */}
       <main className="flex-grow w-full max-w-full overflow-x-clip pt-[calc(68px+env(safe-area-inset-top,0px))] lg:pt-20 pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] md:pb-0 flex flex-col bg-white">
+        <Suspense fallback={routeLoadingFallback}>
         {/* Path: HOME — Flagship Malaysia B2C Experience & Activities Hub */}
         {currentPath === '/' && (
           <MalaysiaHome
@@ -2071,6 +2107,7 @@ export default function App() {
             showToast={showToast}
           />
         )}
+        </Suspense>
       </main>
 
       {/* Editorial Footer */}

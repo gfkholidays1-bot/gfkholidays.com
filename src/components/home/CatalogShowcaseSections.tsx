@@ -102,7 +102,7 @@ export default function CatalogShowcaseSections({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {featuredPackages.map((pkg) => {
+            {featuredPackages.map((pkg, idx) => {
               const effectivePrice =
                 normalizedRole === 'agent'
                   ? Math.round(pkg.base_price * (1 - agentCommission / 100))
@@ -119,13 +119,14 @@ export default function CatalogShowcaseSections({
                   onClick={() => onNavigate('/package', { id: pkg.id })}
                   className="group bg-white rounded-2xl border border-zinc-200 hover:border-emerald-300 shadow-xs hover:shadow-lg transition-all overflow-hidden flex flex-col cursor-pointer"
                 >
-                  <div className="relative h-56 w-full">
+                  <div className="relative aspect-[16/10] w-full">
                     <CardPhotoCarousel
                       primaryImage={pkg.image}
                       mediaUrls={pkg.mediaUrls}
                       imageMap={imageMap}
                       fallbackKey="kl"
                       alt={pkg.title}
+                      priority={idx < 3}
                       className="w-full h-full"
                     >
                       <div className="absolute top-3 left-3 flex items-center gap-1.5">
@@ -245,13 +246,14 @@ export default function CatalogShowcaseSections({
                   onClick={() => onNavigate('/package', { id: ticket.id })}
                   className="group bg-white rounded-2xl border border-zinc-200 hover:border-emerald-300 shadow-xs hover:shadow-md transition-all overflow-hidden flex flex-col cursor-pointer"
                 >
-                  <div className="relative h-44 w-full">
+                  <div className="relative aspect-[4/3] w-full">
                     <CardPhotoCarousel
                       primaryImage={ticket.image}
                       mediaUrls={ticket.mediaUrls}
                       imageMap={imageMap}
                       fallbackKey="kl"
                       alt={ticket.name}
+                      targetWidth={640}
                       className="w-full h-full"
                     >
                       {isInstant && (
@@ -335,13 +337,14 @@ export default function CatalogShowcaseSections({
                 onClick={() => onNavigate('/package', { id: hotel.id })}
                 className="group bg-white rounded-2xl border border-zinc-200 hover:border-emerald-300 shadow-xs hover:shadow-md transition-all overflow-hidden flex flex-col cursor-pointer"
               >
-                <div className="relative h-52 w-full">
+                <div className="relative aspect-[16/10] w-full">
                   <CardPhotoCarousel
                     primaryImage={hotel.image}
                     mediaUrls={hotel.mediaUrls}
                     imageMap={imageMap}
                     fallbackKey="kl"
                     alt={hotel.name}
+                    targetWidth={720}
                     className="w-full h-full"
                   >
                     <span className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-zinc-950/80 text-white text-[11px] font-bold">

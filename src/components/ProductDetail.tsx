@@ -24,7 +24,8 @@ import {
   Sparkles,
   Users,
   UtensilsCrossed,
-  X
+  X,
+  Maximize2
 } from 'lucide-react';
 import {
   acquireInventoryHold,
@@ -63,7 +64,13 @@ import {
 } from '../lib/supplierPricing';
 import { apiFetch } from '../lib/csrf';
 import { useCurrencyRate } from '../lib/currency';
-import { resolveCatalogGallery, resolveCatalogPhoto } from '../lib/photoStorage';
+import {
+  getOptimizedImageUrl,
+  parsePhotoPosition,
+  resolveCatalogGallery,
+  resolveCatalogPhoto
+} from '../lib/photoStorage';
+import PhotoLightboxModal from './PhotoLightboxModal';
 import {
   calculateTripPricing,
   estimateAddonMyrSum,
@@ -141,6 +148,7 @@ export default function ProductDetail({
   const [bags, setBags] = useState(2);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [showPromoVideo, setShowPromoVideo] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   // Multi-stage flow for Holiday Packages (eliminates endless scrolling)
   // Step 1: Explore & Day-by-Day | Step 2: Customise Stays, Attractions & Rides | Step 3: Dates, Travelers & Review
@@ -173,6 +181,7 @@ export default function ProductDetail({
   useEffect(() => {
     setActivePhotoIdx(0);
     setShowPromoVideo(false);
+    setLightboxOpen(false);
     setPkgStep(1);
     setCustomTab('stay');
     setActiveDayIdx(0);
@@ -1711,106 +1720,279 @@ export default function ProductDetail({
           {/* ================================================================= */}
           {(!isPackage || pkgStep === 1) && (
             <>
-              {/* Clean Photo Stage with Prev/Next Carousel Controls */}
-              <div className="bg-white p-3 sm:p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
-                <div className="w-full h-[260px] sm:h-[360px] rounded-xl overflow-hidden relative bg-zinc-100">
-                  {showPromoVideo && product.videoUrl ? (
-                    <iframe
-                      src={product.videoUrl.replace('watch?v=', 'embed/')}
-                      className="w-full h-full border-none"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                      title="Service Video"
-                    />
-                  ) : (
-                    <img
-                      src={img}
-                      alt={displayTitle}
-                      className="w-full h-full object-cover"
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = imageMap[fallbackPhotoKey] || imageMap.kl;
-                      }}
-                    />
-                  )}
+              {/* Viator / GetYourGuide-Style Balanced 16:10 & Bento Mosaic Photo Gallery */}
+              {(() => {
+                const activeRaw = galleryImages[safePhotoIdx] || img;
+                const activeParsed = parsePhotoPosition(activeRaw);
+                const activeHeroSrc = getOptimizedImageUrl(activeRaw, 1200, 82);
+                const fallbackUrl = imageMap[fallbackPhotoKey] || imageMap.kl;
+                const secondaryIdx1 = galleryImages.length > 1 ? (safePhotoIdx + 1) % galleryImages.length : -1;
+                const secondaryIdx2 = galleryImages.length > 2 ? (safePhotoIdx + 2) % galleryImages.length : -1;
+                const showDesktopMosaic = !showPromoVideo && galleryImages.length >= 2;
 
-                  {/* Interactive Prev / Next Carousel Buttons */}
-                  {!showPromoVideo && galleryImages.length > 1 && (
-                    <>
-                      <button
-                        type="button"
-                        aria-label="Previous photo"
-                        onClick={() =>
-                          setActivePhotoIdx((prev) =>
-                            prev === 0 ? galleryImages.length - 1 : prev - 1
-                          )
-                        }
-                        className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-zinc-900 shadow-md flex items-center justify-center cursor-pointer transition-transform active:scale-95"
-                      >
-                        <ChevronLeft className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Next photo"
-                        onClick={() =>
-                          setActivePhotoIdx((prev) => (prev + 1) % galleryImages.length)
-                        }
-                        className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-zinc-900 shadow-md flex items-center justify-center cursor-pointer transition-transform active:scale-95"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                      <div className="absolute bottom-3 left-3 bg-zinc-950/75 backdrop-blur-xs text-white px-2.5 py-1 rounded-lg flex items-center gap-1.5 text-[11px] font-bold tabular-nums">
-                        <Camera className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>
-                          {safePhotoIdx + 1} / {galleryImages.length}
-                        </span>
+                return (
+                  <div className="bg-white p-3 sm:p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+                    {showDesktopMosaic ? (
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                        {/* Primary 16:10 Feature Photo */}
+                        <div
+                          onClick={() => setLightboxOpen(true)}
+                          title="Click to view full uncropped photo"
+                          className="group md:col-span-8 aspect-[16/10] rounded-xl overflow-hidden relative bg-zinc-900 cursor-zoom-in"
+                        >
+                          <img
+                            src={activeHeroSrc}
+                            alt={displayTitle}
+                            loading="eager"
+                            decoding="async"
+                            fetchPriority="high"
+                            referrerPolicy="no-referrer"
+                            style={{ objectPosition: activeParsed.objectPosition }}
+                            onError={(e) => {
+                              (e.target as HTMLImageElement).src = fallbackUrl;
+                            }}
+                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                          />
+
+                          {/* Prev / Next Controls */}
+                          <button
+                            type="button"
+                            aria-label="Previous photo"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActivePhotoIdx((prev) =>
+                                prev === 0 ? galleryImages.length - 1 : prev - 1
+                              );
+                            }}
+                            className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-zinc-900 shadow-md flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+                          >
+                            <ChevronLeft className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Next photo"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActivePhotoIdx((prev) => (prev + 1) % galleryImages.length);
+                            }}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-zinc-900 shadow-md flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+
+                          <div className="absolute bottom-3 left-3 bg-zinc-950/75 backdrop-blur-xs text-white px-2.5 py-1 rounded-lg flex items-center gap-1.5 text-[11px] font-bold tabular-nums pointer-events-none">
+                            <Camera className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>
+                              {safePhotoIdx + 1} / {galleryImages.length}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLightboxOpen(true);
+                            }}
+                            className="absolute bottom-3 right-3 bg-zinc-950/80 hover:bg-zinc-950 text-white px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-bold backdrop-blur-xs cursor-pointer transition-colors"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5 text-emerald-300" />
+                            <span>Full View</span>
+                          </button>
+                        </div>
+
+                        {/* Secondary Bento Side Tiles (Desktop) */}
+                        <div className="hidden md:grid md:col-span-4 gap-2.5 grid-rows-2">
+                          {secondaryIdx1 >= 0 && (() => {
+                            const p1 = parsePhotoPosition(galleryImages[secondaryIdx1]);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActivePhotoIdx(secondaryIdx1);
+                                  setLightboxOpen(true);
+                                }}
+                                className={`group relative rounded-xl overflow-hidden bg-zinc-900 cursor-zoom-in ${
+                                  secondaryIdx2 < 0 ? 'row-span-2' : ''
+                                }`}
+                              >
+                                <img
+                                  src={getOptimizedImageUrl(galleryImages[secondaryIdx1], 640, 76)}
+                                  alt={`${displayTitle} preview 2`}
+                                  loading="lazy"
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
+                                  style={{ objectPosition: p1.objectPosition }}
+                                  onError={(e) => {
+                                    (e.target as HTMLImageElement).src = fallbackUrl;
+                                  }}
+                                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                                />
+                              </button>
+                            );
+                          })()}
+
+                          {secondaryIdx2 >= 0 && (() => {
+                            const p2 = parsePhotoPosition(galleryImages[secondaryIdx2]);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActivePhotoIdx(secondaryIdx2);
+                                  setLightboxOpen(true);
+                                }}
+                                className="group relative rounded-xl overflow-hidden bg-zinc-900 cursor-zoom-in"
+                              >
+                                <img
+                                  src={getOptimizedImageUrl(galleryImages[secondaryIdx2], 640, 76)}
+                                  alt={`${displayTitle} preview 3`}
+                                  loading="lazy"
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
+                                  style={{ objectPosition: p2.objectPosition }}
+                                  onError={(e) => {
+                                    (e.target as HTMLImageElement).src = fallbackUrl;
+                                  }}
+                                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                                />
+                                {galleryImages.length > 3 && (
+                                  <div className="absolute inset-0 bg-zinc-950/50 group-hover:bg-zinc-950/40 transition-colors flex flex-col items-center justify-center text-white p-2">
+                                    <span className="text-base font-black tabular-nums">
+                                      +{galleryImages.length - 3}
+                                    </span>
+                                    <span className="text-[11px] font-bold">View all {galleryImages.length} photos</span>
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })()}
+                        </div>
                       </div>
-                    </>
-                  )}
-
-                  {product.videoUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setShowPromoVideo((v) => !v)}
-                      className="absolute bottom-3 right-3 bg-zinc-950/85 hover:bg-zinc-950 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
-                    >
-                      {showPromoVideo ? 'Back to Photos' : 'Watch Promo Video'}
-                    </button>
-                  )}
-                </div>
-
-                {galleryImages.length > 1 && (
-                  <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-                    {galleryImages.map((photoUrl, idx) => (
-                      <button
-                        key={`${photoUrl}-${idx}`}
-                        type="button"
+                    ) : (
+                      /* Single Photo or Promo Video — Clean Balanced 16:10 Frame */
+                      <div
                         onClick={() => {
-                          setShowPromoVideo(false);
-                          setActivePhotoIdx(idx);
+                          if (!showPromoVideo) setLightboxOpen(true);
                         }}
-                        className={`relative w-20 h-14 rounded-lg overflow-hidden shrink-0 border-2 transition-all cursor-pointer bg-zinc-100 ${
-                          !showPromoVideo && safePhotoIdx === idx
-                            ? 'border-emerald-600 opacity-100'
-                            : 'border-zinc-200 opacity-65 hover:opacity-100'
+                        title={!showPromoVideo ? 'Click to view full uncropped photo' : undefined}
+                        className={`group w-full aspect-[16/10] max-h-[480px] rounded-xl overflow-hidden relative bg-zinc-900 ${
+                          !showPromoVideo ? 'cursor-zoom-in' : ''
                         }`}
                       >
-                        <img
-                          src={photoUrl}
-                          alt={`${displayTitle} view ${idx + 1}`}
-                          referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            (e.target as HTMLImageElement).src =
-                              imageMap[fallbackPhotoKey] || imageMap.kl;
-                          }}
-                          className="w-full h-full object-cover"
-                        />
-                      </button>
-                    ))}
+                        {showPromoVideo && product.videoUrl ? (
+                          <iframe
+                            src={product.videoUrl.replace('watch?v=', 'embed/')}
+                            className="w-full h-full border-none"
+                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                            allowFullScreen
+                            title="Service Video"
+                          />
+                        ) : (
+                          <>
+                            <img
+                              src={activeHeroSrc}
+                              alt={displayTitle}
+                              loading="eager"
+                              decoding="async"
+                              fetchPriority="high"
+                              referrerPolicy="no-referrer"
+                              style={{ objectPosition: activeParsed.objectPosition }}
+                              onError={(e) => {
+                                (e.target as HTMLImageElement).src = fallbackUrl;
+                              }}
+                              className="w-full h-full object-cover"
+                            />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLightboxOpen(true);
+                              }}
+                              className="absolute bottom-3 left-3 bg-zinc-950/80 hover:bg-zinc-950 text-white px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-bold backdrop-blur-xs cursor-pointer transition-colors"
+                            >
+                              <Maximize2 className="w-3.5 h-3.5 text-emerald-300" />
+                              <span>View Full Photo</span>
+                            </button>
+                          </>
+                        )}
+
+                        {product.videoUrl && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setShowPromoVideo((v) => !v);
+                            }}
+                            className="absolute bottom-3 right-3 bg-zinc-950/85 hover:bg-zinc-950 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
+                          >
+                            {showPromoVideo ? 'Back to Photos' : 'Watch Promo Video'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Video toggle bar when in Bento Mosaic mode */}
+                    {showDesktopMosaic && product.videoUrl && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setShowPromoVideo(true)}
+                          className="bg-zinc-900 hover:bg-zinc-800 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
+                        >
+                          Watch Promo Video
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Thumbnail Strip */}
+                    {galleryImages.length > 1 && (
+                      <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                        {galleryImages.map((photoUrl, idx) => {
+                          const thumbParsed = parsePhotoPosition(photoUrl);
+                          return (
+                            <button
+                              key={`${thumbParsed.src}-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                setShowPromoVideo(false);
+                                setActivePhotoIdx(idx);
+                              }}
+                              className={`relative w-20 h-14 rounded-lg overflow-hidden shrink-0 border-2 transition-all cursor-pointer bg-zinc-100 ${
+                                !showPromoVideo && safePhotoIdx === idx
+                                  ? 'border-emerald-600 opacity-100'
+                                  : 'border-zinc-200 opacity-65 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={getOptimizedImageUrl(photoUrl, 240, 72)}
+                                alt={`${displayTitle} view ${idx + 1}`}
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: thumbParsed.objectPosition }}
+                                onError={(e) => {
+                                  (e.target as HTMLImageElement).src = fallbackUrl;
+                                }}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Full-Frame Uncropped Photo Lightbox */}
+                    {lightboxOpen && (
+                      <PhotoLightboxModal
+                        images={galleryImages}
+                        initialIndex={safePhotoIdx}
+                        title={displayTitle}
+                        fallbackUrl={fallbackUrl}
+                        onClose={() => setLightboxOpen(false)}
+                      />
+                    )}
                   </div>
-                )}
-              </div>
+                );
+              })()}
 
               {/* GetYourGuide-Inspired Live Available Options & Time Slots (Dual API + Manual Inventory) */}
               {!isPackage && travelDate && availabilityChecked && (

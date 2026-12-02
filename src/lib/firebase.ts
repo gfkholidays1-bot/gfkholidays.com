@@ -220,12 +220,14 @@ export function getFirebaseConsoleStorageRulesUrl(): string {
  * Inspects whether Firebase Storage bucket exists AND whether Production Mode rules (403) block cms-videos access.
  */
 export async function inspectFirebaseStorage(): Promise<{ exists: boolean; rulesLocked: boolean }> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 4000) : null;
   try {
     const bucket = firebaseConfig.storageBucket;
     if (!bucket) return { exists: false, rulesLocked: false };
     const res = await fetch(
       `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o?prefix=cms-videos%2F&maxResults=1`,
-      { cache: 'no-store' }
+      { cache: 'no-store', ...(controller ? { signal: controller.signal } : {}) }
     );
     if (res.status === 404) {
       return { exists: false, rulesLocked: false };
@@ -236,6 +238,8 @@ export async function inspectFirebaseStorage(): Promise<{ exists: boolean; rules
     return { exists: res.ok, rulesLocked: false };
   } catch (_e) {
     return { exists: false, rulesLocked: false };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

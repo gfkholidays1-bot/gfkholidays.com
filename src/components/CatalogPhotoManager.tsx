@@ -9,9 +9,16 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
-  Images
+  Images,
+  Crop
 } from 'lucide-react';
-import { uploadCatalogPhoto, resolveCatalogPhoto } from '../lib/photoStorage';
+import {
+  uploadCatalogPhoto,
+  resolveCatalogPhoto,
+  parsePhotoPosition,
+  getOptimizedImageUrl
+} from '../lib/photoStorage';
+import PhotoCropPositionModal from './PhotoCropPositionModal';
 
 interface CatalogPhotoManagerProps {
   coverImage: string;
@@ -37,6 +44,10 @@ const PRESET_QUICK_KEYS: Array<{ key: string; label: string }> = [
   { key: 'hotel', label: 'Hotel' }
 ];
 
+type CropEditTarget =
+  | { type: 'cover'; rawValue: string; resolvedUrl: string }
+  | { type: 'gallery'; index: number; rawValue: string; resolvedUrl: string };
+
 export default function CatalogPhotoManager({
   coverImage,
   onChangeCover,
@@ -52,16 +63,25 @@ export default function CatalogPhotoManager({
   const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [newGalleryUrl, setNewGalleryUrl] = useState('');
+  const [cropTarget, setCropTarget] = useState<CropEditTarget | null>(null);
 
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
   const resolvedCover = resolveCatalogPhoto(coverImage, imageMap, fallbackKey);
+  const coverParsed = parsePhotoPosition(resolvedCover);
+  const coverThumbSrc = getOptimizedImageUrl(resolvedCover, 480, 76);
   const cleanGallery = Array.isArray(galleryImages) ? galleryImages.filter(Boolean) : [];
   const isUploading = uploadProgress !== null;
 
   const uploadBatchFiles = async (rawFiles: File[], mode: 'cover-first' | 'gallery-append') => {
-    const imageFiles = rawFiles.filter((f) => f.type.startsWith('image/'));
+    // Android camera & some gallery pickers return empty f.type for valid camera JPEGs
+    const imageFiles = rawFiles.filter(
+      (f) =>
+        !f.type ||
+        f.type.startsWith('image/') ||
+        /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(f.name || '')
+    );
     if (imageFiles.length === 0) {
       onToast?.('Please select valid image files (JPG, PNG, or WebP).');
       return;
@@ -94,8 +114,8 @@ export default function CatalogPhotoManager({
         }
         onToast?.(
           uploadedUrls.length > 1
-            ? `Uploaded ${uploadedUrls.length} photos (1st set as Cover + ${uploadedUrls.length - 1} added to Gallery). Click Save to publish!`
-            : 'Cover photo uploaded! Click Save to publish it live.'
+            ? `Uploaded ${uploadedUrls.length} photos (1st set as Cover + ${uploadedUrls.length - 1} added to Gallery). Use Crop & Position to fine-tune framing!`
+            : 'Cover photo uploaded! Click Crop & Position to adjust framing or Save to publish.'
         );
       } else {
         let nextGallery = Array.from(new Set([...cleanGallery, ...uploadedUrls]));
@@ -182,6 +202,20 @@ export default function CatalogPhotoManager({
     onToast?.('Set as primary cover photo!');
   };
 
+  const handleSaveCropOrPosition = (nextValue: string) => {
+    if (!cropTarget) return;
+    if (cropTarget.type === 'cover') {
+      onChangeCover(nextValue);
+      onToast?.('Cover photo framing saved! Click Save on this item to publish live.');
+    } else {
+      const next = [...cleanGallery];
+      next[cropTarget.index] = nextValue;
+      onChangeGallery(next);
+      onToast?.(`Gallery photo #${cropTarget.index + 2} framing saved!`);
+    }
+    setCropTarget(null);
+  };
+
   const totalPhotoCount = 1 + cleanGallery.length;
 
   return (
@@ -215,7 +249,7 @@ export default function CatalogPhotoManager({
           </span>
         ) : (
           <span className="text-[11px] text-zinc-500 font-medium">
-            Drag &amp; drop multiple photos or select batch files
+            Auto-WebP optimized · Crop &amp; adjust focal position anytime
           </span>
         )}
       </div>
@@ -226,34 +260,75 @@ export default function CatalogPhotoManager({
           <label className="block text-xs font-bold text-zinc-700">
             {coverLabel}
           </label>
-          {coverImage && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onChangeCover('')}
-              className="text-[11px] font-semibold text-rose-600 hover:text-rose-700 cursor-pointer inline-flex items-center gap-1"
+              onClick={() =>
+                setCropTarget({
+                  type: 'cover',
+                  rawValue: coverImage || fallbackKey,
+                  resolvedUrl: resolvedCover
+                })
+              }
+              className="text-[11px] font-extrabold text-emerald-700 hover:text-emerald-800 cursor-pointer inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-colors"
             >
-              <X className="w-3 h-3" />
-              <span>Reset Cover</span>
+              <Crop className="w-3 h-3" />
+              <span>Crop &amp; Position</span>
             </button>
-          )}
+            {coverImage && (
+              <button
+                type="button"
+                onClick={() => onChangeCover('')}
+                className="text-[11px] font-semibold text-rose-600 hover:text-rose-700 cursor-pointer inline-flex items-center gap-1"
+              >
+                <X className="w-3 h-3" />
+                <span>Reset Cover</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-col sm:flex-row gap-3 items-start">
-          {/* Live Cover Preview */}
-          <div className="relative w-full sm:w-40 h-28 rounded-xl overflow-hidden bg-zinc-900 border border-zinc-200 shrink-0">
+          {/* Live Cover Preview (16:10 proportional preview) */}
+          <button
+            type="button"
+            onClick={() =>
+              setCropTarget({
+                type: 'cover',
+                rawValue: coverImage || fallbackKey,
+                resolvedUrl: resolvedCover
+              })
+            }
+            title="Click to crop or adjust focal position"
+            className="group relative w-full sm:w-44 aspect-[16/10] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-200 shrink-0 cursor-pointer text-left"
+          >
             <img
-              src={resolvedCover}
+              src={coverThumbSrc}
               alt="Cover preview"
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
+              style={{ objectPosition: coverParsed.objectPosition }}
               onError={(e) => {
                 (e.target as HTMLImageElement).src = imageMap[fallbackKey] || imageMap.kl;
               }}
               className="w-full h-full object-cover"
             />
-            <div className="absolute inset-x-0 bottom-0 bg-zinc-950/75 px-2 py-1 text-[10px] font-bold text-white text-center">
-              {coverImage ? 'Primary Cover (#1)' : 'Default Stock Cover'}
+            <div className="absolute inset-0 bg-zinc-950/0 group-hover:bg-zinc-950/35 transition-colors flex items-center justify-center">
+              <span className="opacity-0 group-hover:opacity-100 transition-opacity px-2.5 py-1 rounded-lg bg-white text-zinc-950 text-[10.5px] font-extrabold inline-flex items-center gap-1 shadow">
+                <Crop className="w-3 h-3" />
+                Crop / Position
+              </span>
             </div>
-          </div>
+            <div className="absolute inset-x-0 bottom-0 bg-zinc-950/75 px-2 py-1 text-[10px] font-bold text-white flex items-center justify-between">
+              <span>{coverImage ? 'Primary Cover (#1)' : 'Default Cover'}</span>
+              {coverParsed.hasCustomPosition && (
+                <span className="text-emerald-300 font-mono text-[9.5px]">
+                  {coverParsed.x},{coverParsed.y}
+                </span>
+              )}
+            </div>
+          </button>
 
           {/* Upload Button + URL Input */}
           <div className="flex-1 w-full space-y-2">
@@ -284,9 +359,20 @@ export default function CatalogPhotoManager({
                   </>
                 )}
               </button>
-              <span className="text-[11px] text-zinc-500 font-medium">
-                Select 1 or many at once
-              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setCropTarget({
+                    type: 'cover',
+                    rawValue: coverImage || fallbackKey,
+                    resolvedUrl: resolvedCover
+                  })
+                }
+                className="px-3 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-zinc-200 hover:border-emerald-300 text-zinc-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Crop className="w-3.5 h-3.5 text-emerald-700" />
+                <span>Crop / Adjust Frame</span>
+              </button>
             </div>
 
             <input
@@ -306,7 +392,7 @@ export default function CatalogPhotoManager({
                   type="button"
                   onClick={() => onChangeCover(p.key)}
                   className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer transition-colors ${
-                    coverImage === p.key
+                    parsePhotoPosition(coverImage).src === p.key
                       ? 'bg-emerald-700 text-white border-emerald-700'
                       : 'bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-100'
                   }`}
@@ -327,7 +413,7 @@ export default function CatalogPhotoManager({
               {galleryLabel} ({cleanGallery.length} extra)
             </label>
             <p className="text-[11px] text-zinc-500">
-              Slideable on homepage/catalog cards &amp; full gallery on quick view and product page
+              Slideable on homepage/catalog cards &amp; full-frame gallery on quick view and product page
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -394,27 +480,48 @@ export default function CatalogPhotoManager({
           </button>
         </div>
 
-        {/* Visual Gallery Grid with Touch-Friendly Controls */}
+        {/* Visual Gallery Grid with Crop/Position & Touch-Friendly Controls */}
         {cleanGallery.length > 0 ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
             {cleanGallery.map((url, idx) => {
-              const previewSrc = resolveCatalogPhoto(url, imageMap, fallbackKey);
+              const resolvedUrl = resolveCatalogPhoto(url, imageMap, fallbackKey);
+              const parsed = parsePhotoPosition(resolvedUrl);
+              const thumbSrc = getOptimizedImageUrl(resolvedUrl, 360, 72);
               return (
                 <div
                   key={`${idx}-${url.slice(0, 24)}`}
                   className="rounded-xl overflow-hidden bg-white border border-zinc-200 shadow-2xs flex flex-col"
                 >
-                  <div className="relative aspect-4/3 bg-zinc-900">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCropTarget({
+                        type: 'gallery',
+                        index: idx,
+                        rawValue: url,
+                        resolvedUrl
+                      })
+                    }
+                    title="Click to crop or adjust focal position"
+                    className="group relative aspect-[4/3] bg-zinc-900 cursor-pointer overflow-hidden"
+                  >
                     <img
-                      src={previewSrc}
+                      src={thumbSrc}
                       alt={`Gallery ${idx + 1}`}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
+                      style={{ objectPosition: parsed.objectPosition }}
                       className="w-full h-full object-cover"
                     />
                     <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-zinc-950/75 text-white text-[10px] font-bold tabular-nums">
                       #{idx + 2}
                     </span>
-                  </div>
+                    <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                      <Crop className="w-2.5 h-2.5 text-emerald-300" />
+                      Crop
+                    </span>
+                  </button>
                   <div className="flex items-center justify-between gap-1 p-1.5 bg-zinc-50 border-t border-zinc-200">
                     <div className="flex items-center gap-0.5">
                       <button
@@ -437,6 +544,21 @@ export default function CatalogPhotoManager({
                       </button>
                     </div>
                     <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        title="Crop or Adjust Focal Position"
+                        onClick={() =>
+                          setCropTarget({
+                            type: 'gallery',
+                            index: idx,
+                            rawValue: url,
+                            resolvedUrl
+                          })
+                        }
+                        className="p-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+                      >
+                        <Crop className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         type="button"
                         title="Set as Main Cover Photo"
@@ -477,6 +599,22 @@ export default function CatalogPhotoManager({
           </button>
         )}
       </div>
+
+      {/* Interactive Crop & Position Studio Modal */}
+      {cropTarget && (
+        <PhotoCropPositionModal
+          photoValue={cropTarget.rawValue}
+          resolvedUrl={cropTarget.resolvedUrl}
+          scope={scope}
+          label={
+            cropTarget.type === 'cover'
+              ? 'Crop & Position — Main Cover Photo'
+              : `Crop & Position — Gallery Photo #${cropTarget.index + 2}`
+          }
+          onClose={() => setCropTarget(null)}
+          onSave={handleSaveCropOrPosition}
+        />
+      )}
     </div>
   );
 }
