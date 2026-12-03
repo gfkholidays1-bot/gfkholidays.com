@@ -9,7 +9,11 @@ import { registerFxGeoRoutes } from './server/routes/fxGeo';
 import { registerStripeRoutes } from './server/routes/stripe';
 import { registerSupplierRoutes } from './server/routes/suppliers';
 import { registerSeoRoutes } from './server/routes/seo';
-import { registerCustomerAccessAndSupportRoutes } from './server/routes/customerAccessAndSupport';
+import {
+  registerCustomerAccessAndSupportRoutes,
+  resolveAuthenticatedCustomer,
+  verifyScopedToken
+} from './server/routes/customerAccessAndSupport';
 import { registerAiConciergeRoutes } from './server/routes/aiConcierge';
 import {
   AdminSessionPayload,
@@ -93,7 +97,7 @@ function getFirestoreBaseUrl(): { baseUrl: string; apiKey: string } {
   };
 }
 
-let serverReadQuotaExceeded = false;
+let serverReadQuotaResetAt = 0;
 
 interface CollectionEntry {
   data: any[];
@@ -146,13 +150,16 @@ async function fetchFirestoreDocOnServer(collectionName: string, docId: string):
   const docUrl = `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
   const keyParam = apiKey ? `key=${encodeURIComponent(apiKey)}` : '';
 
-  if (!serverReadQuotaExceeded) {
+  if (Date.now() >= serverReadQuotaResetAt) {
     try {
       const res = await fetch(`${docUrl}${keyParam ? `?${keyParam}` : ''}`);
-      if (res.ok) return await res.json();
+      if (res.ok) {
+        serverReadQuotaResetAt = 0;
+        return await res.json();
+      }
       if (res.status === 404) return null;
       if (res.status === 429) {
-        serverReadQuotaExceeded = true;
+        serverReadQuotaResetAt = Date.now() + 60_000;
       }
     } catch (_e) {}
   }
@@ -1095,28 +1102,64 @@ async function startServer() {
       : 'AWAITING_OPS';
 
     const clean: Record<string, any> = {
-      ...rawItem,
       id,
+      pkgId: String(rawItem.pkgId || '').trim().slice(0, 128),
+      allotmentId: rawItem.allotmentId ? String(rawItem.allotmentId).trim().slice(0, 128) : undefined,
+      agentId: rawItem.agentId ? String(rawItem.agentId).trim().slice(0, 128) : null,
       client: customer,
       customer,
       email,
       phone: String(rawItem.phone || '').trim().slice(0, 40),
+      date: String(rawItem.date || '').trim().slice(0, 40),
+      timeSlot: rawItem.timeSlot ? String(rawItem.timeSlot).trim().slice(0, 64) : undefined,
+      optionName: rawItem.optionName ? String(rawItem.optionName).trim().slice(0, 200) : undefined,
+      pax: Math.max(1, Math.min(500, Math.round(Number(rawItem.pax) || 1))),
+      adults: Math.max(0, Math.min(500, Math.round(Number(rawItem.adults) || 1))),
+      children: Math.max(0, Math.min(500, Math.round(Number(rawItem.children) || 0))),
+      infants: Math.max(0, Math.min(500, Math.round(Number(rawItem.infants) || 0))),
+      originCountry: String(rawItem.originCountry || 'India').trim().slice(0, 100),
+      durationDays: rawItem.durationDays !== undefined ? Math.max(1, Math.min(60, Number(rawItem.durationDays) || 1)) : undefined,
+      customisations: rawItem.customisations && typeof rawItem.customisations === 'object' ? rawItem.customisations : undefined,
+      pricingBreakdown: rawItem.pricingBreakdown && typeof rawItem.pricingBreakdown === 'object' ? rawItem.pricingBreakdown : undefined,
+      total: Math.max(0, Math.min(10_000_000, Number(rawItem.total) || 0)),
+      commission: Math.max(0, Math.min(1_000_000, Number(rawItem.commission) || 0)),
       status: safeStatus,
+      paymentMethod:
+        rawItem.paymentMethod === 'bank_transfer' || rawItem.paymentMethod === 'credit'
+          ? rawItem.paymentMethod
+          : 'stripe',
       paymentStatus: safePaymentStatus,
+      paymentPlan:
+        rawItem.paymentPlan === 'deposit_30' || rawItem.paymentPlan === 'approved_arrangement'
+          ? rawItem.paymentPlan
+          : 'full',
+      depositPercent: Math.max(0, Math.min(100, Number(rawItem.depositPercent) || 0)),
+      depositAmountMyr: Math.max(0, Number(rawItem.depositAmountMyr) || 0),
+      balanceDueMyr: Math.max(0, Number(rawItem.balanceDueMyr) || 0),
+      arrangementNote: rawItem.arrangementNote ? String(rawItem.arrangementNote).trim().slice(0, 1000) : undefined,
       operationsStatus: safeOpsStatus,
       instantVoucherIssued: false,
+      allowResale: Boolean(rawItem.allowResale),
+      currency: String(rawItem.currency || 'MYR').trim().slice(0, 10),
+      xeRate: Number.isFinite(Number(rawItem.xeRate)) ? Number(rawItem.xeRate) : undefined,
+      chargedAmount: Number.isFinite(Number(rawItem.chargedAmount)) ? Number(rawItem.chargedAmount) : undefined,
+      chargedAmountInr: Number.isFinite(Number(rawItem.chargedAmountInr)) ? Number(rawItem.chargedAmountInr) : undefined,
+      paymentLinkUrl: rawItem.paymentLinkUrl ? String(rawItem.paymentLinkUrl).trim().slice(0, 400) : undefined,
+      supplierQuestionAnswers: Array.isArray(rawItem.supplierQuestionAnswers)
+        ? rawItem.supplierQuestionAnswers.slice(0, 30)
+        : undefined,
+      supplierProvider: rawItem.supplierProvider ? String(rawItem.supplierProvider).trim().slice(0, 40) : undefined,
+      supplierProductId: rawItem.supplierProductId ? String(rawItem.supplierProductId).trim().slice(0, 128) : undefined,
+      supplierOptionId: rawItem.supplierOptionId ? String(rawItem.supplierOptionId).trim().slice(0, 128) : undefined,
+      supplierTicketTypeId: rawItem.supplierTicketTypeId ? String(rawItem.supplierTicketTypeId).trim().slice(0, 128) : undefined,
+      hotelTierId: rawItem.hotelTierId ? String(rawItem.hotelTierId).trim().slice(0, 128) : undefined,
+      transportChoiceId: rawItem.transportChoiceId ? String(rawItem.transportChoiceId).trim().slice(0, 128) : undefined,
+      addonSelections: Array.isArray(rawItem.addonSelections) ? rawItem.addonSelections.slice(0, 20) : undefined,
+      promoCode: rawItem.promoCode ? String(rawItem.promoCode).trim().slice(0, 64) : undefined,
+      nights: rawItem.nights !== undefined ? Math.max(1, Math.min(60, Number(rawItem.nights) || 1)) : undefined,
+      rooms: rawItem.rooms !== undefined ? Math.max(1, Math.min(30, Number(rawItem.rooms) || 1)) : undefined,
       createdAt: new Date().toISOString()
     };
-
-    // Strip privileged payment/supplier confirmation fields that only the server or admins may set
-    delete clean.paidAt;
-    delete clean.paymentVerifiedBy;
-    delete clean.stripePaymentIntent;
-    delete clean.stripeSettledAt;
-    delete clean.supplierRef;
-    delete clean.supplierBookedAt;
-    delete clean.adminNotes;
-    delete clean.verifiedPaymentAmount;
 
     // Server-side authoritative pricing check when item matches our catalog
     if (clean.pkgId) {
@@ -1230,7 +1273,7 @@ async function startServer() {
     return res.json(entry);
   });
 
-  app.post('/api/cms/:collection', (req, res) => {
+  app.post('/api/cms/:collection', async (req, res) => {
     const col = String(req.params.collection || '').trim();
     const incomingData = req.body?.data;
     const incomingUpdatedAt = Number(req.body?.updatedAt) || Date.now();
@@ -1257,6 +1300,11 @@ async function startServer() {
         });
       }
 
+      const authedCustomer =
+        col === 'bookings'
+          ? await resolveAuthenticatedCustomer(req, getServerFirebaseConfig().apiKey).catch(() => null)
+          : null;
+
       // Create-only additive append for guest bookings, flight inquiries & reviews (never overwrite existing records)
       const existingList = Array.isArray(store.collections[col]?.data)
         ? store.collections[col].data
@@ -1267,6 +1315,7 @@ async function startServer() {
       }
 
       let addedCount = 0;
+      let rejectedUnverifiedEmail = false;
       const createdTokens: Record<string, string> = {};
       for (const rawItem of incomingData) {
         if (!rawItem || typeof rawItem !== 'object' || !rawItem.id) continue;
@@ -1280,6 +1329,34 @@ async function startServer() {
         if (col === 'bookings') {
           const safeBooking = sanitizeGuestBookingPayload(rawItem);
           if (!safeBooking) continue;
+
+          // Enforce verified visitor email OTP proof (or matching authenticated customer session)
+          const checkoutTokenPayload = verifyScopedToken(
+            typeof rawItem.emailVerificationToken === 'string' ? rawItem.emailVerificationToken : '',
+            'checkout_email'
+          );
+          const customerSessionPayload = verifyScopedToken(
+            typeof rawItem.emailVerificationToken === 'string' ? rawItem.emailVerificationToken : '',
+            'customer_session'
+          );
+          const verifiedTokenEmail = String(
+            checkoutTokenPayload?.email || customerSessionPayload?.email || authedCustomer?.email || ''
+          )
+            .trim()
+            .toLowerCase();
+
+          if (!verifiedTokenEmail || verifiedTokenEmail !== safeBooking.email) {
+            rejectedUnverifiedEmail = true;
+            logSecurityEvent({
+              type: 'GUEST_BOOKING_EMAIL_UNVERIFIED',
+              severity: 'warn',
+              ip: getClientIp(req),
+              route: req.originalUrl,
+              detail: `Blocked unverified booking submission for ${safeBooking.id}`
+            });
+            continue;
+          }
+
           existingById.set(safeBooking.id, safeBooking);
           createdTokens[safeBooking.id] = signBookingAccessToken(safeBooking.id, safeBooking.email);
           addedCount += 1;
@@ -1289,8 +1366,10 @@ async function startServer() {
           const text = String(rawItem.text || rawItem.comment || '').trim().slice(0, 1200);
           if (!author || !text) continue;
           existingById.set(id, {
-            ...rawItem,
             id: id.slice(0, 80),
+            pkgId: rawItem.pkgId ? String(rawItem.pkgId).trim().slice(0, 128) : undefined,
+            productId: rawItem.productId ? String(rawItem.productId).trim().slice(0, 128) : undefined,
+            title: rawItem.title ? String(rawItem.title).trim().slice(0, 140) : undefined,
             author,
             text,
             rating,
@@ -1299,14 +1378,24 @@ async function startServer() {
           });
           addedCount += 1;
         } else if (col === 'flight_inquiries') {
-          const email = String(rawItem.email || '').trim().toLowerCase().slice(0, 160);
+          const email = String(rawItem.email || rawItem.customerEmail || '').trim().toLowerCase().slice(0, 160);
           const customerName = String(rawItem.customerName || rawItem.name || '').trim().slice(0, 140);
           if (!customerName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) continue;
           existingById.set(id, {
-            ...rawItem,
             id: id.slice(0, 80),
+            airline: String(rawItem.airline || 'Malaysia Airlines').trim().slice(0, 120),
+            flightCode: rawItem.flightCode ? String(rawItem.flightCode).trim().slice(0, 40) : '',
+            origin: String(rawItem.origin || '').trim().slice(0, 120),
+            destination: String(rawItem.destination || '').trim().slice(0, 120),
+            departureDate: String(rawItem.departureDate || '').trim().slice(0, 40),
+            pax: Math.max(1, Math.min(500, Math.round(Number(rawItem.pax) || 1))),
+            inquiryType: String(rawItem.inquiryType || 'fare_quote').trim().slice(0, 40),
             customerName,
+            customerEmail: email,
             email,
+            customerPhone: String(rawItem.customerPhone || '').trim().slice(0, 40),
+            notes: String(rawItem.notes || '').trim().slice(0, 2000),
+            targetEmail: String(rawItem.targetEmail || 'flights@gfkholidays.com').trim().slice(0, 160),
             status: 'NEW',
             createdAt: new Date().toISOString()
           });
@@ -1338,6 +1427,14 @@ async function startServer() {
           });
           addedCount += 1;
         }
+      }
+
+      if (addedCount === 0 && rejectedUnverifiedEmail) {
+        return res.status(401).json({
+          ok: false,
+          code: 'EMAIL_VERIFICATION_REQUIRED',
+          error: 'Please verify your visitor email with the 6-digit OTP code before submitting a booking.'
+        });
       }
 
       if (addedCount > 0) {
@@ -1933,8 +2030,8 @@ async function startServer() {
   app.get('/api/cms-photo/:key', async (req, res) => {
     try {
       const key = String(req.params.key || '')
-        .replace(/[^a-zA-Z0-9_-]/g, '')
-        .slice(0, 80);
+        .replace(/[^a-zA-Z0-9._-]/g, '')
+        .slice(0, 160);
       if (!key) return res.status(400).send('Invalid photo key');
 
       const binPath = resolveConfinedPath(PHOTOS_DIR, `${key}.bin`);
@@ -1950,6 +2047,28 @@ async function startServer() {
         res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
         res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
         return res.send(buf);
+      }
+
+      const distPhotosDir = path.join(__dirname, 'dist', 'uploads', 'photos');
+      for (const staticDir of [PUBLIC_PHOTOS_DIR, distPhotosDir]) {
+        if (!fs.existsSync(staticDir)) continue;
+        for (const ext of ['webp', 'jpg', 'jpeg', 'png', 'gif']) {
+          const pubPath = resolveConfinedPath(staticDir, `${key}.${ext}`);
+          if (fs.existsSync(pubPath)) {
+            const buf = fs.readFileSync(pubPath);
+            const detected = detectImageMagicBytes(buf);
+            if (!detected.valid || !detected.mime) continue;
+            try {
+              if (!fs.existsSync(PHOTOS_DIR)) fs.mkdirSync(PHOTOS_DIR, { recursive: true });
+              fs.writeFileSync(binPath, buf);
+            } catch (_e) {}
+            res.setHeader('Content-Type', detected.mime);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+            res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+            return res.send(buf);
+          }
+        }
       }
 
       const firestoreDoc = await fetchFirestoreDocOnServer('cms_photos', key);

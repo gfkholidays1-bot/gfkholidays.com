@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { collection, onSnapshot, doc, writeBatch } from 'firebase/firestore';
 import {
+  getAdminFirebaseAuth,
+  getAdminFirebaseFirestore,
   getFirebaseFirestore,
   getFirebaseAuth,
   getFirestoreRestBaseUrl,
@@ -115,7 +117,9 @@ export function handleFirestoreError(
     return;
   }
 
-  const auth = getFirebaseAuth();
+  const onAdminRoute =
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+  const auth = onAdminRoute ? getAdminFirebaseAuth() : getFirebaseAuth();
   const errInfo: FirestoreErrorInfo = {
     error: errMsg,
     authInfo: {
@@ -544,9 +548,12 @@ async function writeDocsToFirestoreRest(
   const apiKey = getActiveFirebaseConfig().apiKey;
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
 
+  const onAdminRoute =
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
   let authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
   try {
-    const user = getFirebaseAuth().currentUser;
+    const activeAuth = onAdminRoute ? getAdminFirebaseAuth() : getFirebaseAuth();
+    const user = activeAuth.currentUser;
     if (user) {
       const idToken = await user.getIdToken();
       if (idToken) {
@@ -565,6 +572,9 @@ async function writeDocsToFirestoreRest(
   for (const item of changedItems) {
     if (!item?.id) continue;
     const cleaned = stripUndefined(item);
+    if (cleaned && typeof cleaned === 'object') {
+      delete cleaned.emailVerificationToken;
+    }
     const fields: Record<string, any> = {};
     for (const [k, v] of Object.entries(cleaned)) {
       if (v !== undefined) {
@@ -657,6 +667,7 @@ function stripTimestampMeta(item: any): any {
   delete copy._updatedAt;
   delete copy._testPing;
   delete copy._noop;
+  delete copy.emailVerificationToken;
   return copy;
 }
 
@@ -1239,18 +1250,28 @@ export function useFirestoreCollection<T extends { id: string }>(
       isWritingRef.current = true;
       lastLocalWriteAtRef.current = now;
 
+      // Never keep transient OTP verification tokens inside cached browser storage or Firestore docs
+      const strippedNext = normalizedNext.map((item: any) => {
+        if (item && typeof item === 'object' && 'emailVerificationToken' in item) {
+          const copy = { ...item };
+          delete copy.emailVerificationToken;
+          return copy;
+        }
+        return item;
+      }) as T[];
+
       // 1. Update local React state immediately
-      dataRef.current = normalizedNext;
-      setData(normalizedNext);
+      dataRef.current = strippedNext;
+      setData(strippedNext);
 
       // 2. Persist to localStorage & BroadcastChannel for instant same-browser tabs
-      const serializedNew = JSON.stringify(normalizedNext);
+      const serializedNew = JSON.stringify(strippedNext);
       if (typeof window !== 'undefined') {
         try {
           localStorage.setItem(`gfk_cache_${collectionName}`, serializedNew);
           localStorage.setItem(`gfk_updated_at_${collectionName}`, String(now));
           if (collectionName === 'settings') {
-            const globalItem = (normalizedNext as any[]).find((i: any) => i.id === 'global');
+            const globalItem = (strippedNext as any[]).find((i: any) => i.id === 'global');
             if (globalItem) {
               if (globalItem.logoUrl) localStorage.setItem('gfk_active_logo', globalItem.logoUrl);
               if (globalItem.showBrandText !== undefined) {
@@ -1270,13 +1291,13 @@ export function useFirestoreCollection<T extends { id: string }>(
           }
           if (typeof BroadcastChannel !== 'undefined') {
             const channel = new BroadcastChannel(`gfk_sync_${collectionName}`);
-            channel.postMessage({ items: normalizedNext, updatedAt: now });
+            channel.postMessage({ items: strippedNext, updatedAt: now });
             channel.close();
           }
         } catch (_e) {}
       }
 
-      // 3. Mirror to Express backend when running in AI Studio
+      // 3. Mirror to Express backend when running in AI Studio (keeps transient verification proof for POST)
       pushCollectionToServer(collectionName, normalizedNext, now).catch(() => {});
 
       // 4. Persist to Firebase Firestore (REST PATCH/DELETE + atomic cms_snapshots mirror)
@@ -1325,12 +1346,18 @@ export function useFirestoreCollection<T extends { id: string }>(
         }
 
         // Fallback to Firebase JS SDK writeBatch
-        const db = getFirebaseFirestore();
+        const onAdminRoute =
+          typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+        const db = onAdminRoute ? getAdminFirebaseFirestore() : getFirebaseFirestore();
         const batch = writeBatch(db);
 
         changedItems.forEach((item: T) => {
           const docRef = doc(db, collectionName, item.id);
-          batch.set(docRef, stripUndefined(item), { merge: true });
+          const cleaned = stripUndefined(item);
+          if (cleaned && typeof cleaned === 'object') {
+            delete cleaned.emailVerificationToken;
+          }
+          batch.set(docRef, cleaned, { merge: true });
         });
 
         deletedIds.forEach((id) => {

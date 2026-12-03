@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { fetchFirestoreDocRest, getFirebaseFirestore } from '../lib/firebase';
+import {
+  fetchFirestoreDocRest,
+  getAdminFirebaseFirestore as getFirebaseFirestore
+} from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../hooks/useFirestore';
 import { getAdminAuthHeaders, getAdminProfile } from '../lib/adminSession';
 import { apiFetch } from '../lib/csrf';

@@ -16,7 +16,13 @@ import {
 import { HOME_SECTIONS, HOME_SECTION_EVENT, scrollToHomeSection } from '../lib/homeSections';
 import { getMergedSupplierConfig, resolveEffectiveTicketPrice } from '../lib/supplierPricing';
 import { getStartingCatalogPriceMyr, isCatalogItemLive } from '../lib/catalogOptions';
-import { getOptimizedImageUrl, parsePhotoPosition } from '../lib/photoStorage';
+import {
+  getOptimizedImageUrl,
+  handleSmartPhotoError,
+  parsePhotoPosition,
+  repairKnownBrokenPhotoUrl,
+  resolveCatalogPhoto
+} from '../lib/photoStorage';
 import {
   Package,
   Ticket,
@@ -66,13 +72,20 @@ import ServicePhotoFrame from './ServicePhotoFrame';
 import HeadingLivingCharacter from './HeadingLivingCharacter';
 import VisaHubSection from './VisaHubSection';
 import AiTripConciergePanel, { AiSearchResultPayload } from './AiTripConciergePanel';
-import VoiceCommandModal, { VoiceCommandCompletion } from './VoiceCommandModal';
+import VoiceCommandModal, {
+  VoiceCommandCompletion,
+  startSyncVoiceCapture
+} from './VoiceCommandModal';
 import { useWishlist } from './GygCatalogCard';
 import { useCurrencyRate } from '../lib/currency';
 import { resolveCatalogGallery } from '../lib/photoStorage';
 import { getSiteCopy } from '../lib/siteConfig';
 import { getMergedServiceModules, getServiceModuleState } from '../lib/serviceModules';
 import { apiFetch } from '../lib/csrf';
+import {
+  buildClientTripArchitectResult,
+  getClientTrendingKeywords
+} from '../lib/tripArchitect';
 import gfkAviationHeroImg from '../assets/images/gfk_malaysia_aviation_hero_1796301034150.jpg';
 
 interface MalaysiaHomeProps {
@@ -194,6 +207,7 @@ export default function MalaysiaHome({
 
   const openVoiceCommand = () => {
     if (!voiceSearchEnabled) return;
+    startSyncVoiceCapture();
     setVoiceModalOpen(true);
   };
 
@@ -202,6 +216,7 @@ export default function MalaysiaHome({
     const now = Date.now();
     if (now - lastSearchTapRef.current <= 360) {
       lastSearchTapRef.current = 0;
+      startSyncVoiceCapture();
       setVoiceModalOpen(true);
     } else {
       lastSearchTapRef.current = now;
@@ -209,14 +224,29 @@ export default function MalaysiaHome({
   };
 
   useEffect(() => {
+    let active = true;
     fetch('/api/ai/insights')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
+      .then(async (data) => {
+        if (!active) return;
         if (data?.ok && Array.isArray(data.trendingKeywords) && data.trendingKeywords.length > 0) {
           setTrendingHints(data.trendingKeywords.slice(0, 4));
+          return;
+        }
+        const fsTrending = await getClientTrendingKeywords(4);
+        if (active && fsTrending.length > 0) {
+          setTrendingHints(fsTrending);
         }
       })
-      .catch(() => {});
+      .catch(async () => {
+        const fsTrending = await getClientTrendingKeywords(4).catch(() => []);
+        if (active && fsTrending.length > 0) {
+          setTrendingHints(fsTrending);
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Carousel refs for crisp < > arrow scrolling
@@ -288,7 +318,7 @@ export default function MalaysiaHome({
     return '';
   });
   const [heroVideoReady, setHeroVideoReady] = useState<boolean>(false);
-  const heroPosterUrl = settings.heroFallbackImage || gfkAviationHeroImg;
+  const heroPosterUrl = repairKnownBrokenPhotoUrl(settings.heroFallbackImage) || gfkAviationHeroImg;
 
   useEffect(() => {
     setHeroVideoReady(false);
@@ -350,18 +380,8 @@ export default function MalaysiaHome({
     return () => window.removeEventListener(HOME_SECTION_EVENT, onSectionScroll);
   }, []);
 
-  const resolveImage = (imgKey: string | undefined, fallbackKey = 'kl'): string => {
-    if (!imgKey) return imageMap[fallbackKey] || imageMap.kl || '';
-    if (
-      imgKey.startsWith('http://') ||
-      imgKey.startsWith('https://') ||
-      imgKey.startsWith('/') ||
-      imgKey.startsWith('data:')
-    ) {
-      return imgKey;
-    }
-    return imageMap[imgKey] || imageMap[fallbackKey] || imageMap.kl || '';
-  };
+  const resolveImage = (imgKey: string | undefined, fallbackKey = 'kl'): string =>
+    resolveCatalogPhoto(imgKey, imageMap, fallbackKey);
 
   // Sort newly published/updated services first so Admin additions appear immediately
   const sortLiveFirst = <T extends { _updatedAt?: number; trending?: boolean }>(items: T[]) =>
@@ -512,14 +532,56 @@ export default function MalaysiaHome({
           smartSearchConfig: settings.smartSearchConfig
         })
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || `Request failed (${res.status})`);
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await res.json().catch(() => null)
+        : null;
+
+      if (res.ok && data?.ok && Array.isArray(data?.customPackage?.components) && data.customPackage.components.length > 0) {
+        setAiResult({
+          ...(data as AiSearchResultPayload),
+          resultOrder: 'architect_first'
+        });
+      } else {
+        const clientResult = await buildClientTripArchitectResult({
+          query: effectiveQuery,
+          categoryFocus: mode,
+          travelers: effectivePax,
+          originCountry: heroOrigin,
+          preferredDuration: effectiveDuration,
+          packages: livePackages,
+          tickets: liveTickets,
+          hotels: liveHotels,
+          transport: liveTransport,
+          flights: activeFlights,
+          globalSettings: settings,
+          userRole,
+          agentCommission: currentAgent?.commission ? Number(currentAgent.commission) : 0
+        });
+        setAiResult(clientResult);
       }
-      setAiResult(data as AiSearchResultPayload);
-    } catch (err: any) {
-      setAiError(err?.message || 'Unable to reach GFK Smart Trip Builder right now.');
-      setAiResult(null);
+    } catch {
+      try {
+        const clientResult = await buildClientTripArchitectResult({
+          query: effectiveQuery,
+          categoryFocus: mode,
+          travelers: effectivePax,
+          originCountry: heroOrigin,
+          preferredDuration: effectiveDuration,
+          packages: livePackages,
+          tickets: liveTickets,
+          hotels: liveHotels,
+          transport: liveTransport,
+          flights: activeFlights,
+          globalSettings: settings,
+          userRole,
+          agentCommission: currentAgent?.commission ? Number(currentAgent.commission) : 0
+        });
+        setAiResult(clientResult);
+      } catch (fallbackErr: any) {
+        setAiError(fallbackErr?.message || 'Unable to build trip right now.');
+        setAiResult(null);
+      }
     } finally {
       setAiLoading(false);
     }
@@ -667,7 +729,7 @@ export default function MalaysiaHome({
   const quickAiPrompts = adminQuickPrompts.slice(0, 4);
 
   return (
-    <div className="bg-white min-h-screen text-[#0D1B3E] pb-24 md:pb-16">
+    <div className="bg-white min-h-dvh text-[#0D1B3E] pb-24 md:pb-16">
       {/* =====================================================================
           1. GFK HOLIDAYS SIGNATURE AVIATION HERO + SMART TRIP BUILDER
       ===================================================================== */}
@@ -679,6 +741,7 @@ export default function MalaysiaHome({
               src={heroPosterUrl}
               alt="GFK Holidays aircraft flying over Kuala Lumpur skyline and Langkawi islands"
               referrerPolicy="no-referrer"
+              onError={(e) => handleSmartPhotoError(e.currentTarget, heroPosterUrl, gfkAviationHeroImg)}
               className={`w-full h-full object-cover object-center transition-opacity duration-700 ${
                 heroVideoReady && activeHeroVideoUrl ? 'opacity-0' : 'opacity-100'
               }`}
@@ -709,14 +772,14 @@ export default function MalaysiaHome({
             />
           </div>
 
-          {/* Foreground Hero Content — Molded so Search & Build Trip sits cleanly above the fold on mobile */}
-          <div className="relative z-10 px-3 sm:px-8 lg:px-14 pt-4 sm:pt-11 lg:pt-13 pb-4 sm:pb-9 lg:pb-11 flex flex-col items-center">
-            <h1 className="text-center text-white font-extrabold tracking-tight leading-[1.12] text-[21px] sm:text-[40px] lg:text-[50px] max-w-3xl [text-wrap:balance] drop-shadow-xs">
+          {/* Foreground Hero Content — Calibrated for iPhone 11+/Pro Max & Android above-the-fold clarity */}
+          <div className="relative z-10 px-3 sm:px-8 lg:px-14 pt-4 sm:pt-11 lg:pt-13 pb-4 sm:pb-9 lg:pb-11 min-h-[calc(100dvh-165px)] sm:min-h-[520px] flex flex-col items-center justify-center">
+            <h1 className="text-center text-white font-extrabold tracking-tight leading-[1.12] text-[22px] sm:text-[40px] lg:text-[50px] max-w-3xl [text-wrap:balance] drop-shadow-xs">
               <span className="block">{heroTitlePrimary}</span>
               <span className="block text-blue-100">{heroTitleSecondary}</span>
             </h1>
 
-            <p className="mt-1.5 sm:mt-3.5 text-center text-white/95 font-medium text-[12px] sm:text-[16px] lg:text-[17px] leading-snug sm:leading-relaxed max-w-2xl line-clamp-2 sm:line-clamp-3">
+            <p className="mt-1.5 sm:mt-3.5 text-center text-white/95 font-medium text-[13px] sm:text-[16px] lg:text-[17px] leading-snug sm:leading-relaxed max-w-2xl line-clamp-2 sm:line-clamp-3">
               {heroSubtitleText}
             </p>
 
@@ -730,7 +793,7 @@ export default function MalaysiaHome({
                     key={tab.id}
                     type="button"
                     onClick={() => setHeroServiceMode(tab.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-full text-[11.5px] sm:text-[13px] font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full text-[12px] sm:text-[13px] font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                       active
                         ? 'bg-white text-[#0D1B3E] shadow-md'
                         : 'bg-[#0D1B3E]/55 text-white/90 hover:bg-[#0D1B3E]/75 border border-white/20 backdrop-blur-md'
@@ -774,7 +837,7 @@ export default function MalaysiaHome({
                       onChange={(e) => setHeroSearch(e.target.value)}
                       placeholder={heroTabMeta[heroServiceMode].placeholder}
                       title={voiceSearchEnabled ? 'Double-tap to open Voice Command' : undefined}
-                      className="w-full min-w-0 bg-transparent text-[13.5px] sm:text-[15px] font-semibold text-[#0D1B3E] placeholder:text-slate-400 outline-none"
+                      className="w-full min-w-0 min-h-[42px] bg-transparent text-base sm:text-[15px] font-semibold text-[#0D1B3E] placeholder:text-slate-400 outline-none"
                     />
                     {voiceSearchEnabled && (
                       <button
@@ -785,9 +848,9 @@ export default function MalaysiaHome({
                         }}
                         aria-label="Open voice command search"
                         title="Double-tap search bar or click to speak"
-                        className="w-8 h-8 rounded-full bg-blue-50 hover:bg-[#0066FF] text-[#0066FF] hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                        className="w-11 h-11 rounded-full bg-blue-50 hover:bg-[#0066FF] text-[#0066FF] hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                       >
-                        <Mic className="w-3.5 h-3.5" />
+                        <Mic className="w-4 h-4" />
                       </button>
                     )}
                   </div>
@@ -803,7 +866,7 @@ export default function MalaysiaHome({
                       <select
                         value={heroDuration}
                         onChange={(e) => setHeroDuration(e.target.value)}
-                        className="w-full appearance-none bg-transparent pr-5 text-[13px] sm:text-[15px] font-semibold text-[#0D1B3E] outline-none cursor-pointer truncate"
+                        className="w-full min-h-[38px] appearance-none bg-transparent pr-5 text-base sm:text-[15px] font-semibold text-[#0D1B3E] outline-none cursor-pointer truncate"
                       >
                         {TRIP_LENGTHS.map((len) => (
                           <option key={len.value} value={len.value}>
@@ -823,7 +886,7 @@ export default function MalaysiaHome({
                       <select
                         value={heroPax}
                         onChange={(e) => setHeroPax(Number(e.target.value))}
-                        className="w-full appearance-none bg-transparent pr-5 text-[13px] sm:text-[15px] font-semibold text-[#0D1B3E] outline-none cursor-pointer tabular-nums truncate"
+                        className="w-full min-h-[38px] appearance-none bg-transparent pr-5 text-base sm:text-[15px] font-semibold text-[#0D1B3E] outline-none cursor-pointer tabular-nums truncate"
                       >
                         {TRAVELLER_OPTIONS.map((n) => (
                           <option key={n} value={n}>
@@ -953,13 +1016,13 @@ export default function MalaysiaHome({
                 }
                 className="group relative snap-start shrink-0 w-[64vw] sm:w-[270px] lg:w-[290px] aspect-[3/4] rounded-[24px] overflow-hidden bg-slate-900 cursor-pointer shadow-sm"
               >
-                <img
+                <ServicePhotoFrame
                   src={hdDestSrc}
+                  positionSrc={dest.imageUrl}
                   alt={dest.name}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  style={{ objectPosition: parsedDest.objectPosition }}
-                  className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                  fallbackSrc={imageMap.langkawi || imageMap.kl}
+                  tone="dark"
+                  className="w-full h-full"
                 />
                 <div
                   className="absolute inset-0"
@@ -1900,9 +1963,16 @@ export default function MalaysiaHome({
                 />
               ) : (
                 <img
-                  src={activeLightboxMedia.url}
+                  src={resolveCatalogPhoto(activeLightboxMedia.url, imageMap, 'langkawi')}
                   alt={activeLightboxMedia.experienceTitle}
                   referrerPolicy="no-referrer"
+                  onError={(e) =>
+                    handleSmartPhotoError(
+                      e.currentTarget,
+                      activeLightboxMedia.url,
+                      imageMap.langkawi || imageMap.kl
+                    )
+                  }
                   className="w-full h-full object-cover"
                 />
               )}

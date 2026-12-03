@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Upload, Crop, Check, RefreshCw, Eye, Sparkles, AlignLeft, AlignCenter } from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
-import { getFirebaseFirestore } from '../lib/firebase';
+import { getAdminFirebaseFirestore as getFirebaseFirestore } from '../lib/firebase';
 import { GlobalSettings } from '../types';
 
 interface LogoQuickUploaderProps {

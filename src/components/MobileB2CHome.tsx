@@ -72,8 +72,11 @@ import PhotoLightboxModal from './PhotoLightboxModal';
 import { useCurrencyRate } from '../lib/currency';
 import {
   getOptimizedImageUrl,
+  handleSmartPhotoError,
   parsePhotoPosition,
-  resolveCatalogGallery
+  repairKnownBrokenPhotoUrl,
+  resolveCatalogGallery,
+  resolveCatalogPhoto
 } from '../lib/photoStorage';
 
 interface MobileB2CHomeProps {
@@ -251,7 +254,9 @@ export default function MobileB2CHome({
   const [activeFeaturedVideo, setActiveFeaturedVideo] = useState<string>(resolvePreferredMobileVideo);
   const [mobileVideoReady, setMobileVideoReady] = useState<boolean>(false);
   const mobilePosterUrl =
-    globalSettings.heroFallbackImage || getHeroPosterCache() || imageMap.kl;
+    repairKnownBrokenPhotoUrl(globalSettings.heroFallbackImage) ||
+    getHeroPosterCache() ||
+    resolveCatalogPhoto('kl', imageMap, 'kl');
 
   useEffect(() => {
     setMobileVideoReady(false);
@@ -377,13 +382,8 @@ export default function MobileB2CHome({
     (globalSettings as any)._updatedAt
   ]);
 
-  const resolveImage = (keyOrUrl?: string, fallbackKey = 'kl') => {
-    if (!keyOrUrl) return imageMap[fallbackKey] || imageMap.kl;
-    if (keyOrUrl.startsWith('http') || keyOrUrl.startsWith('/') || keyOrUrl.startsWith('data:')) {
-      return keyOrUrl;
-    }
-    return imageMap[keyOrUrl] || imageMap[fallbackKey] || imageMap.kl;
-  };
+  const resolveImage = (keyOrUrl?: string, fallbackKey = 'kl') =>
+    resolveCatalogPhoto(keyOrUrl, imageMap, fallbackKey);
 
   const handleCopyCode = (code: string) => {
     navigator.clipboard?.writeText(code);
@@ -1481,6 +1481,9 @@ export default function MobileB2CHome({
                     alt={poster.title}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     referrerPolicy="no-referrer"
+                    onError={(e) =>
+                      handleSmartPhotoError(e.currentTarget, poster.imageUrl, imageMap.langkawi || imageMap.kl)
+                    }
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/95 via-zinc-950/35 to-black/25 p-3.5 flex flex-col justify-between">
                     <div className="flex items-center justify-between gap-2">
@@ -1565,6 +1568,9 @@ export default function MobileB2CHome({
                   alt={pkg.title}
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                   referrerPolicy="no-referrer"
+                  onError={(e) =>
+                    handleSmartPhotoError(e.currentTarget, pkg.image, imageMap.langkawi || imageMap.kl)
+                  }
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent p-2 flex flex-col justify-end text-left">
                   <span className="text-[9.5px] font-bold text-amber-300 leading-none truncate">
@@ -1701,7 +1707,13 @@ export default function MobileB2CHome({
                         decoding="async"
                         referrerPolicy="no-referrer"
                         style={{ objectPosition: activeParsed.objectPosition }}
-                        onError={(e) => { (e.target as HTMLImageElement).src = imageMap.petronas; }}
+                        onError={(e) =>
+                          handleSmartPhotoError(
+                            e.currentTarget,
+                            tkGallery[safeIdx],
+                            tkGallery.find((_, i) => i !== safeIdx) || imageMap.petronas || imageMap.kl
+                          )
+                        }
                         className="w-full h-full object-cover"
                       />
                       <span className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
@@ -2076,7 +2088,13 @@ export default function MobileB2CHome({
                         decoding="async"
                         referrerPolicy="no-referrer"
                         style={{ objectPosition: activeParsed.objectPosition }}
-                        onError={(e) => { (e.target as HTMLImageElement).src = imageMap.hotel; }}
+                        onError={(e) =>
+                          handleSmartPhotoError(
+                            e.currentTarget,
+                            htGallery[safeIdx],
+                            htGallery.find((_, i) => i !== safeIdx) || imageMap.hotel || imageMap.kl
+                          )
+                        }
                         className="w-full h-full object-cover"
                       />
                       <span className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">
@@ -2412,7 +2430,13 @@ export default function MobileB2CHome({
                         decoding="async"
                         referrerPolicy="no-referrer"
                         style={{ objectPosition: activeParsed.objectPosition }}
-                        onError={(e) => { (e.target as HTMLImageElement).src = imageMap.langkawi; }}
+                        onError={(e) =>
+                          handleSmartPhotoError(
+                            e.currentTarget,
+                            pkgGallery[safeIdx],
+                            pkgGallery.find((_, i) => i !== safeIdx) || imageMap.langkawi || imageMap.kl
+                          )
+                        }
                         className="w-full h-full object-cover"
                       />
                       <span className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-zinc-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 tabular-nums">

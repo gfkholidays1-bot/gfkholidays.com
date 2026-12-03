@@ -102,7 +102,7 @@ function AdminApp() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-zinc-950 font-sans text-zinc-900 selection:bg-emerald-500 selection:text-white">
+    <div className="min-h-dvh flex flex-col bg-zinc-950 font-sans text-zinc-900 selection:bg-emerald-500 selection:text-white">
       {toastMsg && (
         <div className="fixed top-8 right-4 z-[110] bg-zinc-900 text-white px-6 py-4 rounded-2xl shadow-2xl animate-slide-in flex items-center font-bold tracking-tight border border-zinc-800">
           <Sparkles className="w-5 h-5 mr-3 text-emerald-400" />

@@ -1,13 +1,39 @@
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
-import { doc, deleteDoc, setDoc } from 'firebase/firestore';
+import { doc, deleteDoc, setDoc, getDoc } from 'firebase/firestore';
 import {
-  getFirebaseAuth,
+  fetchFirestoreDocRest,
+  getAdminFirebaseAuth,
+  getAdminFirebaseFirestore,
+  getAdminFirebaseStorage,
   getFirebaseFirestore,
-  getFirebaseStorage,
   inspectFirebaseStorage
 } from './firebase';
 import { getAdminAuthHeaders } from './adminSession';
 import { apiFetch } from './csrf';
+import heroMalaysiaFallbackImg from '../assets/images/hero_malaysia_editorial_1795960881864.jpg';
+
+export const DEFAULT_VERIFIED_FALLBACK_PHOTO = heroMalaysiaFallbackImg;
+
+const BROKEN_UNSPLASH_REWRITES: Array<[string, string]> = [
+  ['photo-1596422846543-75c6fc1f4767', 'photo-1596422846543-75c6fc197f07'],
+  ['photo-1509144933932-a5e012920fca', 'photo-1596422846543-75c6fc197f07'],
+  ['photo-1500930287596-c1ecadcbee7e', 'photo-1540202404-a2f29016b523']
+];
+
+/**
+ * Rewrites known dead Unsplash photo IDs saved in legacy Firestore/JSON records
+ * so every card and fallback renders a verified HTTP 200 photograph.
+ */
+export function repairKnownBrokenPhotoUrl(rawUrl?: string): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  let out = rawUrl;
+  for (const [brokenId, workingId] of BROKEN_UNSPLASH_REWRITES) {
+    if (out.includes(brokenId)) {
+      out = out.split(brokenId).join(workingId);
+    }
+  }
+  return out;
+}
 
 export const MAX_RAW_PHOTO_MB = 15;
 export const MAX_RAW_PHOTO_BYTES = MAX_RAW_PHOTO_MB * 1024 * 1024;
@@ -115,7 +141,8 @@ export function attachPhotoPosition(rawUrl: string, x: number, y: number): strin
  * Preserves local `/api/cms-photo/*`, Firebase Storage, and `data:` URLs unchanged.
  */
 export function getOptimizedImageUrl(rawUrl: string, targetWidth = 960, quality = 86): string {
-  const { src } = parsePhotoPosition(rawUrl);
+  const repaired = repairKnownBrokenPhotoUrl(rawUrl);
+  const { src } = parsePhotoPosition(repaired);
   if (!src) return '';
   if (src.startsWith('data:') || src.startsWith('blob:') || src.startsWith('/')) {
     return src;
@@ -134,6 +161,137 @@ export function getOptimizedImageUrl(rawUrl: string, targetWidth = 960, quality 
     // Keep original URL if malformed
   }
   return src;
+}
+
+const cmsPhotoMemoryCache = new Map<string, string | null>();
+const cmsPhotoInflightCache = new Map<string, Promise<string | null>>();
+
+/**
+ * Recovers an uploaded `/api/cms-photo/:key` image directly from Firestore `cms_photos/{key}`
+ * or static `/uploads/photos/{key}.webp` when the live Express photo route 404s or serves SPA HTML.
+ */
+export async function fetchCmsPhotoDataUrlFromFirestore(rawUrl: string): Promise<string | null> {
+  const key = extractCmsPhotoKey(rawUrl);
+  if (!key) return null;
+
+  if (cmsPhotoMemoryCache.has(key)) {
+    return cmsPhotoMemoryCache.get(key) ?? null;
+  }
+
+  const existing = cmsPhotoInflightCache.get(key);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    // 1. Firestore Web SDK single-doc get (works across Cloud Run, ais-pre, Netlify)
+    try {
+      const db = getFirebaseFirestore();
+      const snap = await withTimeout(getDoc(doc(db, 'cms_photos', key)), 6000, 'Firestore photo read');
+      if (snap.exists()) {
+        const dataUrl = snap.data()?.dataUrl;
+        if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+          cmsPhotoMemoryCache.set(key, dataUrl);
+          return dataUrl;
+        }
+      }
+    } catch {
+      // Fall through to REST + static asset probe
+    }
+
+    // 2. Firestore REST single-doc get
+    try {
+      const restDoc = await fetchFirestoreDocRest('cms_photos', key);
+      const dataUrl = restDoc?.fields?.dataUrl?.stringValue;
+      if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+        cmsPhotoMemoryCache.set(key, dataUrl);
+        return dataUrl;
+      }
+    } catch {
+      // Fall through to static asset probe
+    }
+
+    // 3. Bundled public/uploads/photos static probe (verifying real image content-type vs SPA HTML)
+    if (typeof fetch === 'function') {
+      for (const ext of ['webp', 'jpg', 'png']) {
+        try {
+          const staticPath = `/uploads/photos/${encodeURIComponent(key)}.${ext}`;
+          const res = await fetch(staticPath, { method: 'HEAD' });
+          const ctype = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && ctype.startsWith('image/')) {
+            cmsPhotoMemoryCache.set(key, staticPath);
+            return staticPath;
+          }
+        } catch {
+          // Continue checking next extension
+        }
+      }
+    }
+
+    cmsPhotoMemoryCache.set(key, null);
+    return null;
+  })().finally(() => {
+    cmsPhotoInflightCache.delete(key);
+  });
+
+  cmsPhotoInflightCache.set(key, task);
+  return task;
+}
+
+/**
+ * Progressive `onError` handler for raw `<img>` tags: recovers `/api/cms-photo/...` from
+ * Firestore/static assets first, then tries repaired `fallbackUrl`, then bundled local asset.
+ */
+export function handleSmartPhotoError(
+  img: HTMLImageElement,
+  rawUrl?: string,
+  fallbackUrl?: string
+): void {
+  const trackKey = rawUrl || img.getAttribute('src') || '';
+  if (img.dataset.gfkPhotoTrack !== undefined && img.dataset.gfkPhotoTrack !== trackKey) {
+    img.dataset.gfkPhotoStep = '';
+  }
+  img.dataset.gfkPhotoTrack = trackKey;
+
+  const step = img.dataset.gfkPhotoStep || '';
+  if (step === 'done' || step === 'recovering') return;
+
+  const applyFallbackChain = () => {
+    const cleanFb = parsePhotoPosition(repairKnownBrokenPhotoUrl(fallbackUrl)).src;
+    if (
+      cleanFb &&
+      img.dataset.gfkPhotoStep !== 'fallback' &&
+      img.src !== cleanFb &&
+      !img.src.endsWith(cleanFb)
+    ) {
+      img.dataset.gfkPhotoStep = 'fallback';
+      img.src = cleanFb;
+      return;
+    }
+    img.dataset.gfkPhotoStep = 'done';
+    if (img.src !== DEFAULT_VERIFIED_FALLBACK_PHOTO) {
+      img.src = DEFAULT_VERIFIED_FALLBACK_PHOTO;
+    }
+  };
+
+  const cmsCandidate = rawUrl || img.getAttribute('src') || '';
+  if (!step && extractCmsPhotoKey(cmsCandidate)) {
+    img.dataset.gfkPhotoStep = 'recovering';
+    fetchCmsPhotoDataUrlFromFirestore(cmsCandidate)
+      .then((recovered) => {
+        if (!img.isConnected) return;
+        if (recovered && img.src !== recovered) {
+          img.dataset.gfkPhotoStep = 'recovered';
+          img.src = recovered;
+          return;
+        }
+        applyFallbackChain();
+      })
+      .catch(() => {
+        if (img.isConnected) applyFallbackChain();
+      });
+    return;
+  }
+
+  applyFallbackChain();
 }
 
 let cachedStorageWritable: boolean | null = null;
@@ -155,8 +313,10 @@ export function resolveCatalogPhoto(
   imageMap: Record<string, string>,
   fallbackKey = 'kl'
 ): string {
-  if (!keyOrUrl) return imageMap[fallbackKey] || imageMap.kl;
-  const parsed = parsePhotoPosition(keyOrUrl);
+  const fallbackResolved =
+    repairKnownBrokenPhotoUrl(imageMap[fallbackKey] || imageMap.kl) || DEFAULT_VERIFIED_FALLBACK_PHOTO;
+  if (!keyOrUrl) return fallbackResolved;
+  const parsed = parsePhotoPosition(repairKnownBrokenPhotoUrl(keyOrUrl));
   const base = parsed.src;
   let resolvedBase: string;
   if (
@@ -168,7 +328,7 @@ export function resolveCatalogPhoto(
   ) {
     resolvedBase = base;
   } else {
-    resolvedBase = imageMap[base] || imageMap[fallbackKey] || imageMap.kl;
+    resolvedBase = repairKnownBrokenPhotoUrl(imageMap[base]) || fallbackResolved;
   }
   return parsed.hasCustomPosition
     ? attachPhotoPosition(resolvedBase, parsed.x, parsed.y)
@@ -360,7 +520,7 @@ export async function compressImageFile(
 
 async function getOptionalFirebaseIdToken(): Promise<string | null> {
   try {
-    const user = getFirebaseAuth().currentUser;
+    const user = getAdminFirebaseAuth().currentUser;
     if (!user) return null;
     return await user.getIdToken();
   } catch {
@@ -460,7 +620,7 @@ async function persistEncodedPhotoToCloud(params: {
   // 1. Try Firebase Storage CDN when bucket is unlocked (bounded by 10s timeout)
   if (await isFirebaseStorageWritable()) {
     try {
-      const storage = getFirebaseStorage();
+      const storage = getAdminFirebaseStorage();
       const photoRef = ref(storage, `cms-photos/${scope}/${key}.${ext}`);
       await withTimeout(
         uploadBytes(photoRef, blob, {
@@ -521,7 +681,7 @@ async function persistEncodedPhotoToCloud(params: {
   let clientFirestoreSaved = false;
   if (!serverFirestoreSaved) {
     try {
-      const db = getFirebaseFirestore();
+      const db = getAdminFirebaseFirestore();
       await withTimeout(
         setDoc(doc(db, 'cms_photos', key), {
           id: key,
@@ -724,7 +884,7 @@ export async function deleteCatalogPhotoFromCloud(rawUrl?: string): Promise<{
   const storagePath = extractFirebaseStoragePath(rawUrl);
   if (storagePath) {
     try {
-      const storage = getFirebaseStorage();
+      const storage = getAdminFirebaseStorage();
       const photoRef = ref(storage, storagePath);
       await withTimeout(deleteObject(photoRef), 8000, 'Firebase Storage delete');
       return { deleted: true, target: 'firebase-storage' };
@@ -750,7 +910,7 @@ export async function deleteCatalogPhotoFromCloud(rawUrl?: string): Promise<{
 
     // 2a. Direct Firestore SDK delete (works on both Netlify & Cloud Run)
     try {
-      const db = getFirebaseFirestore();
+      const db = getAdminFirebaseFirestore();
       await withTimeout(deleteDoc(doc(db, 'cms_photos', cmsKey)), 8000, 'Firestore photo delete');
       firestoreDeleted = true;
     } catch (err: any) {

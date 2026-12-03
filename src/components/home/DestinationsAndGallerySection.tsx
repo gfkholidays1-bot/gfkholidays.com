@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, Camera, ExternalLink, MapPin, Share2 } from 'lucide-react';
 import { GlobalSettings } from '../../types';
 import { HOME_SECTIONS } from '../../lib/homeSections';
-import { resolveCatalogPhoto } from '../../lib/photoStorage';
+import { handleSmartPhotoError, resolveCatalogPhoto } from '../../lib/photoStorage';
 
 interface DestinationsAndGallerySectionProps {
   settings: GlobalSettings;
@@ -62,7 +62,7 @@ export default function DestinationsAndGallerySection({
                       alt={poster.title}
                       referrerPolicy="no-referrer"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = imageMap.kl;
+                        handleSmartPhotoError(e.currentTarget, poster.imageUrl, imageMap.kl);
                       }}
                       className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                     />
@@ -125,6 +125,9 @@ export default function DestinationsAndGallerySection({
                   src={imageMap[dest.imageKey] || imageMap.kl}
                   alt={dest.name}
                   referrerPolicy="no-referrer"
+                  onError={(e) =>
+                    handleSmartPhotoError(e.currentTarget, imageMap[dest.imageKey], imageMap.langkawi)
+                  }
                   className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
@@ -185,7 +188,7 @@ export default function DestinationsAndGallerySection({
                       alt={item.caption || item.location || 'GFK Holidays Malaysia guest moment'}
                       referrerPolicy="no-referrer"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = imageMap.kl;
+                        handleSmartPhotoError(e.currentTarget, rawSrc, imageMap.langkawi || imageMap.kl);
                       }}
                       className="w-full h-full object-cover"
                     />

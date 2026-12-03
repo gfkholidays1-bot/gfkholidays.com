@@ -27,8 +27,6 @@ import {
 import { getGfkUniversalTermsSections } from '../lib/legalTerms';
 import { downloadInvoicePdf, formatMyr, resolveInvoiceModel } from '../lib/invoicePdf';
 import { apiFetch } from '../lib/csrf';
-import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
-import { auth } from '../lib/firebase';
 import { useCustomerSession } from '../lib/customerSession';
 import { getSiteCopy } from '../lib/siteConfig';
 import { OfficialVoucherCard } from './TripVoucherCenter';
@@ -184,25 +182,40 @@ export function CheckoutForm({
     toInrExact
   } = useCurrencyRate();
 
-  const initialVerifiedEmail =
-    customerSession?.email ||
-    (userRole === 'agent' && currentUser?.email ? currentUser.email.trim().toLowerCase() : '');
+  const allowAgentPrefill = userRole === 'agent' && Boolean(currentUser?.email);
+  const verifiedCustomerEmail =
+    customerSession?.method === 'email_otp' &&
+    customerSession.email &&
+    customerSession.email.trim().toLowerCase() !== 'isveenkaur07@gmail.com'
+      ? customerSession.email.trim().toLowerCase()
+      : '';
+  const initialVerifiedEmail = allowAgentPrefill
+    ? currentUser!.email.trim().toLowerCase()
+    : verifiedCustomerEmail;
 
   const [checkoutStep, setCheckoutStep] = useState<1 | 2 | 3>(initialVerifiedEmail ? 2 : 1);
   const [firstName, setFirstName] = useState(() => {
-    const parts = (customerSession?.displayName || currentUser?.company || '').trim().split(/\s+/);
-    return parts[0] || '';
+    if (allowAgentPrefill && currentUser?.company) {
+      return currentUser.company.trim().split(/\s+/)[0] || '';
+    }
+    return '';
   });
   const [lastName, setLastName] = useState(() => {
-    const parts = (customerSession?.displayName || currentUser?.company || '').trim().split(/\s+/);
-    return parts.slice(1).join(' ');
+    if (allowAgentPrefill && currentUser?.company) {
+      return currentUser.company.trim().split(/\s+/).slice(1).join(' ');
+    }
+    return '';
   });
   const [email, setEmail] = useState(initialVerifiedEmail);
   const [phone, setPhone] = useState('');
 
   // Step 1: Email-First 6-Digit SMTP OTP Verification (No login required)
   const [verifiedEmail, setVerifiedEmail] = useState(initialVerifiedEmail);
-  const [emailVerificationToken, setEmailVerificationToken] = useState('');
+  const [emailVerificationToken, setEmailVerificationToken] = useState(
+    customerSession?.method === 'email_otp' && customerSession.otpToken
+      ? customerSession.otpToken
+      : ''
+  );
   const [otpSentTo, setOtpSentTo] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpBusy, setOtpBusy] = useState(false);
@@ -211,14 +224,13 @@ export function CheckoutForm({
   const [otpNotice, setOtpNotice] = useState('');
 
   useEffect(() => {
-    if (customerSession?.email) {
+    if (customerSession?.method === 'email_otp' && customerSession.email) {
       const normalized = customerSession.email.trim().toLowerCase();
+      if (normalized === 'isveenkaur07@gmail.com') return;
       setEmail((prev) => prev || normalized);
       setVerifiedEmail((prev) => prev || normalized);
-      if (customerSession.displayName) {
-        const parts = customerSession.displayName.trim().split(/\s+/);
-        setFirstName((prev) => prev || parts[0] || '');
-        setLastName((prev) => prev || parts.slice(1).join(' '));
+      if (customerSession.otpToken) {
+        setEmailVerificationToken((prev) => prev || customerSession.otpToken || '');
       }
       setCheckoutStep((prev) => (prev === 1 ? 2 : prev));
     }
@@ -239,14 +251,19 @@ export function CheckoutForm({
   const normalizedEmail = email.trim().toLowerCase();
   const isEmailVerified = Boolean(
     normalizedEmail &&
+      normalizedEmail !== 'isveenkaur07@gmail.com' &&
       ((verifiedEmail && verifiedEmail.toLowerCase() === normalizedEmail) ||
         (customerSession?.email && customerSession.email.toLowerCase() === normalizedEmail) ||
-        userRole === 'admin')
+        (allowAgentPrefill && currentUser?.email.trim().toLowerCase() === normalizedEmail))
   );
 
   const handleSendCheckoutOtp = async () => {
     setOtpError('');
     setOtpNotice('');
+    if (normalizedEmail === 'isveenkaur07@gmail.com') {
+      setOtpError('Admin owner accounts cannot be used for public checkout. Please enter a visitor email address.');
+      return;
+    }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       setOtpError('Please enter a valid email address first.');
       return;
@@ -262,12 +279,12 @@ export function CheckoutForm({
       if (!res.ok || !data?.ok) {
         if (data?.code === 'SMTP_NOT_CONFIGURED') {
           setOtpError(
-            'Email OTP server is not configured yet (set GMAIL_USER & GMAIL_APP_PASSWORD or save SMTP in Admin Portal → Emails & Layouts). You can verify instantly with Google below to continue right now.'
+            'Verification email delivery is temporarily unavailable because SMTP is not configured. Please contact GFK support or try again shortly.'
           );
         } else {
           setOtpError(
             data?.error ||
-              `Could not send verification code (HTTP ${res.status}). Please check your email or verify with Google below.`
+              `Could not send verification code (HTTP ${res.status}). Please double-check your email address and try again.`
           );
         }
         return;
@@ -280,38 +297,7 @@ export function CheckoutForm({
       );
       showToast(`6-digit verification code sent to ${normalizedEmail}`);
     } catch {
-      setOtpError('Network error while sending code. Please try again or verify instantly with Google below.');
-    } finally {
-      setOtpBusy(false);
-    }
-  };
-
-  const handleVerifyEmailWithGoogle = async () => {
-    setOtpError('');
-    setOtpNotice('');
-    setOtpBusy(true);
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const cred = await signInWithPopup(auth, provider);
-      const googleEmail = cred.user?.email?.trim().toLowerCase();
-      if (!googleEmail) {
-        setOtpError('Could not read your Google email address. Please try the 6-digit email code instead.');
-        return;
-      }
-      setEmail(googleEmail);
-      setVerifiedEmail(googleEmail);
-      if (cred.user?.displayName) {
-        const parts = cred.user.displayName.trim().split(/\s+/);
-        setFirstName((prev) => prev || parts[0] || '');
-        setLastName((prev) => prev || parts.slice(1).join(' '));
-      }
-      showToast(`Email verified via Google (${googleEmail})!`);
-      setCheckoutStep(2);
-    } catch (err: any) {
-      if (err?.code !== 'auth/popup-closed-by-user') {
-        setOtpError(err?.message || 'Google verification could not complete. Please use the 6-digit email code.');
-      }
+      setOtpError('Network error while sending code. Please check your connection and try again.');
     } finally {
       setOtpBusy(false);
     }
@@ -1494,23 +1480,8 @@ export function CheckoutForm({
                         </div>
                       )}
 
-                      <div className="pt-1 flex flex-col sm:flex-row sm:items-center gap-2.5">
-                        <button
-                          type="button"
-                          disabled={otpBusy}
-                          onClick={handleVerifyEmailWithGoogle}
-                          className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-900 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer min-h-[44px]"
-                        >
-                          <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-                          <span>Verify Instantly with Google</span>
-                        </button>
-                        <span className="text-[11px] text-zinc-500">
-                          Instant 1-tap email verification (no password needed)
-                        </span>
-                      </div>
-
                       <p className="text-[11px] text-zinc-500">
-                        No account login required to book. Verify your email once so your instant voucher &amp; invoice go to the right inbox — you can later sign in with this email to view My Bookings.
+                        No account login required to book. Verify your email with the 6-digit code so your instant voucher &amp; invoice go to the right inbox.
                       </p>
                     </>
                   )}

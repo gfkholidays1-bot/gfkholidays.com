@@ -1,8 +1,11 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Camera } from 'lucide-react';
 import {
+  DEFAULT_VERIFIED_FALLBACK_PHOTO,
   getOptimizedImageUrl,
+  handleSmartPhotoError,
   parsePhotoPosition,
+  repairKnownBrokenPhotoUrl,
   resolveCatalogGallery
 } from '../lib/photoStorage';
 
@@ -44,7 +47,6 @@ export default function CardPhotoCarousel({
 
   const [activeIdx, setActiveIdx] = useState(0);
   const [loadedSrc, setLoadedSrc] = useState<string>('');
-  const [failedSrc, setFailedSrc] = useState<string>('');
   const imgRef = useRef<HTMLImageElement | null>(null);
   const safeIdx = Math.min(activeIdx, Math.max(0, photos.length - 1));
   const hasMultiple = photos.length > 1;
@@ -56,14 +58,18 @@ export default function CardPhotoCarousel({
     [currentRaw, targetWidth]
   );
   const fallbackOptimized = useMemo(
-    () => getOptimizedImageUrl(imageMap[fallbackKey] || imageMap.kl, targetWidth, 84),
+    () =>
+      getOptimizedImageUrl(
+        repairKnownBrokenPhotoUrl(imageMap[fallbackKey] || imageMap.kl) || DEFAULT_VERIFIED_FALLBACK_PHOTO,
+        targetWidth,
+        84
+      ) || DEFAULT_VERIFIED_FALLBACK_PHOTO,
     [imageMap, fallbackKey, targetWidth]
   );
-  const displaySrc = failedSrc === optimizedSrc ? fallbackOptimized : optimizedSrc;
+  const displaySrc = optimizedSrc || fallbackOptimized;
 
   useEffect(() => {
     setActiveIdx(0);
-    setFailedSrc('');
   }, [primaryImage]);
 
   useEffect(() => {
@@ -115,9 +121,13 @@ export default function CardPhotoCarousel({
         referrerPolicy="no-referrer"
         style={{ objectPosition: parsedPos.objectPosition }}
         onLoad={() => setLoadedSrc(displaySrc)}
-        onError={() => {
-          setFailedSrc(optimizedSrc);
-          setLoadedSrc(fallbackOptimized);
+        onError={(e) => {
+          const siblingBackup = photos.find((p, idx) => idx !== safeIdx && p !== currentRaw);
+          const backupUrl = siblingBackup
+            ? getOptimizedImageUrl(siblingBackup, targetWidth, 84)
+            : fallbackOptimized;
+          handleSmartPhotoError(e.currentTarget, currentRaw, backupUrl || fallbackOptimized);
+          setLoadedSrc(displaySrc);
         }}
         className={`transition-transform duration-500 group-hover:scale-[1.04] ${imgClassName}`}
       />

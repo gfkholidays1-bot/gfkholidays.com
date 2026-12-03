@@ -79,6 +79,7 @@ import { apiFetch } from '../lib/csrf';
 import { useCurrencyRate } from '../lib/currency';
 import {
   getOptimizedImageUrl,
+  handleSmartPhotoError,
   parsePhotoPosition,
   resolveCatalogGallery,
   resolveCatalogPhoto
@@ -2507,6 +2508,7 @@ export default function ProductDetail({
                               positionSrc={galleryImages[safePhotoIdx]}
                               alt={displayTitle}
                               fallbackSrc={fallbackUrl}
+                              backupUrls={galleryImages.filter((_, i) => i !== safePhotoIdx)}
                               loading="eager"
                               fetchPriority="high"
                               tone="dark"
@@ -3531,6 +3533,9 @@ export default function ProductDetail({
                                 alt={h.name}
                                 className="w-14 h-14 rounded-lg object-cover shrink-0 bg-zinc-100"
                                 referrerPolicy="no-referrer"
+                                onError={(e) =>
+                                  handleSmartPhotoError(e.currentTarget, h.image, imageMap.hotel || imageMap.kl)
+                                }
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="font-bold text-xs text-zinc-950 truncate">{h.name}</div>
@@ -3603,6 +3608,13 @@ export default function ProductDetail({
                               alt={tk.name}
                               className="w-14 h-14 rounded-lg object-cover shrink-0 bg-zinc-100"
                               referrerPolicy="no-referrer"
+                              onError={(e) =>
+                                handleSmartPhotoError(
+                                  e.currentTarget,
+                                  tk.image,
+                                  imageMap.petronas || imageMap.kl
+                                )
+                              }
                             />
                             <div className="min-w-0 flex-1">
                               <div className="font-bold text-xs text-zinc-950 line-clamp-1">

@@ -112,8 +112,10 @@ export default function PackageQuickViewModal({
         >
           <ServicePhotoFrame
             src={activeHeroSrc}
+            positionSrc={activeHeroRaw}
             alt={pkg.title}
             fallbackSrc={fallbackImageUrl}
+            backupUrls={normalizedGallery.filter((_, i) => i !== safePhotoIdx)}
             tone="dark"
             hoverZoom={false}
             className="w-full h-full"

@@ -13,7 +13,6 @@
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
-    "@google/genai": "^3.7.0",
     "@stripe/react-stripe-js": "^7.1.0",
     "@stripe/stripe-js": "^10.5.0",
     "@tailwindcss/vite": "^4.1.14",
@@ -23,7 +22,7 @@
     "@vitejs/plugin-react": "^5.0.4",
     "eslint": "^10.16.0",
     "express": "5",
-    "firebase": "^12.16.0",
+    "firebase": "^13.4.0",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.546.0",
     "nodemailer": "^10.6.2",
@@ -32,6 +31,11 @@
     "react-dom": "^19.0.1",
     "tsx": "^4.23.15",
     "vite": "6"
+  },
+  "overrides": {
+    "ws": "^8.23.1",
+    "websocket-driver": "^0.8.3",
+    "@grpc/grpc-js": "^1.14.7"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

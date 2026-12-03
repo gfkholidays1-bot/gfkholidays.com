@@ -397,7 +397,7 @@ export default function AdminAuthGate({
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center p-4 sm:p-6">
+    <div className="min-h-dvh bg-zinc-950 text-white flex flex-col items-center justify-center p-4 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
       <div className="w-full max-w-md">
         <button
           type="button"

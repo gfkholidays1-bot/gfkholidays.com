@@ -57,6 +57,10 @@ export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalP
   const handleSendCustomerOtp = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail === 'isveenkaur07@gmail.com') {
+      setOtpError('Admin accounts are isolated to /admin. Please sign in with a customer email.');
+      return;
+    }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setOtpError('Please enter a valid email address.');
       return;
@@ -121,7 +125,7 @@ export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalP
 
   return (
     <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 animate-fade-in">
-      <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl border border-zinc-200 relative max-h-[92vh] overflow-y-auto">
+      <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl border border-zinc-200 relative max-h-[88dvh] overflow-y-auto pb-[max(1.5rem,env(safe-area-inset-bottom))]">
         <button
           type="button"
           onClick={onClose}
@@ -304,7 +308,7 @@ export default function AuthModal({ isOpen, onClose, role, onLogin }: AuthModalP
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      className="w-full pl-10 pr-3.5 py-3 bg-[#F8FAFC] border border-slate-200 rounded-xl text-sm font-semibold text-[#0D1B3E] outline-none focus:border-[#0066FF] focus:bg-white"
+                      className="w-full pl-10 pr-3.5 py-3 bg-[#F8FAFC] border border-slate-200 rounded-xl text-base sm:text-sm font-semibold text-[#0D1B3E] outline-none focus:border-[#0066FF] focus:bg-white"
                       placeholder="yourname@gmail.com"
                     />
                   </div>

@@ -24,6 +24,8 @@ import { useCurrencyRate } from '../lib/currency';
 import { apiFetch } from '../lib/csrf';
 import ServicePhotoFrame from './ServicePhotoFrame';
 import EditorialTourCard from './EditorialTourCard';
+import { resolveCatalogPhoto } from '../lib/photoStorage';
+import { recordClientLearningSignal } from '../lib/tripArchitect';
 
 export interface AiMatchedItem {
   id: string;
@@ -73,7 +75,7 @@ export interface AiMatchedFlight {
 
 export interface AiSearchResultPayload {
   ok: boolean;
-  engineMode?: 'gemini' | 'catalog';
+  engineMode?: 'catalog' | 'self_learning';
   brandBadgeLabel?: string;
   hasStrongDirectMatch?: boolean;
   resultOrder?: 'direct_first' | 'architect_first';
@@ -171,18 +173,8 @@ export default function AiTripConciergePanel({
     }
   }, [result]);
 
-  const resolveImage = (imgKey: string | undefined, fallbackKey = 'kl'): string => {
-    if (!imgKey) return imageMap[fallbackKey] || imageMap.kl || '';
-    if (
-      imgKey.startsWith('http://') ||
-      imgKey.startsWith('https://') ||
-      imgKey.startsWith('/') ||
-      imgKey.startsWith('data:')
-    ) {
-      return imgKey;
-    }
-    return imageMap[imgKey] || imageMap[fallbackKey] || imageMap.kl || '';
-  };
+  const resolveImage = (imgKey: string | undefined, fallbackKey = 'kl'): string =>
+    resolveCatalogPhoto(imgKey, imageMap, fallbackKey);
 
   const roomsNeeded = Math.max(1, Math.ceil(travelers / 2));
 
@@ -229,18 +221,27 @@ export default function AiTripConciergePanel({
   const perPersonMyr = travelers > 0 ? Math.round(liveTotalMyr / travelers) : liveTotalMyr;
 
   const logSignal = (action: 'customize' | 'checkout' | 'quote', selectedIds: string[]) => {
+    const signalPayload = {
+      query: result?.query || query,
+      categoryFocus,
+      action,
+      travelerCount: travelers,
+      recommendedServiceIds: result?.customPackage?.components?.map((c) => c.id) || [],
+      selectedServiceIds: selectedIds
+    };
     apiFetch('/api/ai/signal', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: result?.query || query,
-        categoryFocus,
-        action,
-        travelerCount: travelers,
-        recommendedServiceIds: result?.customPackage?.components?.map((c) => c.id) || [],
-        selectedServiceIds: selectedIds
+      body: JSON.stringify(signalPayload)
+    })
+      .then((res) => {
+        if (!res.ok) {
+          recordClientLearningSignal(signalPayload).catch(() => {});
+        }
       })
-    }).catch(() => {});
+      .catch(() => {
+        recordClientLearningSignal(signalPayload).catch(() => {});
+      });
   };
 
   const toggleComponent = (id: string) => {
@@ -703,7 +704,7 @@ export default function AiTripConciergePanel({
 
         {/* Full Smart Results + Interactive Custom Package Builder */}
         {!loading && !error && result && (() => {
-          const isDirectFirst = result.resultOrder === 'direct_first';
+          const isDirectFirst = computedComponents.length === 0 && result.resultOrder === 'direct_first';
           const primaryMatches = Array.isArray(result.primaryMatches) ? result.primaryMatches : [];
           const hasDirectFlights = Array.isArray(result.matchedFlights) && result.matchedFlights.length > 0;
           const architectLabel =
@@ -1323,22 +1324,21 @@ export default function AiTripConciergePanel({
 
               {isDirectFirst ? (
                 <>
-                  {/* 1. EXACT SEARCHED ITEM FIRST (e.g. Merdeka Ticket when listed) */}
+                  {/* 1. EXACT SEARCHED ITEM FIRST (only when no custom components exist) */}
                   {categoryFocus === 'flights' ? matchedFlightsBlock : null}
                   {primaryDirectBlock}
-                  {/* 2. GFK SMART TRIP ARCHITECT SECOND */}
-                  {architectBuilderBlock}
-                  {/* 3. BEST DIRECT MATCHES & ADDITIONAL FLIGHTS THIRD */}
+                  {/* 2. BEST DIRECT MATCHES & ADDITIONAL FLIGHTS */}
                   {categoryFocus !== 'flights' ? matchedFlightsBlock : null}
                   {bestDirectMatchesBlock}
-                  {/* 4. YOU MAY ALSO LIKE */}
+                  {/* 3. YOU MAY ALSO LIKE */}
                   {youMayAlsoLikeBlock}
                 </>
               ) : (
                 <>
-                  {/* 1. GFK SMART TRIP ARCHITECT FIRST (when item not directly listed or custom trip build) */}
+                  {/* 1. GFK SMART TRIP ARCHITECT FIRST (always build customizable trip first) */}
                   {architectBuilderBlock}
-                  {/* 2. BEST DIRECT MATCHES (closest live alternatives) */}
+                  {/* 2. MATCHING SERVICES & FLIGHTS */}
+                  {primaryDirectBlock}
                   {matchedFlightsBlock}
                   {bestDirectMatchesBlock}
                   {/* 3. YOU MAY ALSO LIKE */}

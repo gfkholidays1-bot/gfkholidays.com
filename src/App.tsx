@@ -52,7 +52,11 @@ const TripVoucherCenter = lazyWithRetry(() => import('./components/TripVoucherCe
 const TermsAndPoliciesPage = lazyWithRetry(() => import('./components/TermsAndPoliciesPage'));
 const HelpCenterPage = lazyWithRetry(() => import('./components/HelpCenterPage'));
 import GfkBrandLoader from './components/GfkBrandLoader';
-import { clearCustomerSession, useCustomerSession } from './lib/customerSession';
+import {
+  clearCustomerSession,
+  getCustomerAuthHeaders,
+  useCustomerSession
+} from './lib/customerSession';
 import {
   syncFxConfig,
   formatCurrencyValue,
@@ -82,6 +86,7 @@ import { getMergedSupplierConfig } from './lib/supplierPricing';
 import { isCatalogItemLive } from './lib/catalogOptions';
 import { clearAdminToken, getAdminAuthHeaders, hasActiveAdminToken } from './lib/adminSession';
 import { apiFetch, clearCsrfToken, ensureCsrfToken, getCsrfHeaders } from './lib/csrf';
+import { recordClientLearningSignal } from './lib/tripArchitect';
 import {
   ActiveInventoryHold,
   acquireInventoryHold,
@@ -759,11 +764,16 @@ export default function App() {
     } catch {
       // Ignore network errors on logout
     }
+    try {
+      const { logOutAdmin } = await import('./lib/firebase');
+      await logOutAdmin();
+    } catch {
+      // Ignore admin Firebase sign-out errors
+    }
     clearAdminToken();
     clearCsrfToken();
     ensureCsrfToken(true).catch(() => {});
     setAdminAuthenticated(false);
-    setUserRole('guest');
     showToast('Admin Portal locked.');
   };
 
@@ -776,8 +786,14 @@ export default function App() {
     const safeRole: 'customer' | 'agent' = FEATURES.B2B_AGENTS_ENABLED ? role : 'customer';
     if (isGoogle) {
       try {
-        const { signInWithGoogle } = await import('./lib/firebase');
+        const { signInWithGoogle, logOut } = await import('./lib/firebase');
         const { user } = await signInWithGoogle();
+        if (String(user.email || '').trim().toLowerCase() === 'isveenkaur07@gmail.com') {
+          await logOut();
+          setUserRole('guest');
+          showToast('Storefront login cannot use the Admin owner account. Use /admin instead.');
+          return;
+        }
 
         if (safeRole === 'agent') {
           const idToken = await user.getIdToken();
@@ -880,7 +896,6 @@ export default function App() {
 
     try {
       const bookingDeskEmail = globalSettings?.bookingEmail || 'booking@gfkholidays.com';
-      const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
       await dispatchTransactionalEmail(
         {
           to: bookingDeskEmail,
@@ -897,8 +912,7 @@ export default function App() {
             <p><strong>Destination:</strong> ${payload.country} · <strong>Travel Date:</strong> ${payload.travelDate} · <strong>Applicants:</strong> ${payload.applicantsCount}</p>
             ${payload.notes ? `<p><strong>Notes:</strong> ${payload.notes}</p>` : ''}
           </div>`
-        },
-        token
+        }
       );
     } catch {
       // Non-fatal mail failure
@@ -927,7 +941,6 @@ export default function App() {
     }
 
     try {
-      const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
       const flightsDispatch = resolveBookingMailDispatch({ category: 'Flight', isFlight: true }, globalSettings);
       const effectiveFlightsEmail = flightsDispatch.primaryRecipient || flightsDeskEmail;
 
@@ -961,8 +974,7 @@ export default function App() {
           <p><strong>Phone / WhatsApp:</strong> ${escapeHtml(payload.customerPhone)}</p>
           <p><strong>Notes:</strong> ${escapeHtml(payload.notes || '-')}</p>
         </div>`
-        },
-        token
+        }
       );
 
       if (flightsDispatch.sendCustomerCopy && payload.customerEmail) {
@@ -995,18 +1007,15 @@ export default function App() {
           globalSettings
         );
 
-        await dispatchTransactionalEmail(
-          {
-            to: payload.customerEmail,
-            replyTo: effectiveFlightsEmail,
-            categoryKey: 'flights',
-            categoryLabel: flightsDispatch.rule.label,
-            bookingId: `${newInquiry.id}-CUST`,
-            subject: renderedFlightEmail.subject,
-            html: renderedFlightEmail.html
-          },
-          token
-        );
+        await dispatchTransactionalEmail({
+          to: payload.customerEmail,
+          replyTo: effectiveFlightsEmail,
+          categoryKey: 'flights',
+          categoryLabel: flightsDispatch.rule.label,
+          bookingId: `${newInquiry.id}-CUST`,
+          subject: renderedFlightEmail.subject,
+          html: renderedFlightEmail.html
+        });
       }
     } catch (err) {
       console.error('Flight inquiry email dispatch warning:', err);
@@ -1261,10 +1270,13 @@ export default function App() {
       const payableMyrNow = paymentPlan === 'deposit_30' ? depositAmountMyr : checkoutTotal;
       try {
         await ensureCsrfToken();
+        const checkoutHeaders = await getCustomerAuthHeaders(
+          getCsrfHeaders({ 'Content-Type': 'application/json' })
+        );
         const stripeRes = await apiFetch('/api/create-stripe-checkout', {
           method: 'POST',
           credentials: 'include',
-          headers: getCsrfHeaders({ 'Content-Type': 'application/json' }),
+          headers: checkoutHeaders,
           body: JSON.stringify({
             bookingId: voucherCode,
             title: productItem.title || productItem.name || 'GFK Holidays Malaysia Service',
@@ -1297,7 +1309,8 @@ export default function App() {
             allotmentId: matchedAllotmentId,
             reportedSpotsLeft: routeParams.reportedSpotsLeft,
             holdId: activeHold?.holdId,
-            holdToken: activeHold?.holdToken
+            holdToken: activeHold?.holdToken,
+            emailVerificationToken: stripeMeta?.emailVerificationToken
           })
         });
         if (stripeRes.status === 400) {
@@ -1354,8 +1367,50 @@ export default function App() {
         ? await fulfillSupplierBookingIfApplicable(newBooking, productItem)
         : newBooking;
 
-    setBookings([...bookings, finalCheckoutBooking]);
+    const bookingPayloadForSync = stripeMeta?.emailVerificationToken
+      ? { ...finalCheckoutBooking, emailVerificationToken: stripeMeta.emailVerificationToken }
+      : finalCheckoutBooking;
+
+    setBookings([...bookings, bookingPayloadForSync as Booking]);
     saveRecentBookingId(voucherCode);
+
+    // Self-learning loop: record anonymized product/addon pairing at checkout (zero PII)
+    try {
+      const custActIds = Array.isArray(newBooking.customisations?.activities)
+        ? newBooking.customisations!.activities.map((a: any) => String(a?.id || '')).filter(Boolean)
+        : [];
+      const learnedSelectedIds = Array.from(
+        new Set([String(productItem.id || ''), ...custActIds].filter(Boolean))
+      ).slice(0, 15);
+      const learnedQuery = String(
+        productItem.destination || productItem.location || productItem.title || productItem.name || 'Malaysia Trip'
+      )
+        .trim()
+        .slice(0, 140);
+      const signalPayload = {
+        query: learnedQuery,
+        categoryFocus: 'all' as const,
+        action: 'checkout' as const,
+        travelerCount: paxCount,
+        recommendedServiceIds: learnedSelectedIds,
+        selectedServiceIds: learnedSelectedIds
+      };
+      apiFetch('/api/ai/signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(signalPayload)
+      })
+        .then((res) => {
+          if (!res.ok) {
+            recordClientLearningSignal(signalPayload).catch(() => {});
+          }
+        })
+        .catch(() => {
+          recordClientLearningSignal(signalPayload).catch(() => {});
+        });
+    } catch {
+      // Non-fatal learning telemetry failure
+    }
 
     if (matchedAllotment && hasGuaranteedAllotment) {
       const updatedAllotments = allotments.map((a) =>
@@ -1434,8 +1489,6 @@ export default function App() {
     );
 
     try {
-      const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
-
       const deptResult = await dispatchTransactionalEmail(
         {
           to: dispatch.primaryRecipient,
@@ -1464,8 +1517,7 @@ export default function App() {
           ${newBooking.arrangementNote ? `<p style="margin: 4px 0;"><strong>Customer Note:</strong> ${newBooking.arrangementNote}</p>` : ''}
           <p style="margin: 12px 0 0 0; color: #475569;">Log into the admin portal (/admin) to ${isAvailabilityInquiry ? 'confirm supplier availability and email the customer payment link' : 'confirm supplier reservations and issue official e-vouchers'}.</p>
         </div>`
-        },
-        token
+        }
       );
 
       if (dispatch.sendCustomerCopy && email) {
@@ -1499,8 +1551,7 @@ export default function App() {
               : renderedBookingConfirmation.subject,
             html: renderedBookingConfirmation.html,
             ...(invoiceAttachments ? { attachments: invoiceAttachments } : {})
-          },
-          token
+          }
         );
       }
 
@@ -1608,7 +1659,6 @@ export default function App() {
 
       // Dispatch official PAID & SETTLED PDF invoice & confirmation email
       try {
-        const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
         const dispatch = resolveBookingMailDispatch(
           productItem || { id: targetBooking.pkgId },
           globalSettings
@@ -1651,8 +1701,7 @@ export default function App() {
                     }
                   ]
                 : undefined
-            },
-            token
+            }
           );
         }
       } catch (mailErr) {
@@ -1776,7 +1825,6 @@ export default function App() {
 
     // Notify KL Operations Desk of the traveler's payment request (awaiting manual verification or live Stripe link)
     try {
-      const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
       const dispatch = resolveBookingMailDispatch(
         productItem || { id: targetBooking.pkgId },
         globalSettings
@@ -1801,8 +1849,7 @@ export default function App() {
             ${payload.arrangementNote ? `<p><strong>Note:</strong> ${payload.arrangementNote}</p>` : ''}
             <p style="color:#475569;margin-top:12px;">Status remains <strong>${nextPaymentStatus}</strong> until funds are confirmed in Admin Portal or via live Stripe webhook.</p>
           </div>`
-        },
-        token
+        }
       );
     } catch (mailErr) {
       console.warn('Manual payment notification warning:', mailErr);
@@ -1833,7 +1880,6 @@ export default function App() {
           <AdminAuthGate
             onAuthenticated={() => {
               setAdminAuthenticated(true);
-              setUserRole('admin');
               showToast('Admin Portal unlocked.');
             }}
             onExitToSite={() => handleNavigate('/')}
@@ -1842,7 +1888,7 @@ export default function App() {
       );
     }
     return (
-      <div className="min-h-screen flex flex-col bg-zinc-950 font-sans text-zinc-900">
+      <div className="min-h-dvh flex flex-col bg-zinc-950 font-sans text-zinc-900">
         {toastMsg && (
           <div className="fixed top-6 right-4 z-[110] bg-zinc-900 text-white px-6 py-4 rounded-2xl shadow-2xl flex items-center font-bold tracking-tight border border-zinc-800">
             <Sparkles className="w-5 h-5 mr-3 text-emerald-400" />
@@ -1897,7 +1943,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-zinc-50 font-sans text-zinc-900 selection:bg-emerald-500 selection:text-white">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col bg-zinc-50 font-sans text-zinc-900 selection:bg-emerald-500 selection:text-white">
       {/* Toast Alert */}
       {toastMsg && (
         <div className="fixed top-24 right-4 z-[110] bg-zinc-950 text-white px-6 py-4 rounded-2xl shadow-2xl animate-slide-in flex items-center font-bold tracking-tight border border-zinc-800">

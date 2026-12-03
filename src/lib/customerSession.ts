@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, logOut as firebaseLogOut } from './firebase';
 
+const BLOCKED_ADMIN_EMAIL = 'isveenkaur07@gmail.com';
+
+function isBlockedAdminAccountEmail(email?: string | null): boolean {
+  return String(email || '').trim().toLowerCase() === BLOCKED_ADMIN_EMAIL;
+}
+
 export interface CustomerSessionState {
   email: string;
   displayName?: string;
@@ -19,13 +25,20 @@ let firebaseUserSnapshot: User | null = null;
 
 function buildCurrentSession(): CustomerSessionState | null {
   if (memoryOtpSession) {
-    if (memoryOtpSession.expiresAt && Date.now() >= memoryOtpSession.expiresAt) {
+    if (
+      (memoryOtpSession.expiresAt && Date.now() >= memoryOtpSession.expiresAt) ||
+      isBlockedAdminAccountEmail(memoryOtpSession.email)
+    ) {
       memoryOtpSession = null;
     } else {
       return memoryOtpSession;
     }
   }
-  if (firebaseUserSnapshot && firebaseUserSnapshot.email) {
+  if (
+    firebaseUserSnapshot &&
+    firebaseUserSnapshot.email &&
+    !isBlockedAdminAccountEmail(firebaseUserSnapshot.email)
+  ) {
     return {
       email: firebaseUserSnapshot.email.trim().toLowerCase(),
       displayName: firebaseUserSnapshot.displayName || undefined,
@@ -48,6 +61,13 @@ function ensureFirebaseAuthSync() {
   authListenerAttached = true;
   try {
     onAuthStateChanged(auth, (user) => {
+      if (user && isBlockedAdminAccountEmail(user.email)) {
+        // Self-heal any device that previously persisted the owner's admin Google sign-in
+        firebaseUserSnapshot = null;
+        void firebaseLogOut().catch(() => {});
+        notifySessionListeners();
+        return;
+      }
       firebaseUserSnapshot = user;
       notifySessionListeners();
     });

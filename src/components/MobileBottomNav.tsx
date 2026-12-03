@@ -192,7 +192,7 @@ export default function MobileBottomNav({
           onClick={() => setOtherMenuOpen(false)}
         >
           <div
-            className="w-full bg-white rounded-t-3xl p-5 text-zinc-900 shadow-2xl border-t border-zinc-200 max-h-[82vh] overflow-y-auto"
+            className="w-full bg-white rounded-t-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-zinc-900 shadow-2xl border-t border-zinc-200 max-h-[85dvh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-4 pb-3 border-b border-zinc-100">

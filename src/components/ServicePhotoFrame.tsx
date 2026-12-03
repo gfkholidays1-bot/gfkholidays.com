@@ -1,5 +1,11 @@
-import React, { useEffect, useState } from 'react';
-import { parsePhotoPosition } from '../lib/photoStorage';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_VERIFIED_FALLBACK_PHOTO,
+  extractCmsPhotoKey,
+  fetchCmsPhotoDataUrlFromFirestore,
+  parsePhotoPosition,
+  repairKnownBrokenPhotoUrl
+} from '../lib/photoStorage';
 
 export interface ServicePhotoFrameProps {
   src: string;
@@ -7,6 +13,7 @@ export interface ServicePhotoFrameProps {
   positionSrc?: string;
   alt: string;
   fallbackSrc?: string;
+  backupUrls?: string[];
   className?: string;
   imgClassName?: string;
   loading?: 'lazy' | 'eager';
@@ -19,14 +26,17 @@ export interface ServicePhotoFrameProps {
 
 /**
  * Clean full-bleed aspect-ratio photo frame for GFK Holidays cards & galleries.
- * Fills the exact container aspect ratio with `object-cover` and honors admin-saved
- * `#pos=X,Y` focal crop positions from PhotoCropPositionModal.
+ * Fills the exact container aspect ratio with `object-cover`, honors admin-saved
+ * `#pos=X,Y` focal crop positions, and auto-recovers `/api/cms-photo/...` or
+ * failed CDN URLs via Firestore `cms_photos`, sibling gallery backups, and a
+ * bundled verified local fallback asset.
  */
 export default function ServicePhotoFrame({
   src,
   positionSrc,
   alt,
   fallbackSrc,
+  backupUrls,
   className = '',
   imgClassName = '',
   loading = 'lazy',
@@ -37,19 +47,72 @@ export default function ServicePhotoFrame({
   children
 }: ServicePhotoFrameProps) {
   const parsedPosition = parsePhotoPosition(positionSrc || src);
-  const cleanSrc = parsePhotoPosition(src).src;
-  const cleanFallback = parsePhotoPosition(fallbackSrc).src;
+  const cleanSrc = parsePhotoPosition(repairKnownBrokenPhotoUrl(src)).src;
+  const cleanFallback = parsePhotoPosition(repairKnownBrokenPhotoUrl(fallbackSrc)).src;
 
-  const [resolvedSrc, setResolvedSrc] = useState(cleanSrc || cleanFallback || '');
+  const cleanBackups = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    if (cleanSrc) seen.add(cleanSrc);
+    for (const raw of backupUrls || []) {
+      const candidate = parsePhotoPosition(repairKnownBrokenPhotoUrl(raw)).src;
+      if (candidate && !seen.has(candidate)) {
+        seen.add(candidate);
+        out.push(candidate);
+      }
+    }
+    return out;
+  }, [backupUrls, cleanSrc]);
+
+  const initialSrc = cleanSrc || cleanBackups[0] || cleanFallback || DEFAULT_VERIFIED_FALLBACK_PHOTO;
+  const [resolvedSrc, setResolvedSrc] = useState(initialSrc);
+  const triedUrlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    setResolvedSrc(cleanSrc || cleanFallback || '');
-  }, [cleanSrc, cleanFallback]);
+    triedUrlsRef.current = new Set();
+    setResolvedSrc(cleanSrc || cleanBackups[0] || cleanFallback || DEFAULT_VERIFIED_FALLBACK_PHOTO);
+  }, [cleanSrc, cleanFallback, cleanBackups]);
 
   const handleError = () => {
-    if (cleanFallback && resolvedSrc !== cleanFallback) {
-      setResolvedSrc(cleanFallback);
+    const failedUrl = resolvedSrc;
+    triedUrlsRef.current.add(failedUrl);
+
+    const advanceToNextFallback = () => {
+      for (const candidate of cleanBackups) {
+        if (!triedUrlsRef.current.has(candidate)) {
+          setResolvedSrc(candidate);
+          return;
+        }
+      }
+      if (cleanFallback && !triedUrlsRef.current.has(cleanFallback)) {
+        setResolvedSrc(cleanFallback);
+        return;
+      }
+      if (!triedUrlsRef.current.has(DEFAULT_VERIFIED_FALLBACK_PHOTO)) {
+        setResolvedSrc(DEFAULT_VERIFIED_FALLBACK_PHOTO);
+      }
+    };
+
+    if (extractCmsPhotoKey(failedUrl)) {
+      const recoveryKey = `cms:${failedUrl}`;
+      if (!triedUrlsRef.current.has(recoveryKey)) {
+        triedUrlsRef.current.add(recoveryKey);
+        fetchCmsPhotoDataUrlFromFirestore(failedUrl)
+          .then((recovered) => {
+            if (recovered && !triedUrlsRef.current.has(recovered)) {
+              setResolvedSrc(recovered);
+              return;
+            }
+            advanceToNextFallback();
+          })
+          .catch(() => {
+            advanceToNextFallback();
+          });
+        return;
+      }
     }
+
+    advanceToNextFallback();
   };
 
   return (

@@ -9,7 +9,7 @@ import {
   Camera,
   Loader2
 } from 'lucide-react';
-import { getOptimizedImageUrl, parsePhotoPosition } from '../lib/photoStorage';
+import { getOptimizedImageUrl, handleSmartPhotoError, parsePhotoPosition } from '../lib/photoStorage';
 
 interface PhotoLightboxModalProps {
   images: string[];
@@ -227,10 +227,7 @@ export default function PhotoLightboxModal({
             onLoad={() => setIsLoading(false)}
             onError={(e) => {
               setIsLoading(false);
-              const el = e.currentTarget;
-              if (fallbackUrl && el.src !== fallbackUrl) {
-                el.src = fallbackUrl;
-              }
+              handleSmartPhotoError(e.currentTarget, currentRaw, fallbackUrl);
             }}
             className="max-h-[76vh] max-w-[92vw] sm:max-w-[84vw] w-auto h-auto object-contain rounded-xl shadow-2xl bg-zinc-900/50"
           />
@@ -266,6 +263,7 @@ export default function PhotoLightboxModal({
                     loading="lazy"
                     decoding="async"
                     referrerPolicy="no-referrer"
+                    onError={(e) => handleSmartPhotoError(e.currentTarget, rawUrl, fallbackUrl)}
                     style={{ objectPosition: parsed.objectPosition }}
                     className="w-full h-full object-cover"
                   />

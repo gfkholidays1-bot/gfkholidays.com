@@ -106,6 +106,7 @@ export default function EditorialTourCard({
         src={activePhoto}
         alt={title}
         fallbackSrc={fallbackImage}
+        backupUrls={photos.filter((p) => p !== activePhoto)}
         tone="light"
         className="aspect-[16/10] w-full rounded-[24px] shadow-xs border border-slate-100"
       >

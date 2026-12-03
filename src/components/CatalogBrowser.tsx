@@ -50,8 +50,10 @@ import CardPhotoCarousel from './CardPhotoCarousel';
 import PhotoLightboxModal from './PhotoLightboxModal';
 import {
   getOptimizedImageUrl,
+  handleSmartPhotoError,
   parsePhotoPosition,
-  resolveCatalogGallery
+  resolveCatalogGallery,
+  resolveCatalogPhoto
 } from '../lib/photoStorage';
 import { evaluateCatalogSearch, scoreCatalogTextMatch } from '../lib/smartSearchEngine';
 import { getServiceModuleState } from '../lib/serviceModules';
@@ -529,13 +531,8 @@ export default function CatalogBrowser({
     [getB2BRate, isPriceSliderActive, priceRangeMin, priceRangeMax]
   );
 
-  const resolveImage = (keyOrUrl?: string, fallbackKey = 'kl') => {
-    if (!keyOrUrl) return imageMap[fallbackKey] || imageMap.kl;
-    if (keyOrUrl.startsWith('http') || keyOrUrl.startsWith('/') || keyOrUrl.startsWith('data:')) {
-      return keyOrUrl;
-    }
-    return imageMap[keyOrUrl] || imageMap[fallbackKey] || imageMap.kl;
-  };
+  const resolveImage = (keyOrUrl?: string, fallbackKey = 'kl') =>
+    resolveCatalogPhoto(keyOrUrl, imageMap, fallbackKey);
 
   const destinations = [
     { id: 'ALL', label: 'All Malaysia' },
@@ -2373,7 +2370,13 @@ export default function CatalogBrowser({
                         decoding="async"
                         referrerPolicy="no-referrer"
                         style={{ objectPosition: activeParsed.objectPosition }}
-                        onError={(e) => { (e.target as HTMLImageElement).src = imageMap.petronas; }}
+                        onError={(e) =>
+                          handleSmartPhotoError(
+                            e.currentTarget,
+                            tkGallery[safeIdx],
+                            tkGallery.find((_, i) => i !== safeIdx) || imageMap.petronas || imageMap.kl
+                          )
+                        }
                         className="w-full h-full object-cover"
                       />
                       <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-zinc-950/75 text-white text-[10.5px] font-bold inline-flex items-center gap-1 tabular-nums">
@@ -2400,6 +2403,7 @@ export default function CatalogBrowser({
                                 loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
+                                onError={(e) => handleSmartPhotoError(e.currentTarget, url, imageMap.petronas)}
                                 style={{ objectPosition: p.objectPosition }}
                                 className="w-full h-full object-cover"
                               />
@@ -2818,7 +2822,13 @@ export default function CatalogBrowser({
                         decoding="async"
                         referrerPolicy="no-referrer"
                         style={{ objectPosition: activeParsed.objectPosition }}
-                        onError={(e) => { (e.target as HTMLImageElement).src = imageMap.hotel; }}
+                        onError={(e) =>
+                          handleSmartPhotoError(
+                            e.currentTarget,
+                            htGallery[safeIdx],
+                            htGallery.find((_, i) => i !== safeIdx) || imageMap.hotel || imageMap.kl
+                          )
+                        }
                         className="w-full h-full object-cover"
                       />
                       <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-zinc-950/75 text-white text-[10.5px] font-bold inline-flex items-center gap-1 tabular-nums">
@@ -2845,6 +2855,7 @@ export default function CatalogBrowser({
                                 loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
+                                onError={(e) => handleSmartPhotoError(e.currentTarget, url, imageMap.hotel)}
                                 style={{ objectPosition: p.objectPosition }}
                                 className="w-full h-full object-cover"
                               />

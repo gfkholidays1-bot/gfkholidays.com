@@ -30,6 +30,7 @@ import {
   getServiceOtaUrl,
   mapPartnerNameToOtaId
 } from '../lib/ota';
+import { handleSmartPhotoError, resolveCatalogPhoto } from '../lib/photoStorage';
 
 interface MarketplaceBookingSectionProps {
   settings: GlobalSettings;
@@ -80,13 +81,8 @@ export default function MarketplaceBookingSection({
     return otaOnly.length > 0 ? otaOnly : raw;
   }, [settings.otaPartners]);
 
-  const resolveImage = (key: string | undefined, fallbackKey = 'petronas'): string => {
-    if (!key) return imageMap[fallbackKey] || imageMap.kl || '';
-    if (key.startsWith('http') || key.startsWith('data:') || key.startsWith('/')) {
-      return key;
-    }
-    return imageMap[key] || imageMap[fallbackKey] || imageMap.kl || '';
-  };
+  const resolveImage = (key: string | undefined, fallbackKey = 'petronas'): string =>
+    resolveCatalogPhoto(key, imageMap, fallbackKey);
 
   // Combine ALL live services across packages, tickets, hotels, and transport that have >= 1 selected OTA
   const otaListedServices: MarketplaceUnifiedService[] = useMemo(() => {
@@ -200,7 +196,7 @@ export default function MarketplaceBookingSection({
   }, [otaListedServices, platformFilter, searchQuery]);
 
   return (
-    <div className="w-full max-w-full overflow-x-clip bg-[#F8FAFC] min-h-screen pb-24 sm:pb-16 text-[#0D1B3E]">
+    <div className="w-full max-w-full overflow-x-clip bg-[#F8FAFC] min-h-dvh pb-24 sm:pb-16 text-[#0D1B3E]">
       {/* Top Bar */}
       <div className="bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -478,7 +474,7 @@ export default function MarketplaceBookingSection({
                           alt={item.title}
                           referrerPolicy="no-referrer"
                           onError={(e) => {
-                            (e.target as HTMLImageElement).src = imageMap.kl;
+                            handleSmartPhotoError(e.currentTarget, item.image, imageMap.langkawi || imageMap.kl);
                           }}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                         />

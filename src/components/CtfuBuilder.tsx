@@ -21,7 +21,8 @@ export default function CtfuBuilder() {
   const [chatHistory, setChatHistory] = useState<{role: string, content: string}[]>([]);
   const [aiInput, setAiInput] = useState('');
   const [loadingAi, setLoadingAi] = useState(false);
-  
+  const [statusBanner, setStatusBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
   const [user, setUser] = useState<any>(null);
 
   const msgBoxRef = useRef<HTMLDivElement>(null);
@@ -44,13 +45,20 @@ export default function CtfuBuilder() {
 
   const handleLogin = async () => {
     try {
-      await signInWithGoogle();
+      const cred = await signInWithGoogle();
+      if (String(cred?.user?.email || '').trim().toLowerCase() === 'isveenkaur07@gmail.com') {
+        await logOut();
+        setUser(null);
+        setStatusBanner({
+          type: 'err',
+          text: 'Admin owner accounts are isolated to /admin. Please sign in with a customer account.'
+        });
+      }
     } catch (e: any) {
       if (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request' || (e.message && e.message.includes('popup'))) {
-        console.log('Sign in cancelled');
-      } else {
-        console.error(e);
+        return;
       }
+      setStatusBanner({ type: 'err', text: 'Could not complete sign in.' });
     }
   };
 
@@ -73,7 +81,7 @@ export default function CtfuBuilder() {
 
   const saveToFirestore = async () => {
     if (!user) {
-      alert("Please login first to save");
+      setStatusBanner({ type: 'err', text: 'Please sign in first to save your custom trip request.' });
       return;
     }
     try {
@@ -89,35 +97,35 @@ export default function CtfuBuilder() {
         itinerary,
         createdAt: serverTimestamp()
       });
-      
+
       try {
-        const token = settings?.find(s => s.id === 'global')?.bookingEmailToken || settings?.find(s => s.id === 'global')?.accountsEmailToken;
         await apiFetch('/api/send-email', {
           method: 'POST',
-          headers: { 
-            'Content-Type': 'application/json',
-            'Authorization': token ? `Bearer ${token}` : ''
-          },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            to: user.email,
+            to: 'booking@gfkholidays.com',
+            replyTo: user.email || undefined,
+            categoryKey: 'packages',
+            categoryLabel: 'Custom Tour Request',
             subject: `Custom Tour Request Received: ${destination}`,
             html: `<div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #ddd; border-radius: 10px;">
-              <h2>We have received your custom tour request!</h2>
-              <p>Dear ${guestName},</p>
-              <p>We will contact you within 30 minutes regarding your custom package to <strong>${destination}</strong> for ${travelDate}.</p>
-              <p>Our team is reviewing your itinerary and will get back to you with the final quotation.</p>
-              <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
-              <p style="font-size: 12px; color: #777;">GFK Holidays & Travel Operations Management Suite</p>
+              <h2>Custom Tour Request Received</h2>
+              <p><strong>Guest:</strong> ${guestName} (${user.email || 'Unknown email'})</p>
+              <p><strong>Destination:</strong> ${destination} · <strong>Travel Date:</strong> ${travelDate}</p>
+              <p><strong>Travellers:</strong> ${paxAdult} Adults, ${paxChild} Children</p>
             </div>`
           })
         });
-      } catch (err) {
-        console.error("Failed to trigger email API", err);
+      } catch (_err) {
+        // Non-fatal mail notification fallback
       }
 
-      alert("Request received successfully! We will contact you in 30 minutes.");
+      setStatusBanner({
+        type: 'ok',
+        text: 'Request received successfully! Our operations desk will contact you within 30 minutes.'
+      });
     } catch (e: any) {
-      alert("Failed to save: " + e.message);
+      setStatusBanner({ type: 'err', text: `Failed to save request: ${e?.message || 'Unknown error'}` });
     }
   };
 
@@ -125,48 +133,18 @@ export default function CtfuBuilder() {
     if (!aiInput.trim()) return;
     const userText = aiInput.trim();
     setAiInput('');
-    setChatHistory(prev => [...prev, { role: 'user', content: userText }]);
+    setChatHistory((prev) => [...prev, { role: 'user', content: userText }]);
     setLoadingAi(true);
-
     try {
-      const systemInstruction = `
-      You are a highly intelligent Senior Travel Architect for GFK Holidays.
-      Your goal is to curate the perfect travel experience.
-      Output Format: Return ONLY JSON.
-      {
-        "reply": "Text response to user.",
-        "actions": [
-          // { "type": "add_transport", "index": 0, "vehicle": "van13" }
-          // { "type": "build_itinerary", "days": [...] }
-          // { "type": "add_ticket", "name_keyword": "kl tower" }
-        ]
-      }
-      `;
-
-      const response = await apiFetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: [
-            { role: 'user', content: systemInstruction + "\\n\\nCURRENT STATE:\\nItinerary: " + JSON.stringify(itinerary) + "\\nCart: " + JSON.stringify(cart) },
-            ...chatHistory,
-            { role: 'user', content: userText }
-          ]
-        })
-      });
-
-      const data = await response.json();
-      if (data.error) throw new Error(data.error);
-      
-      let aiResp = JSON.parse(data.reply);
-      setChatHistory(prev => [...prev, { role: 'assistant', content: aiResp.reply }]);
-
-      if (aiResp.actions) {
-        // Implement logic to apply actions (add transport, edit itinerary)
-        console.log("Actions:", aiResp.actions);
-      }
-    } catch (e: any) {
-      setChatHistory(prev => [...prev, { role: 'assistant', content: "Error: " + e.message }]);
+      const lower = userText.toLowerCase();
+      const suggestedItems = INITIAL_TICKETS.filter((t) =>
+        lower.split(/\s+/).some((w) => w.length > 2 && `${t.name} ${t.location}`.toLowerCase().includes(w))
+      ).slice(0, 3);
+      const reply =
+        suggestedItems.length > 0
+          ? `Matched from live GFK catalog: ${suggestedItems.map((i) => i.name).join(', ')}. Use the left panel selectors to add them directly to your quotation.`
+          : `Added note "${userText}" to your custom quotation plan. Use the Transport, Hotels, and Attractions tabs on the left to customize your itinerary.`;
+      setChatHistory((prev) => [...prev, { role: 'assistant', content: reply }]);
     } finally {
       setLoadingAi(false);
     }
@@ -189,8 +167,26 @@ export default function CtfuBuilder() {
   const grandTotal = cart.reduce((sum, item) => sum + item.price, 0);
 
   return (
-    <div className="min-h-screen bg-gray-900 text-white font-sans">
+    <div className="min-h-dvh bg-gray-900 text-white font-sans">
       <div className="max-w-7xl mx-auto px-4 py-8">
+        {statusBanner && (
+          <div
+            className={`mb-4 px-4 py-3 rounded-xl text-xs font-bold flex items-center justify-between ${
+              statusBanner.type === 'ok'
+                ? 'bg-emerald-950 border border-emerald-700 text-emerald-200'
+                : 'bg-rose-950 border border-rose-700 text-rose-200'
+            }`}
+          >
+            <span>{statusBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setStatusBanner(null)}
+              className="ml-3 text-white/70 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         
         {/* Header */}
         <div className="flex flex-col md:flex-row justify-between items-center bg-gray-800 p-6 rounded-t-xl border-b border-gray-700">

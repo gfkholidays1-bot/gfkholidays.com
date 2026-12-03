@@ -1,5 +1,14 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, User } from 'firebase/auth';
+import {
+  initializeAuth,
+  getAuth,
+  browserSessionPersistence,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  onAuthStateChanged,
+  User
+} from 'firebase/auth';
 import {
   getFirestore,
   doc,
@@ -147,11 +156,31 @@ export function getFirestoreRestBaseUrl(): string {
   return `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${dbId}/documents`;
 }
 
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
+const app =
+  getApps().find((existing) => existing.name === '[DEFAULT]') || initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const firestore = db;
 export const auth = getAuth(app);
 export const storage = getStorage(app);
+
+// Strictly isolated secondary Firebase app for Admin Portal authentication & admin Firestore/Storage writes.
+// Uses session-only persistence so Admin Google sign-in NEVER writes into public storefront Auth state.
+const ADMIN_APP_NAME = 'gfk-admin-auth';
+const adminApp =
+  getApps().find((existing) => existing.name === ADMIN_APP_NAME) ||
+  initializeApp(firebaseConfig, ADMIN_APP_NAME);
+
+let resolvedAdminAuth;
+try {
+  resolvedAdminAuth = initializeAuth(adminApp, {
+    persistence: browserSessionPersistence
+  });
+} catch {
+  resolvedAdminAuth = getAuth(adminApp);
+}
+export const adminAuth = resolvedAdminAuth;
+export const adminDb = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
+export const adminStorage = getStorage(adminApp);
 
 // Validate connection to Firestore on boot per firebase-integration-rpc skill
 async function testBootConnection() {
@@ -170,6 +199,9 @@ if (typeof window !== 'undefined') {
 export const getFirebaseAuth = () => auth;
 export const getFirebaseFirestore = () => db;
 export const getFirebaseStorage = () => storage;
+export const getAdminFirebaseAuth = () => adminAuth;
+export const getAdminFirebaseFirestore = () => adminDb;
+export const getAdminFirebaseStorage = () => adminStorage;
 
 export interface FirebaseConnectionCheckResult {
   readOk: boolean;
@@ -488,10 +520,12 @@ export const signInWithGoogle = async () => {
 const adminGoogleProvider = new GoogleAuthProvider();
 adminGoogleProvider.setCustomParameters({ prompt: 'select_account' });
 
+let isAdminSigningIn = false;
+
 export const signInWithGoogleForAdmin = async () => {
   try {
-    isSigningIn = true;
-    const result = await signInWithPopup(auth, adminGoogleProvider);
+    isAdminSigningIn = true;
+    const result = await signInWithPopup(adminAuth, adminGoogleProvider);
     return { user: result.user };
   } catch (error: any) {
     if (error.code !== 'auth/popup-closed-user' && error.code !== 'auth/popup-closed-by-user') {
@@ -499,7 +533,17 @@ export const signInWithGoogleForAdmin = async () => {
     }
     throw error;
   } finally {
-    isSigningIn = false;
+    isAdminSigningIn = false;
+  }
+};
+
+export const isAdminAuthBusy = () => isAdminSigningIn;
+
+export const logOutAdmin = async () => {
+  try {
+    await signOut(adminAuth);
+  } catch {
+    // Ignore errors during admin sign-out
   }
 };
 

@@ -784,19 +784,12 @@ export default function TripVoucherCenter({
   useEffect(() => {
     if (customerSession) {
       fetchMyBookings();
-    } else if (userRole === 'admin') {
-      setPrivateBookings(bookings);
-      if (initialBookingId && bookings.some((b) => b.id === initialBookingId)) {
-        setActiveBookingId(initialBookingId);
-      } else if (bookings.length > 0 && !activeBookingId) {
-        setActiveBookingId(bookings[0].id);
-      }
     } else {
       setPrivateBookings([]);
       setAccessTokensMap({});
       setActiveBookingId('');
     }
-  }, [customerSession?.email, customerSession?.method, userRole]);
+  }, [customerSession?.email, customerSession?.method]);
 
   const handleGoogleSignIn = async () => {
     setAuthError('');
@@ -806,6 +799,12 @@ export default function TripVoucherCenter({
       provider.setCustomParameters({ prompt: 'select_account' });
       const cred = await signInWithPopup(auth, provider);
       const email = cred.user?.email?.trim().toLowerCase();
+      if (email === 'isveenkaur07@gmail.com') {
+        const { logOut } = await import('../lib/firebase');
+        await logOut();
+        setAuthError('Admin owner accounts are isolated to /admin. Please sign in with a customer email.');
+        return;
+      }
       if (email) {
         onCustomerSignedIn?.(email);
       }

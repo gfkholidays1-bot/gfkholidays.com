@@ -134,7 +134,9 @@ async function verifyFirebaseIdTokenViaRest(
   }
 }
 
-async function resolveAuthenticatedCustomer(
+const ISOLATED_ADMIN_EMAIL = 'isveenkaur07@gmail.com';
+
+export async function resolveAuthenticatedCustomer(
   req: express.Request,
   apiKey: string
 ): Promise<{ email: string; method: 'google' | 'email_otp'; name?: string } | null> {
@@ -145,13 +147,18 @@ async function resolveAuthenticatedCustomer(
 
   // 1. Check signed Email OTP customer session token first (fast, local HMAC)
   const otpPayload = verifyScopedToken(rawToken, 'customer_session');
-  if (otpPayload && typeof otpPayload.email === 'string' && EMAIL_REGEX.test(otpPayload.email)) {
+  if (
+    otpPayload &&
+    typeof otpPayload.email === 'string' &&
+    EMAIL_REGEX.test(otpPayload.email) &&
+    otpPayload.email.toLowerCase() !== ISOLATED_ADMIN_EMAIL
+  ) {
     return { email: otpPayload.email.toLowerCase(), method: 'email_otp' };
   }
 
   // 2. Check Firebase Auth Google ID token via Identity Toolkit REST API (zero IAM required)
   const fbUser = await verifyFirebaseIdTokenViaRest(rawToken, apiKey);
-  if (fbUser) {
+  if (fbUser && fbUser.email.toLowerCase() !== ISOLATED_ADMIN_EMAIL) {
     return { email: fbUser.email, method: 'google', name: fbUser.name };
   }
 
@@ -250,6 +257,14 @@ export function registerCustomerAccessAndSupportRoutes(
         ok: false,
         code: 'INVALID_EMAIL',
         error: 'Please enter a valid email address.'
+      });
+    }
+
+    if (email === ISOLATED_ADMIN_EMAIL) {
+      return res.status(403).json({
+        ok: false,
+        code: 'ADMIN_ACCOUNT_ISOLATED',
+        error: 'Admin accounts are isolated from customer checkout. Please use a visitor email address.'
       });
     }
 
@@ -370,6 +385,14 @@ export function registerCustomerAccessAndSupportRoutes(
         ok: false,
         code: 'INVALID_OTP_FORMAT',
         error: 'Please enter the full 6-digit code sent to your email.'
+      });
+    }
+
+    if (email === ISOLATED_ADMIN_EMAIL) {
+      return res.status(403).json({
+        ok: false,
+        code: 'ADMIN_ACCOUNT_ISOLATED',
+        error: 'Admin accounts cannot be verified on customer storefront checkout.'
       });
     }
 

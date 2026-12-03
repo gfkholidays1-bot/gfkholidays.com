@@ -80,8 +80,8 @@ export async function getAdminAuthHeadersAsync(
 ): Promise<Record<string, string>> {
   const headers = getAdminAuthHeaders(extra);
   try {
-    const { auth } = await import('./firebase');
-    const user = auth?.currentUser;
+    const { adminAuth } = await import('./firebase');
+    const user = adminAuth?.currentUser;
     if (user) {
       const idToken = await user.getIdToken();
       if (idToken) {

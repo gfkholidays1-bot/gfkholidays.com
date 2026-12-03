@@ -2,7 +2,6 @@ import type { Express, Request, Response } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 interface AiConciergeDeps {
   getCollections: () => Record<string, { data: any[]; updatedAt: number }>;
@@ -868,9 +867,8 @@ export function registerAiConciergeRoutes(app: Express, deps: AiConciergeDeps) {
         (directHitsInFocus[0].titleDirectHit >= 7.5 || directHitsInFocus[0].directRelevance >= 10);
     }
 
-    const resultOrder: 'direct_first' | 'architect_first' = hasStrongDirectMatch
-      ? 'direct_first'
-      : 'architect_first';
+    const resultOrder: 'direct_first' | 'architect_first' =
+      rankedAll.length > 0 ? 'architect_first' : 'direct_first';
 
     const formatMatchedItem = (
       entry: { item: CompactCatalogItem; directRelevance: number; score: number },
@@ -1233,7 +1231,7 @@ export function registerAiConciergeRoutes(app: Express, deps: AiConciergeDeps) {
         recordLearningSignal(searchSignal).catch(() => {});
       };
 
-      // Always compute the deterministic self-learning live catalog baseline first (instant, zero API cost)
+      // Always compute & return the customizable GFK Smart Trip Architect + learned matches (zero external AI)
       const catalogBaseline = buildDeterministicCatalogResult({
         query,
         categoryFocus,
@@ -1248,327 +1246,19 @@ export function registerAiConciergeRoutes(app: Express, deps: AiConciergeDeps) {
         smartConfig
       });
 
-      // Mode 1 (DEFAULT): 100% Zero-API Self-Learning Live Catalog Engine
-      const apiKey = process.env.GEMINI_API_KEY;
-      const shouldTryGemini = smartConfig.mode === 'auto' && Boolean(apiKey);
+      const finalOrder: 'direct_first' | 'architect_first' =
+        catalogBaseline.customPackage.components.length > 0 ? 'architect_first' : 'direct_first';
 
-      if (!shouldTryGemini) {
-        logSearchAsync([
-          ...catalogBaseline.primaryMatches.map((m: any) => m.id),
-          ...catalogBaseline.exactMatches.map((m: any) => m.id),
-          ...catalogBaseline.customPackage.components.map((c: any) => c.id)
-        ]);
-        return res.json(catalogBaseline);
-      }
+      logSearchAsync([
+        ...catalogBaseline.primaryMatches.map((m: any) => m.id),
+        ...catalogBaseline.exactMatches.map((m: any) => m.id),
+        ...catalogBaseline.customPackage.components.map((c: any) => c.id)
+      ]);
 
-      // Mode 2 (OPTIONAL ADMIN BACKUP): Try Gemini AI if Admin explicitly enabled backup mode,
-      // seamlessly falling back to catalogBaseline if credits/quota are unavailable.
-      try {
-        const pickTop = (list: CompactCatalogItem[], limit: number) =>
-          [...list]
-            .sort(
-              (a, b) =>
-                evaluateCatalogItem(b, keywords, learning.serviceScores, learning.keywordServiceScores, categoryFocus).totalScore -
-                evaluateCatalogItem(a, keywords, learning.serviceScores, learning.keywordServiceScores, categoryFocus).totalScore
-            )
-            .slice(0, limit);
-
-        const curatedContext = [
-          ...pickTop(byCollection.packages, 16),
-          ...pickTop(byCollection.tickets, 18),
-          ...pickTop(byCollection.hotels, 14),
-          ...pickTop(byCollection.transport, 12)
-        ];
-
-        const catalogByKey = new Map<string, CompactCatalogItem>();
-        const catalogById = new Map<string, CompactCatalogItem>();
-        for (const item of allCatalog) {
-          catalogByKey.set(`${item.collection}:${item.id}`, item);
-          if (!catalogById.has(item.id)) catalogById.set(item.id, item);
-        }
-
-        const compactCatalogForPrompt = curatedContext.map((c) => ({
-          id: c.id,
-          collection: c.collection,
-          title: c.title,
-          destination: c.destination,
-          category: c.category,
-          priceMyr: c.priceMyr,
-          durationDays: c.durationDays || null,
-          subtitle: c.subtitle || c.description || ''
-        }));
-
-        const ai = new GoogleGenAI({
-          apiKey,
-          httpOptions: {
-            headers: { 'User-Agent': 'aistudio-build' }
-          }
-        });
-
-        const systemInstruction = [
-          'You are the live GFK Holidays Malaysia Trip Architect.',
-          'GFK Holidays is a direct licensed Malaysian DMC offering Tour Packages, Attraction Tickets, Contracted Hotels, Private Transfers, and Flight Allocations.',
-          'STRICT GROUNDING RULES:',
-          '1. ONLY reference item IDs verbatim from LIVE_CATALOG JSON. NEVER invent fake items or prices.',
-          '2. NEVER tell the customer something is "not available" or "we do not have it" — instead enthusiastically offer the closest tailored itinerary and live options.',
-          '3. Respect categoryFocus (all/packages/tickets/hotels/transfers/flights) when selecting exactMatches and customPackage components.',
-          '4. Keep assistantSummary warm, concise (2 sentences max), and specific to GFK Holidays direct local rates.'
-        ].join('\n');
-
-        const promptPayload = {
-          travelerQuery: query,
-          categoryFocus,
-          travelers: catalogBaseline.travelers,
-          originCountry,
-          preferredDuration,
-          learnedTrends: {
-            signalsRecorded: learning.totalSignals,
-            popularKeywords: learning.topKeywords,
-            popularServiceIds: learning.topServices,
-            popularPairings: learning.topPairings
-          },
-          availableFlights: activeFlights.slice(0, 6),
-          liveCatalog: compactCatalogForPrompt
-        };
-
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: JSON.stringify(promptPayload),
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                assistantSummary: { type: Type.STRING },
-                inferredDestination: { type: Type.STRING },
-                inferredDays: { type: Type.INTEGER },
-                exactMatches: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      id: { type: Type.STRING },
-                      collection: { type: Type.STRING },
-                      matchReason: { type: Type.STRING }
-                    },
-                    required: ['id', 'collection', 'matchReason']
-                  }
-                },
-                customPackage: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING },
-                    tagline: { type: Type.STRING },
-                    destination: { type: Type.STRING },
-                    durationDays: { type: Type.INTEGER },
-                    nights: { type: Type.INTEGER },
-                    components: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          id: { type: Type.STRING },
-                          collection: { type: Type.STRING },
-                          role: { type: Type.STRING },
-                          reason: { type: Type.STRING }
-                        },
-                        required: ['id', 'collection', 'role', 'reason']
-                      }
-                    },
-                    itinerary: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          day: { type: Type.INTEGER },
-                          title: { type: Type.STRING },
-                          summary: { type: Type.STRING }
-                        },
-                        required: ['day', 'title', 'summary']
-                      }
-                    }
-                  },
-                  required: ['title', 'tagline', 'destination', 'durationDays', 'nights', 'components', 'itinerary']
-                },
-                youMayAlsoLike: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      id: { type: Type.STRING },
-                      collection: { type: Type.STRING }
-                    },
-                    required: ['id', 'collection']
-                  }
-                }
-              },
-              required: [
-                'assistantSummary',
-                'inferredDestination',
-                'inferredDays',
-                'exactMatches',
-                'customPackage',
-                'youMayAlsoLike'
-              ]
-            }
-          }
-        });
-
-        const rawText = response.text;
-        if (!rawText) throw new Error('Empty Gemini response');
-        const aiJson = JSON.parse(rawText);
-
-        const lookupItem = (id: string, collection?: string): CompactCatalogItem | undefined => {
-          if (collection) {
-            const exact = catalogByKey.get(`${collection}:${id}`);
-            if (exact) return exact;
-          }
-          return catalogById.get(id);
-        };
-
-        const primaryIds = new Set(catalogBaseline.primaryMatches.map((m: any) => m.id));
-        const seenMatchIds = new Set<string>(primaryIds);
-        const exactMatches = (Array.isArray(aiJson.exactMatches) ? aiJson.exactMatches : [])
-          .map((m: any) => {
-            const found = lookupItem(String(m?.id || ''), String(m?.collection || ''));
-            if (!found || seenMatchIds.has(found.id)) return null;
-            seenMatchIds.add(found.id);
-            return {
-              id: found.id,
-              collection: found.collection,
-              title: found.title,
-              destination: found.destination,
-              category: found.category,
-              priceMyr: found.priceMyr,
-              durationLabel: found.durationLabel || (found.durationDays ? `${found.durationDays} days` : ''),
-              image: found.image || '',
-              subtitle: found.subtitle || found.description || '',
-              matchReason: String(m?.matchReason || 'Matches your search').slice(0, 140)
-            };
-          })
-          .filter(Boolean);
-
-        const durationDays = Math.max(1, Math.min(14, Math.round(Number(aiJson.customPackage?.durationDays || aiJson.inferredDays) || 3)));
-        const nights = Math.max(0, Math.min(13, Math.round(Number(aiJson.customPackage?.nights ?? Math.max(0, durationDays - 1)))));
-        const effTravelers = catalogBaseline.travelers;
-        const roomsNeeded = Math.max(1, Math.ceil(effTravelers / 2));
-
-        const seenCompIds = new Set<string>();
-        const resolvedComponents = (Array.isArray(aiJson.customPackage?.components) ? aiJson.customPackage.components : [])
-          .map((c: any) => {
-            const found = lookupItem(String(c?.id || ''), String(c?.collection || ''));
-            if (!found || seenCompIds.has(found.id)) return null;
-            seenCompIds.add(found.id);
-            return buildComponentLine(
-              found,
-              String(c?.role || found.collection).slice(0, 30),
-              String(c?.reason || 'Recommended for your itinerary'),
-              effTravelers,
-              nights,
-              roomsNeeded
-            );
-          })
-          .filter(Boolean);
-
-        const finalComponents =
-          resolvedComponents.length > 0 ? resolvedComponents : catalogBaseline.customPackage.components;
-        const customTotalMyr = finalComponents.reduce(
-          (sum: number, item: any) => sum + (Number(item?.lineTotalMyr) || 0),
-          0
-        );
-
-        const seenAlsoIds = new Set<string>(primaryIds);
-        const youMayAlsoLike: any[] = [];
-        for (const a of Array.isArray(aiJson.youMayAlsoLike) ? aiJson.youMayAlsoLike : []) {
-          const found = lookupItem(String(a?.id || ''), String(a?.collection || ''));
-          if (!found || seenAlsoIds.has(found.id)) continue;
-          seenAlsoIds.add(found.id);
-          youMayAlsoLike.push({
-            id: found.id,
-            collection: found.collection,
-            title: found.title,
-            destination: found.destination,
-            category: found.category,
-            priceMyr: found.priceMyr,
-            durationDays: found.durationDays || 1,
-            durationLabel: found.durationLabel || (found.durationDays ? `${found.durationDays} days` : 'Flexible'),
-            image: found.image || '',
-            subtitle: found.subtitle || found.description || ''
-          });
-        }
-
-        if (youMayAlsoLike.length < 3) {
-          for (const extra of catalogBaseline.youMayAlsoLike) {
-            if (youMayAlsoLike.length >= 6) break;
-            if (seenAlsoIds.has(extra.id)) continue;
-            seenAlsoIds.add(extra.id);
-            youMayAlsoLike.push(extra);
-          }
-        }
-
-        logSearchAsync([
-          ...catalogBaseline.primaryMatches.map((m: any) => m.id),
-          ...exactMatches.map((m: any) => m.id),
-          ...finalComponents.map((c: any) => c.id)
-        ]);
-
-        return res.json({
-          ok: true,
-          engineMode: 'gemini',
-          brandBadgeLabel: smartConfig.brandBadgeLabel || DEFAULT_TEMPLATES.brandBadgeLabel,
-          hasStrongDirectMatch: catalogBaseline.hasStrongDirectMatch,
-          resultOrder: catalogBaseline.resultOrder,
-          query,
-          travelers: effTravelers,
-          originCountry,
-          assistantSummary: String(aiJson.assistantSummary || catalogBaseline.assistantSummary).trim(),
-          inferredDestination: String(aiJson.inferredDestination || catalogBaseline.inferredDestination).trim(),
-          inferredDays: durationDays,
-          primaryMatches: catalogBaseline.primaryMatches,
-          exactMatches: exactMatches.length > 0 ? exactMatches : catalogBaseline.exactMatches,
-          matchedFlights: catalogBaseline.matchedFlights,
-          customPackage: {
-            id: `ai-custom-${Date.now()}`,
-            title: String(aiJson.customPackage?.title || catalogBaseline.customPackage.title).trim(),
-            tagline: String(aiJson.customPackage?.tagline || 'Tailored from live GFK Holidays inventory').trim(),
-            destination: String(aiJson.customPackage?.destination || aiJson.inferredDestination || catalogBaseline.inferredDestination).trim(),
-            durationDays,
-            nights,
-            travelers: effTravelers,
-            roomsNeeded,
-            components: finalComponents,
-            totalMyr: customTotalMyr,
-            perPersonMyr: effTravelers > 0 ? Math.round(customTotalMyr / effTravelers) : customTotalMyr,
-            itinerary:
-              Array.isArray(aiJson.customPackage?.itinerary) && aiJson.customPackage.itinerary.length > 0
-                ? aiJson.customPackage.itinerary.slice(0, 14).map((d: any, idx: number) => ({
-                    day: Number(d?.day) || idx + 1,
-                    title: String(d?.title || `Day ${idx + 1}`).slice(0, 140),
-                    summary: String(d?.summary || '').slice(0, 400)
-                  }))
-                : catalogBaseline.customPackage.itinerary
-          },
-          youMayAlsoLike,
-          learningStats: {
-            catalogItemsIndexed: allCatalog.length,
-            signalsLearned: learning.totalSignals + 1
-          }
-        });
-      } catch (geminiErr: any) {
-        console.info(
-          '[Smart Trip Engine] Using built-in self-learning catalog engine (backup AI unavailable:',
-          geminiErr?.status || geminiErr?.statusCode || 'upstream',
-          ')'
-        );
-        logSearchAsync([
-          ...catalogBaseline.primaryMatches.map((m: any) => m.id),
-          ...catalogBaseline.exactMatches.map((m: any) => m.id),
-          ...catalogBaseline.customPackage.components.map((c: any) => c.id)
-        ]);
-        return res.json(catalogBaseline);
-      }
+      return res.json({
+        ...catalogBaseline,
+        resultOrder: finalOrder
+      });
     } catch (err: any) {
       console.error('[Smart Trip Engine] Unexpected error:', err?.message || err);
       return res.status(500).json({

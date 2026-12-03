@@ -8,7 +8,7 @@ import {
   setDoc
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { auth, db } from './firebase';
+import { adminAuth as auth, adminDb as db } from './firebase';
 
 export const PRIMARY_OWNER_EMAIL = 'isveenkaur07@gmail.com';
 export const FIREBASE_DIRECT_TOKEN_PREFIX = 'firebase_direct_mfa:';

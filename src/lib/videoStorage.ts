@@ -8,7 +8,7 @@ import {
   getFirestoreRestBaseUrl,
   getActiveFirebaseConfig,
   fetchFirestoreDocRest,
-  getFirebaseStorage,
+  getAdminFirebaseStorage,
   inspectFirebaseStorage
 } from './firebase';
 import { getAdminAuthHeaders } from './adminSession';
@@ -598,7 +598,7 @@ export async function uploadVideoToFirebaseStorage(
       return { url: null, rulesLocked: true };
     }
 
-    const storage = getFirebaseStorage();
+    const storage = getAdminFirebaseStorage();
     const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
     const objectPath = `cms-videos/${storageKey}_${Date.now()}_${safeName}`;
     const storageRef = ref(storage, objectPath);

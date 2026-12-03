@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { doc, setDoc } from 'firebase/firestore';
 import {
+  getAdminFirebaseFirestore,
   getFirebaseFirestore,
   getActiveFirebaseConfig,
   isUsingCustomFirebaseConfig,
@@ -395,7 +396,7 @@ export default function HomepageCmsPanel({
         if (typeof updateFn === 'function') {
           await updateFn(newSettings);
         } else {
-          const db = getFirebaseFirestore();
+          const db = getAdminFirebaseFirestore();
           await setDoc(doc(db, 'settings', 'global'), cleanGlobal, { merge: true });
         }
       };

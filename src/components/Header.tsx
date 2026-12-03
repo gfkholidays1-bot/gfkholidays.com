@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Globe,
   FileText,
-  Shield,
   Search,
   MoreVertical
 } from 'lucide-react';
@@ -68,7 +67,13 @@ export default function Header({
   );
   const activeCurrencyMeta = SUPPORTED_CURRENCIES[currency] || SUPPORTED_CURRENCIES.INR;
   const effectiveRole =
-    userRole === 'guest' && customerSession ? 'customer' : userRole;
+    userRole === 'admin'
+      ? customerSession
+        ? 'customer'
+        : 'guest'
+      : userRole === 'guest' && customerSession
+        ? 'customer'
+        : userRole;
 
   useEffect(() => {
     const onScroll = () => {
@@ -434,28 +439,6 @@ export default function Header({
                 </>
               )}
 
-              {effectiveRole === 'admin' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => handleNavClick('/admin')}
-                    className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 h-[36px] sm:h-[38px] rounded-full bg-[#0D1B3E] hover:bg-slate-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
-                  >
-                    <Shield className="w-3.5 h-3.5 text-blue-300 shrink-0" />
-                    <span>Admin</span>
-                  </button>
-                  {!isScrolled && (
-                    <button
-                      type="button"
-                      onClick={handleSignOutAll}
-                      className="p-2 rounded-full border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                      title="Sign Out"
-                    >
-                      <LogOut className="w-4 h-4" />
-                    </button>
-                  )}
-                </>
-              )}
             </div>
 
             {/* Menu Trigger: Clean Hamburger at top, Circular 3-Dot Overflow when scrolled */}
@@ -484,11 +467,11 @@ export default function Header({
       {/* Navigation Drawer Overlay */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 top-[70px] z-40 bg-[#0D1B3E]/40 backdrop-blur-xs pointer-events-auto"
+          className="fixed inset-0 top-[calc(62px+env(safe-area-inset-top,0px))] z-40 bg-[#0D1B3E]/40 backdrop-blur-xs pointer-events-auto"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
-            className="mx-auto max-w-2xl bg-white rounded-b-3xl border border-slate-200 p-5 space-y-4 shadow-2xl max-h-[82vh] overflow-y-auto"
+            className="mx-auto max-w-2xl bg-white rounded-b-3xl border border-slate-200 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 shadow-2xl max-h-[82dvh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="grid grid-cols-1 divide-y divide-slate-100">
@@ -604,15 +587,6 @@ export default function Header({
                       className="flex-1 py-3 px-4 rounded-full bg-[#0066FF] text-white text-xs font-bold cursor-pointer"
                     >
                       Agent Portal
-                    </button>
-                  )}
-                  {effectiveRole === 'admin' && (
-                    <button
-                      type="button"
-                      onClick={() => handleNavClick('/admin')}
-                      className="flex-1 py-3 px-4 rounded-full bg-[#0D1B3E] text-white text-xs font-bold cursor-pointer"
-                    >
-                      Admin Portal
                     </button>
                   )}
                   <button
