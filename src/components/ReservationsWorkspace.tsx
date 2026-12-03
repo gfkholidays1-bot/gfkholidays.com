@@ -503,8 +503,9 @@ export default function ReservationsWorkspace({
   };
 
   const handleVerifyStripeSessionNow = async (target: Booking) => {
-    if (!target.stripeSessionId) {
-      showToast('No Stripe Checkout Session ID recorded on this booking yet.');
+    const verificationId = target.stripePaymentIntentId || target.stripeSessionId;
+    if (!verificationId) {
+      showToast('No Stripe PaymentIntent or Checkout Session ID recorded on this booking yet.');
       return;
     }
     setVerifyingStripe(true);
@@ -512,7 +513,11 @@ export default function ReservationsWorkspace({
       const res = await apiFetch('/api/verify-stripe-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: target.stripeSessionId, bookingId: target.id })
+        body: JSON.stringify({
+          sessionId: target.stripeSessionId || undefined,
+          paymentIntentId: target.stripePaymentIntentId || undefined,
+          bookingId: target.id
+        })
       });
       const data = await res.json().catch(() => ({}));
       if (data?.mode === 'no_stripe_key') {
@@ -526,7 +531,7 @@ export default function ReservationsWorkspace({
       if (data.paid) {
         const refNote = data.paymentIntent
           ? `Verified via Stripe (${data.paymentIntent})`
-          : `Verified via Stripe (${target.stripeSessionId})`;
+          : `Verified via Stripe (${verificationId})`;
         await handleMarkBookingPaid(target, refNote, 'stripe_api');
       } else {
         showToast(`Stripe status is "${data.paymentStatus || 'unpaid'}" — payment not completed yet.`);
@@ -1448,6 +1453,17 @@ export default function ReservationsWorkspace({
                                   : 'Manually Marked Paid'}
                               </span>
                             )}
+                            {b.paymentMode === 'sandbox' && (
+                              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold uppercase">
+                                Sandbox Test
+                              </span>
+                            )}
+                            {b.stripePaymentIntentId && (
+                              <span className="text-slate-500 font-mono text-[11px]">
+                                {' '}
+                                · PI: {b.stripePaymentIntentId}
+                              </span>
+                            )}
                             {b.paidAt && (
                               <span className="text-slate-500 tabular-nums">
                                 {' '}
@@ -1457,7 +1473,7 @@ export default function ReservationsWorkspace({
                           </div>
                         </div>
 
-                        {b.stripeSessionId && b.paymentStatus !== 'PAID' && (
+                        {(b.stripePaymentIntentId || b.stripeSessionId) && b.paymentStatus !== 'PAID' && (
                           <button
                             type="button"
                             disabled={verifyingStripe}
@@ -1471,7 +1487,7 @@ export default function ReservationsWorkspace({
 
                       <div className="bg-white border border-slate-200 rounded-lg p-3 text-[11px] text-slate-600 space-y-1">
                         <div>
-                          <strong>How payment is marked Paid:</strong> Stripe Checkout auto-verifies via Stripe Session API on customer return (or click <em>Verify with Stripe Now</em>). For Maybank transfers or external payment links, check your bank/Stripe receipt and click <em>Mark Paid</em> below.
+                          <strong>How payment is marked Paid:</strong> Embedded card payments auto-verify via Stripe PaymentIntent API &amp; webhook (or click <em>Verify with Stripe Now</em>). For Maybank transfers or external payment links, check your bank/Stripe receipt and click <em>Mark Paid</em> below.
                         </div>
                         {b.paymentMethod === 'stripe' && (
                           <div>

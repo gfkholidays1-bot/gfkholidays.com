@@ -256,8 +256,22 @@ export function calculateTripPricing(input: PricingCalculationInput): PricingBre
 
 export function isHotelProduct(product: any): boolean {
   if (!product) return false;
-  if (typeof product.id === 'string' && product.id.startsWith('ht-')) return true;
-  if (Array.isArray(product.roomCategories) && !(typeof product.id === 'string' && product.id.startsWith('pkg-'))) {
+  if (
+    Array.isArray(product.ticketCategories) ||
+    Array.isArray(product.packageOptions) ||
+    Array.isArray(product.transferOptions)
+  ) {
+    return false;
+  }
+  const id = String(product.id || '');
+  if (id.startsWith('ht-')) return true;
+  if (String(product.productTypeCategory || '') === 'Hotel & Resort Stay') return true;
+  if (
+    Array.isArray(product.roomCategories) &&
+    !id.startsWith('pkg-') &&
+    !id.startsWith('tk-') &&
+    !id.startsWith('tr-')
+  ) {
     return true;
   }
   return false;
@@ -265,7 +279,27 @@ export function isHotelProduct(product: any): boolean {
 
 export function isCompletePackageProduct(product: any): boolean {
   if (!product) return false;
+  if (
+    Array.isArray(product.ticketCategories) ||
+    Array.isArray(product.roomCategories) ||
+    Array.isArray(product.transferOptions)
+  ) {
+    return false;
+  }
+  const typeCat = String(product.productTypeCategory || '');
+  if (
+    typeCat === 'Entry ticket' ||
+    typeCat === 'City card' ||
+    typeCat === 'Hop-on hop-off ticket' ||
+    typeCat === 'Hotel & Resort Stay' ||
+    typeCat === 'Private Transfer & Vehicle' ||
+    typeCat === 'Transport experience'
+  ) {
+    return false;
+  }
+  if (Array.isArray(product.packageOptions)) return true;
   const id = String(product.id || '');
+  if (id.startsWith('tk-') || id.startsWith('ht-') || id.startsWith('tr-')) return false;
   return id.startsWith('pkg-') || product.category === 'Packages';
 }
 

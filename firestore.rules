@@ -87,21 +87,157 @@ service cloud.firestore {
         && isValidString(data.updatedAt, 4, 64);
     }
 
-    function isValidReview(data, docId) {
-      return data.keys().hasAll(['id', 'productId', 'userName', 'rating', 'comment', 'date'])
-        && data.keys().hasOnly(['id', 'productId', 'userName', 'rating', 'comment', 'date', 'avatar', 'verified', 'createdAt'])
+    function isValidAdminReview(data, docId) {
+      return data.keys().hasAll(['id', 'productId', 'userName', 'rating', 'comment', 'date', 'createdAt', 'status', 'verifiedBooking'])
+        && data.keys().hasOnly([
+          'id',
+          'productId',
+          'productTitle',
+          'productType',
+          'userName',
+          'country',
+          'rating',
+          'title',
+          'comment',
+          'date',
+          'createdAt',
+          'status',
+          'verifiedBooking',
+          'bookingRef',
+          'verifiedEmail',
+          'source',
+          'featured',
+          'avatar',
+          'adminReply',
+          'adminRepliedAt',
+          'moderatedBy',
+          'moderatedAt'
+        ])
         && data.id == docId
         && isValidId(data.id)
         && isValidString(data.productId, 1, 128)
+        && isOptionalString(data, 'productTitle', 200)
+        && (!('productType' in data) || data.productType in ['package', 'ticket', 'hotel', 'transport', 'general'])
         && isValidString(data.userName, 1, 120)
+        && isOptionalString(data, 'country', 80)
         && (data.rating is int || data.rating is float)
         && data.rating >= 1
         && data.rating <= 5
+        && isOptionalString(data, 'title', 140)
         && isValidString(data.comment, 1, 2000)
         && isValidString(data.date, 1, 40)
+        && isValidString(data.createdAt, 4, 64)
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.verifiedBooking is bool
+        && isOptionalString(data, 'bookingRef', 80)
+        && isOptionalString(data, 'verifiedEmail', 254)
+        && (!('source' in data) || data.source in ['customer_web', 'verified_booking', 'admin_import'])
+        && (!('featured' in data) || data.featured is bool)
         && isOptionalString(data, 'avatar', 500)
-        && isOptionalString(data, 'createdAt', 64)
-        && (!('verified' in data) || data.verified == false);
+        && isOptionalString(data, 'adminReply', 1000)
+        && isOptionalString(data, 'adminRepliedAt', 64)
+        && isOptionalString(data, 'moderatedBy', 160)
+        && isOptionalString(data, 'moderatedAt', 64);
+    }
+
+    function isValidHelpArticle(data, docId) {
+      return data.keys().hasAll(['id', 'category', 'question', 'answer', 'published', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'category',
+          'question',
+          'answer',
+          'order',
+          'published',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.category in [
+          'Bookings & Vouchers',
+          'Payments & Refunds',
+          'Tickets & Attractions',
+          'Packages & Hotels',
+          'Transfers & Pickups',
+          'Account & Security'
+        ]
+        && isValidString(data.question, 3, 300)
+        && isValidString(data.answer, 3, 4000)
+        && isOptionalNumber(data, 'order', 0, 10000)
+        && data.published is bool
+        && isValidString(data.updatedAt, 4, 64)
+        && isOptionalString(data, 'updatedBy', 160);
+    }
+
+    function isValidGuestSupportTicket(data, docId) {
+      return data.keys().hasAll(['id', 'ticketCode', 'customerName', 'customerEmail', 'category', 'subject', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'id',
+          'ticketCode',
+          'customerName',
+          'customerEmail',
+          'customerPhone',
+          'bookingRef',
+          'category',
+          'subject',
+          'message',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.ticketCode, 3, 64)
+        && isValidString(data.customerName, 1, 160)
+        && isValidString(data.customerEmail, 3, 254)
+        && isOptionalString(data, 'customerPhone', 40)
+        && isOptionalString(data, 'bookingRef', 80)
+        && isValidString(data.category, 1, 80)
+        && isValidString(data.subject, 2, 200)
+        && isValidString(data.message, 5, 4000)
+        && data.status == 'OPEN'
+        && isValidString(data.createdAt, 4, 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidAdminSupportTicket(data, docId) {
+      return data.keys().hasAll(['id', 'ticketCode', 'customerName', 'customerEmail', 'category', 'subject', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'id',
+          'ticketCode',
+          'customerName',
+          'customerEmail',
+          'customerPhone',
+          'bookingRef',
+          'matchedBookingId',
+          'category',
+          'subject',
+          'message',
+          'status',
+          'adminReply',
+          'adminRepliedAt',
+          'repliedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.ticketCode, 3, 64)
+        && isValidString(data.customerName, 1, 160)
+        && isValidString(data.customerEmail, 3, 254)
+        && isOptionalString(data, 'customerPhone', 40)
+        && isOptionalString(data, 'bookingRef', 80)
+        && isOptionalString(data, 'matchedBookingId', 128)
+        && isValidString(data.category, 1, 80)
+        && isValidString(data.subject, 2, 200)
+        && isValidString(data.message, 1, 4000)
+        && data.status in ['OPEN', 'IN_PROGRESS', 'RESOLVED']
+        && isOptionalString(data, 'adminReply', 4000)
+        && isOptionalString(data, 'adminRepliedAt', 64)
+        && isOptionalString(data, 'repliedBy', 160)
+        && isValidString(data.createdAt, 4, 64)
+        && isOptionalString(data, 'updatedAt', 64);
     }
 
     function isValidGuestBooking(data, docId) {
@@ -310,6 +446,147 @@ service cloud.firestore {
         && data.steps.size() <= 12;
     }
 
+    function isValidAiSearchSignal(data, docId) {
+      return data.keys().hasAll([
+          'id', 'query', 'normalizedKeywords', 'categoryFocus',
+          'recommendedServiceIds', 'selectedServiceIds', 'action',
+          'travelerCount', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'query', 'normalizedKeywords', 'categoryFocus',
+          'recommendedServiceIds', 'selectedServiceIds', 'action',
+          'travelerCount', 'createdAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.query, 1, 240)
+        && data.normalizedKeywords is list
+        && data.normalizedKeywords.size() <= 12
+        && (data.normalizedKeywords.size() == 0 || data.normalizedKeywords[0] is string)
+        && data.categoryFocus in ['all', 'packages', 'tickets', 'hotels', 'transfers', 'flights']
+        && data.recommendedServiceIds is list
+        && data.recommendedServiceIds.size() <= 15
+        && (data.recommendedServiceIds.size() == 0 || data.recommendedServiceIds[0] is string)
+        && data.selectedServiceIds is list
+        && data.selectedServiceIds.size() <= 15
+        && (data.selectedServiceIds.size() == 0 || data.selectedServiceIds[0] is string)
+        && data.action in ['search', 'customize', 'checkout', 'quote']
+        && (data.travelerCount is int || data.travelerCount is float)
+        && data.travelerCount >= 1
+        && data.travelerCount <= 50
+        && isValidString(data.createdAt, 4, 64);
+    }
+
+    function isValidVisaPackage(data, docId) {
+      return data.keys().hasAll([
+          'id', 'title', 'country', 'visaType', 'processingDays',
+          'validityLabel', 'feeMyr', 'description', 'requiredDocuments'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'country', 'visaType', 'processingDays',
+          'validityLabel', 'feeMyr', 'originalFeeMyr', 'subtitle',
+          'description', 'requiredDocuments', 'inclusions', 'notes',
+          'instantAssist', 'featured', 'publishStatus', '_updatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.title, 2, 200)
+        && isValidString(data.country, 2, 100)
+        && data.visaType in ['mdac', 'evisa', 'sticker', 'transit', 'outbound']
+        && isValidString(data.processingDays, 1, 80)
+        && isValidString(data.validityLabel, 1, 100)
+        && (data.feeMyr is int || data.feeMyr is float)
+        && data.feeMyr >= 0
+        && data.feeMyr <= 100000
+        && isOptionalNumber(data, 'originalFeeMyr', 0, 100000)
+        && isOptionalString(data, 'subtitle', 300)
+        && isValidString(data.description, 2, 3000)
+        && data.requiredDocuments is list
+        && data.requiredDocuments.size() <= 20
+        && (data.requiredDocuments.size() == 0 || data.requiredDocuments[0] is string)
+        && (!('inclusions' in data) || (data.inclusions is list && data.inclusions.size() <= 20 && (data.inclusions.size() == 0 || data.inclusions[0] is string)))
+        && isOptionalString(data, 'notes', 1000)
+        && (!('instantAssist' in data) || data.instantAssist is bool)
+        && (!('featured' in data) || data.featured is bool)
+        && (!('publishStatus' in data) || data.publishStatus in ['published', 'draft'])
+        && isOptionalNumber(data, '_updatedAt', 0, 99999999999999);
+    }
+
+    function isValidGuestVisaApplication(data, docId) {
+      return data.keys().hasAll([
+          'id', 'visaId', 'visaTitle', 'country', 'mode',
+          'applicantName', 'applicantEmail', 'applicantPhone',
+          'nationality', 'travelDate', 'applicantsCount', 'totalFeeMyr',
+          'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'visaId', 'visaTitle', 'country', 'mode',
+          'applicantName', 'applicantEmail', 'applicantPhone',
+          'nationality', 'passportNumber', 'travelDate',
+          'applicantsCount', 'totalFeeMyr', 'notes', 'status', 'createdAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.visaId, 1, 128)
+        && isValidString(data.visaTitle, 2, 200)
+        && isValidString(data.country, 2, 100)
+        && data.mode in ['direct_apply', 'inquiry']
+        && isValidString(data.applicantName, 1, 160)
+        && isValidString(data.applicantEmail, 3, 254)
+        && isValidString(data.applicantPhone, 3, 40)
+        && isValidString(data.nationality, 2, 100)
+        && isOptionalString(data, 'passportNumber', 60)
+        && isValidString(data.travelDate, 4, 40)
+        && (data.applicantsCount is int || data.applicantsCount is float)
+        && data.applicantsCount >= 1
+        && data.applicantsCount <= 30
+        && (data.totalFeeMyr is int || data.totalFeeMyr is float)
+        && data.totalFeeMyr >= 0
+        && data.totalFeeMyr <= 500000
+        && isOptionalString(data, 'notes', 2000)
+        && data.status == 'NEW'
+        && isValidString(data.createdAt, 4, 64);
+    }
+
+    function isValidAdminVisaApplication(data, docId) {
+      return data.keys().hasAll([
+          'id', 'visaId', 'visaTitle', 'country', 'mode',
+          'applicantName', 'applicantEmail', 'applicantPhone',
+          'nationality', 'travelDate', 'applicantsCount', 'totalFeeMyr',
+          'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'visaId', 'visaTitle', 'country', 'mode',
+          'applicantName', 'applicantEmail', 'applicantPhone',
+          'nationality', 'passportNumber', 'travelDate',
+          'applicantsCount', 'totalFeeMyr', 'notes', 'status',
+          'adminNotes', 'createdAt', '_updatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidString(data.visaId, 1, 128)
+        && isValidString(data.visaTitle, 2, 200)
+        && isValidString(data.country, 2, 100)
+        && data.mode in ['direct_apply', 'inquiry']
+        && isValidString(data.applicantName, 1, 160)
+        && isValidString(data.applicantEmail, 3, 254)
+        && isValidString(data.applicantPhone, 3, 40)
+        && isValidString(data.nationality, 2, 100)
+        && isOptionalString(data, 'passportNumber', 60)
+        && isValidString(data.travelDate, 4, 40)
+        && (data.applicantsCount is int || data.applicantsCount is float)
+        && data.applicantsCount >= 1
+        && data.applicantsCount <= 30
+        && (data.totalFeeMyr is int || data.totalFeeMyr is float)
+        && data.totalFeeMyr >= 0
+        && data.totalFeeMyr <= 500000
+        && isOptionalString(data, 'notes', 2000)
+        && data.status in ['NEW', 'DOCS_REVIEW', 'SUBMITTED', 'APPROVED', 'CLOSED']
+        && isOptionalString(data, 'adminNotes', 2000)
+        && isValidString(data.createdAt, 4, 64)
+        && isOptionalNumber(data, '_updatedAt', 0, 99999999999999);
+    }
+
     // Account Management: Authorized Google/Gmail users for Admin Portal (Primary Owner: isveenkaur07@gmail.com)
     match /admin_users/{emailId} {
       allow get: if isValidEmailId(emailId) && (isSuperAdmin() || (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email == emailId));
@@ -390,7 +667,7 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin() && isValidId(docId);
     }
     match /cms_snapshots/{docId} {
-      allow get: if isValidId(docId) && (docId in ['packages', 'tickets', 'hotels', 'transport', 'allotments', 'reviews', 'settings'] || isAdmin());
+      allow get: if isValidId(docId) && (docId in ['packages', 'tickets', 'hotels', 'transport', 'visas', 'allotments', 'reviews', 'help_articles', 'settings'] || isAdmin());
       allow list: if isAdmin();
       allow create, update, delete: if isAdmin() && isValidId(docId);
     }
@@ -405,15 +682,34 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin() && isValidId(docId);
     }
 
-    // Customer reviews: public read, strictly validated guest create, Admin-only edit/delete
-    match /reviews/{docId} {
-      allow get: if isValidId(docId);
-      allow list: if true;
-      allow create: if isValidId(docId) && (isAdmin() || isValidReview(incoming(), docId));
-      allow update, delete: if isAdmin() && isValidId(docId);
+    // Help Center FAQ articles: public reads ONLY published articles; Admin manages all articles
+    match /help_articles/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || existing().published == true);
+      allow list: if isAdmin() || existing().published == true;
+      allow create, update: if isAdmin() && isValidId(docId) && isValidHelpArticle(incoming(), docId);
+      allow delete: if isAdmin() && isValidId(docId);
     }
 
-    // Customer bookings: guest create restricted to unpaid pending statuses; read/update/delete Admin only
+    // Support Tickets (contains customer PII & booking refs): strictly Admin-only read/update/delete; validated guest create with status OPEN only
+    match /support_tickets/{docId} {
+      allow get, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create: if isValidId(docId) && (
+        (isAdmin() && isValidAdminSupportTicket(incoming(), docId)) ||
+        isValidGuestSupportTicket(incoming(), docId)
+      );
+      allow update: if isAdmin() && isValidId(docId) && isValidAdminSupportTicket(incoming(), docId);
+    }
+
+    // Purchase-verified customer reviews: public can ONLY read admin-approved reviews; unverified direct browser writes are BLOCKED (verified buyers submit via server /api/reviews/submit)
+    match /reviews/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || existing().status == 'approved');
+      allow list: if isAdmin() || existing().status == 'approved';
+      allow create, update: if isAdmin() && isValidId(docId) && isValidAdminReview(incoming(), docId);
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    // Customer bookings: guest create restricted to unpaid pending statuses; read/update/delete Admin only (customers access own bookings via authenticated server /api/customer/bookings)
     match /bookings/{docId} {
       allow get, update, delete: if isAdmin() && isValidId(docId);
       allow list: if isAdmin();
@@ -433,6 +729,33 @@ service cloud.firestore {
       allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
       allow create: if isValidId(docId) && isSignedIn() && request.auth.token.email_verified == true && isValidCtfuPackage(incoming());
       allow update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    // Anonymized self-learning AI search & package pairing signals (zero PII; bounded strict schema)
+    match /ai_search_signals/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create: if isValidId(docId) && isValidAiSearchSignal(incoming(), docId);
+      allow update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    // Visa Assistance packages: public read, strictly validated Admin write
+    match /visas/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId) && isValidVisaPackage(incoming(), docId);
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    // Visa applications & consultation inquiries (contains applicant PII): Admin-only read/update/delete, validated guest create with status NEW
+    match /visa_applications/{docId} {
+      allow get, delete: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create: if isValidId(docId) && (
+        (isAdmin() && isValidAdminVisaApplication(incoming(), docId)) ||
+        isValidGuestVisaApplication(incoming(), docId)
+      );
+      allow update: if isAdmin() && isValidId(docId) && isValidAdminVisaApplication(incoming(), docId);
     }
   }
 }

@@ -191,61 +191,73 @@ export function extractInclusionsExclusions(product: any): {
   inclusions: string[];
   exclusions: string[];
 } {
+  const explicitInclusions = Array.isArray(product?.inclusions)
+    ? product.inclusions.map((s: any) => String(s || '').trim()).filter(Boolean)
+    : [];
+  const explicitExclusions = Array.isArray(product?.exclusions)
+    ? product.exclusions.map((s: any) => String(s || '').trim()).filter(Boolean)
+    : [];
+
   const category = String(product?.category || '').toLowerCase();
   const isTicket =
     category.includes('ticket') || Boolean(product?.supplierProvider) || Boolean(product?.ticketCategories?.length);
   const isHotel = category.includes('hotel') || Boolean(product?.roomCategories?.length);
   const isTransfer = category.includes('transport') || category.includes('transfer') || Boolean(product?.car);
 
+  const finalize = (defaultInclusions: string[], defaultExclusions: string[]) => ({
+    inclusions: explicitInclusions.length > 0 ? explicitInclusions : defaultInclusions,
+    exclusions: explicitExclusions.length > 0 ? explicitExclusions : defaultExclusions
+  });
+
   if (isTicket) {
-    return {
-      inclusions: [
+    return finalize(
+      [
         'Official admission e-ticket with direct gate QR / voucher barcode',
         'All applicable Malaysian attraction taxes and service charges',
         'Selected ticket tier access and scheduled entry slot',
         '24/7 Kuala Lumpur WhatsApp & desk support for entry assistance'
       ],
-      exclusions: [
+      [
         'Hotel pick-up and drop-off transfers (available as an add-on)',
         'Personal expenses, meals, lockers, and souvenir photography',
         'Optional express/VIP fast-track upgrades unless selected',
         'Travel insurance and personal medical coverage'
       ]
-    };
+    );
   }
 
   if (isHotel) {
-    return {
-      inclusions: [
+    return finalize(
+      [
         'Contracted room category stay with confirmed check-in voucher',
         'Daily breakfast buffet (where included in selected room tier)',
         'Complimentary Wi-Fi and standard hotel leisure facilities',
         'Direct reservation verification by GFK Holidays Kuala Lumpur desk'
       ],
-      exclusions: [
+      [
         'Malaysia Tourism Tax (MYR 10 per room/night for non-Malaysian guests, paid at reception)',
         'Refundable security deposit collected at hotel check-in',
         'Airport transfers, room service, laundry, and minibar charges',
         'Early check-in or late check-out outside standard hotel hours'
       ]
-    };
+    );
   }
 
   if (isTransfer) {
-    return {
-      inclusions: [
+    return finalize(
+      [
         'Private air-conditioned vehicle with licensed English-speaking chauffeur',
         'Highway tolls, fuel, airport parking fees, and flight-delay tracking',
         'Meet-and-greet paging sign at arrival hall or hotel lobby',
         'Standard luggage allowance per selected vehicle class'
       ],
-      exclusions: [
+      [
         'Midnight surcharge (11:00 PM – 06:00 AM) unless pre-selected',
         'Attraction entrance tickets and unscheduled detour stops',
         'Child booster seats (requestable in advance at checkout)',
         'Personal meals, gratuities, and travel insurance'
       ]
-    };
+    );
   }
 
   // Holiday Packages (default)
@@ -278,16 +290,16 @@ export function extractInclusionsExclusions(product: any): {
     }
   }
 
-  return {
-    inclusions: mergedInclusions,
-    exclusions: [
+  return finalize(
+    mergedInclusions,
+    [
       'International & domestic airfare (quote available via Flight Finder)',
       'Malaysia Tourism Tax (MYR 10 / room / night payable directly at hotel)',
       'Lunches, dinners, and drinks not explicitly listed in the day-by-day plan',
       'Personal shopping, spa treatments, optional watersports, and gratuities',
       'Comprehensive travel & medical insurance'
     ]
-  };
+  );
 }
 
 export const MALAYSIA_DESTINATION_GUIDES: DestinationGuide[] = [

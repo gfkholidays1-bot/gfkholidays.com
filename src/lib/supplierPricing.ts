@@ -136,10 +136,21 @@ export function resolveEffectiveTicketPrice(
 ): number {
   if (!ticket) return 0;
   const rates = computeTicketSellingRates(ticket, config);
-  if (rates.isSupplierLinked) {
+  if (rates.isSupplierLinked && rates.b2cSellMyr > 0) {
     return userRole === 'agent' ? rates.b2bSellMyr : rates.b2cSellMyr;
   }
-  const base = Math.max(0, Number(ticket.price) || 0);
+  const directBase = Math.max(0, Number(ticket.price) || 0);
+  const catPrices = Array.isArray(ticket.ticketCategories)
+    ? ticket.ticketCategories
+        .map((c) => resolveEffectiveOptionPrice(c, ticket, 'customer', 0, config))
+        .filter((n) => n > 0)
+    : [];
+  const base =
+    directBase > 0 && catPrices.length > 0
+      ? Math.min(directBase, ...catPrices)
+      : catPrices.length > 0
+      ? Math.min(...catPrices)
+      : directBase;
   if (userRole === 'agent') {
     return Math.round(base * (1 - (Number(agentCommission) || 0) / 100));
   }

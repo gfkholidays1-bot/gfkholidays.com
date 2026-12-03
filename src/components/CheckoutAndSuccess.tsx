@@ -27,11 +27,20 @@ import {
 import { getGfkUniversalTermsSections } from '../lib/legalTerms';
 import { downloadInvoicePdf, formatMyr, resolveInvoiceModel } from '../lib/invoicePdf';
 import { apiFetch } from '../lib/csrf';
+import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { auth } from '../lib/firebase';
+import { useCustomerSession } from '../lib/customerSession';
+import { getSiteCopy } from '../lib/siteConfig';
 import { OfficialVoucherCard } from './TripVoucherCenter';
+import {
+  EmbeddedCardPaymentForm,
+  type EmbeddedCardPaymentSuccess
+} from './EmbeddedCardPaymentForm';
 import {
   ShieldCheck,
   CheckCircle,
   ArrowLeft,
+  ArrowRight,
   CreditCard,
   Tag,
   FileText,
@@ -43,7 +52,11 @@ import {
   RefreshCw,
   XCircle,
   Lock,
-  AlertTriangle
+  AlertTriangle,
+  Mail,
+  KeyRound,
+  Check,
+  LifeBuoy
 } from 'lucide-react';
 import {
   ActiveInventoryHold,
@@ -73,6 +86,10 @@ export interface StripeCheckoutMeta {
   isAvailabilityInquiry?: boolean;
   supplierQuestionAnswers?: SupplierQuestionAnswer[];
   activeHold?: ActiveInventoryHold | null;
+  emailVerificationToken?: string;
+  verifiedBookingId?: string;
+  preVerifiedPaymentIntentId?: string;
+  paymentMode?: 'sandbox' | 'live';
 }
 
 interface CheckoutFormProps {
@@ -93,6 +110,7 @@ interface CheckoutFormProps {
   pricingBreakdown?: PricingBreakdown;
   userRole: 'guest' | 'customer' | 'agent' | 'admin';
   currentUser: Agent | null;
+  globalSettings?: GlobalSettings;
   bookingEmail?: string;
   flightsEmail?: string;
   assignedDeskEmail?: string;
@@ -138,6 +156,7 @@ export function CheckoutForm({
   pricingBreakdown: initialBreakdown,
   userRole,
   currentUser,
+  globalSettings,
   bankAccountName = 'GFK HOLIDAYS SDN BHD',
   bankPartner = 'Maybank',
   bankAccountNumber = '5141 2345 6789',
@@ -154,6 +173,9 @@ export function CheckoutForm({
   onTimerExpiredRefresh,
   showToast
 }: CheckoutFormProps) {
+  const customerSession = useCustomerSession();
+  const siteCopy = useMemo(() => getSiteCopy(globalSettings), [globalSettings]);
+
   const {
     currency: detectedCurrency,
     getEffectiveRateFor,
@@ -162,10 +184,194 @@ export function CheckoutForm({
     toInrExact
   } = useCurrencyRate();
 
-  const [firstName, setFirstName] = useState('');
-  const [lastName, setLastName] = useState('');
-  const [email, setEmail] = useState('');
+  const initialVerifiedEmail =
+    customerSession?.email ||
+    (userRole === 'agent' && currentUser?.email ? currentUser.email.trim().toLowerCase() : '');
+
+  const [checkoutStep, setCheckoutStep] = useState<1 | 2 | 3>(initialVerifiedEmail ? 2 : 1);
+  const [firstName, setFirstName] = useState(() => {
+    const parts = (customerSession?.displayName || currentUser?.company || '').trim().split(/\s+/);
+    return parts[0] || '';
+  });
+  const [lastName, setLastName] = useState(() => {
+    const parts = (customerSession?.displayName || currentUser?.company || '').trim().split(/\s+/);
+    return parts.slice(1).join(' ');
+  });
+  const [email, setEmail] = useState(initialVerifiedEmail);
   const [phone, setPhone] = useState('');
+
+  // Step 1: Email-First 6-Digit SMTP OTP Verification (No login required)
+  const [verifiedEmail, setVerifiedEmail] = useState(initialVerifiedEmail);
+  const [emailVerificationToken, setEmailVerificationToken] = useState('');
+  const [otpSentTo, setOtpSentTo] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpError, setOtpError] = useState('');
+  const [otpNotice, setOtpNotice] = useState('');
+
+  useEffect(() => {
+    if (customerSession?.email) {
+      const normalized = customerSession.email.trim().toLowerCase();
+      setEmail((prev) => prev || normalized);
+      setVerifiedEmail((prev) => prev || normalized);
+      if (customerSession.displayName) {
+        const parts = customerSession.displayName.trim().split(/\s+/);
+        setFirstName((prev) => prev || parts[0] || '');
+        setLastName((prev) => prev || parts.slice(1).join(' '));
+      }
+      setCheckoutStep((prev) => (prev === 1 ? 2 : prev));
+    }
+  }, [customerSession]);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const id = window.setInterval(() => {
+      setOtpCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [otpCooldown]);
+
+  const [draftBookingId] = useState<string>(
+    () => 'GFK' + Math.floor(100000 + Math.random() * 900000)
+  );
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const isEmailVerified = Boolean(
+    normalizedEmail &&
+      ((verifiedEmail && verifiedEmail.toLowerCase() === normalizedEmail) ||
+        (customerSession?.email && customerSession.email.toLowerCase() === normalizedEmail) ||
+        userRole === 'admin')
+  );
+
+  const handleSendCheckoutOtp = async () => {
+    setOtpError('');
+    setOtpNotice('');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setOtpError('Please enter a valid email address first.');
+      return;
+    }
+    setOtpBusy(true);
+    try {
+      const res = await apiFetch('/api/auth/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalizedEmail, purpose: 'checkout' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        if (data?.code === 'SMTP_NOT_CONFIGURED') {
+          setOtpError(
+            'Email OTP server is not configured yet (set GMAIL_USER & GMAIL_APP_PASSWORD or save SMTP in Admin Portal → Emails & Layouts). You can verify instantly with Google below to continue right now.'
+          );
+        } else {
+          setOtpError(
+            data?.error ||
+              `Could not send verification code (HTTP ${res.status}). Please check your email or verify with Google below.`
+          );
+        }
+        return;
+      }
+      setOtpSentTo(normalizedEmail);
+      setOtpCode('');
+      setOtpCooldown(45);
+      setOtpNotice(
+        data?.message || `We sent a 6-digit verification code to ${normalizedEmail}. Check your inbox or spam folder.`
+      );
+      showToast(`6-digit verification code sent to ${normalizedEmail}`);
+    } catch {
+      setOtpError('Network error while sending code. Please try again or verify instantly with Google below.');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleVerifyEmailWithGoogle = async () => {
+    setOtpError('');
+    setOtpNotice('');
+    setOtpBusy(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(auth, provider);
+      const googleEmail = cred.user?.email?.trim().toLowerCase();
+      if (!googleEmail) {
+        setOtpError('Could not read your Google email address. Please try the 6-digit email code instead.');
+        return;
+      }
+      setEmail(googleEmail);
+      setVerifiedEmail(googleEmail);
+      if (cred.user?.displayName) {
+        const parts = cred.user.displayName.trim().split(/\s+/);
+        setFirstName((prev) => prev || parts[0] || '');
+        setLastName((prev) => prev || parts.slice(1).join(' '));
+      }
+      showToast(`Email verified via Google (${googleEmail})!`);
+      setCheckoutStep(2);
+    } catch (err: any) {
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        setOtpError(err?.message || 'Google verification could not complete. Please use the 6-digit email code.');
+      }
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleVerifyCheckoutOtp = async () => {
+    setOtpError('');
+    const cleanCode = otpCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setOtpError('Enter the 6-digit code sent to your email.');
+      return;
+    }
+    setOtpBusy(true);
+    try {
+      const res = await apiFetch('/api/auth/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: normalizedEmail,
+          code: cleanCode,
+          purpose: 'checkout'
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setOtpError(data?.error || 'Invalid or expired 6-digit code. Please try again.');
+        return;
+      }
+      setVerifiedEmail(normalizedEmail);
+      setEmailVerificationToken(String(data.emailVerificationToken || data.token || ''));
+      setOtpError('');
+      setOtpNotice('');
+      showToast('Email verified! Complete your traveler details next.');
+      setCheckoutStep(2);
+    } catch {
+      setOtpError('Unable to verify code right now. Please try again.');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleContinueToPaymentStep = () => {
+    if (!isEmailVerified) {
+      setCheckoutStep(1);
+      showToast('Please verify your email address with the 6-digit code first.');
+      return;
+    }
+    if (!firstName.trim() || !lastName.trim() || !phone.trim()) {
+      showToast('Please enter your first name, last name, and WhatsApp/mobile number.');
+      return;
+    }
+    for (const q of supplierQuestions) {
+      const val = (questionAnswers[q.id] || '').trim();
+      if (q.required && !val) {
+        showToast(`Please complete required attraction detail: ${q.question}`);
+        return;
+      }
+    }
+    setCheckoutStep(3);
+  };
 
   // Payment Method & Plan
   const [paymentMethod, setPaymentMethod] = useState<'stripe' | 'credit' | 'bank_transfer'>('stripe');
@@ -576,7 +782,14 @@ export function CheckoutForm({
       return;
     }
 
+    if (!isEmailVerified) {
+      setCheckoutStep(1);
+      showToast('Please verify your contact email with the 6-digit code in Step 1 first.');
+      return;
+    }
+
     if (!firstName.trim() || !lastName.trim() || !email.trim() || !phone.trim()) {
+      setCheckoutStep(2);
       showToast('Please fill out all mandatory traveler fields');
       return;
     }
@@ -585,6 +798,7 @@ export function CheckoutForm({
     for (const q of supplierQuestions) {
       const val = (questionAnswers[q.id] || '').trim();
       if (q.required && !val) {
+        setCheckoutStep(2);
         showToast(`Please complete required attraction detail: ${q.question}`);
         return;
       }
@@ -627,7 +841,7 @@ export function CheckoutForm({
 
       const confirmResult = await onConfirm(
         leadName,
-        email.trim(),
+        email.trim().toLowerCase(),
         phone.trim(),
         isAvailabilityInquiry ? 'stripe' : paymentMethod,
         {
@@ -648,7 +862,92 @@ export function CheckoutForm({
           isHotelAvailabilityRequest: isAvailabilityInquiry,
           isAvailabilityInquiry,
           supplierQuestionAnswers: compiledQuestionAnswers,
-          activeHold: currentHold
+          activeHold: currentHold,
+          emailVerificationToken: emailVerificationToken || undefined
+        }
+      );
+      if (confirmResult !== false) {
+        completedRef.current = true;
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const validateBeforeEmbeddedCardPay = (): string | null => {
+    if (!currentHold || getRemainingHoldMs(currentHold) <= 0) {
+      setRemainingMs(0);
+      return 'Your 5-minute reservation timer expired. Please start a fresh checkout above.';
+    }
+    if (!isEmailVerified) {
+      setCheckoutStep(1);
+      return 'Please verify your contact email in Step 1 before paying.';
+    }
+    if (!firstName.trim() || !lastName.trim() || !email.trim() || !phone.trim()) {
+      setCheckoutStep(2);
+      return 'Please complete all required traveler details in Step 2.';
+    }
+    for (const q of supplierQuestions) {
+      const val = (questionAnswers[q.id] || '').trim();
+      if (q.required && !val) {
+        setCheckoutStep(2);
+        return `Please complete required attraction detail: ${q.question}`;
+      }
+    }
+    if (!acceptedTerms) {
+      return 'Please tick the Terms & Conditions checkbox above to authorize your card.';
+    }
+    return null;
+  };
+
+  const handleEmbeddedCardSuccess = async (result: EmbeddedCardPaymentSuccess) => {
+    setSubmitting(true);
+    try {
+      const leadName = `${firstName.trim()} ${lastName.trim()}`;
+      const chosenPlan: PaymentPlan =
+        isCompletePackage && paymentPlan === 'deposit_30' ? 'deposit_30' : 'full';
+      const compiledQuestionAnswers: SupplierQuestionAnswer[] | undefined =
+        supplierQuestions.length > 0
+          ? supplierQuestions
+              .map((q) => ({
+                questionId: q.id,
+                question: q.question,
+                answer: (questionAnswers[q.id] || '').trim()
+              }))
+              .filter((a) => a.answer.length > 0)
+          : undefined;
+
+      const confirmResult = await onConfirm(
+        leadName,
+        email.trim().toLowerCase(),
+        phone.trim(),
+        'stripe',
+        {
+          currency: paymentCurrency,
+          xeRate: effectivePayRate,
+          chargedAmount: result.amountPaid || exactPayableAmount,
+          chargedAmountInr:
+            paymentCurrency === 'INR'
+              ? result.amountPaid || exactInrEquivalent
+              : exactInrEquivalent,
+          paymentPlan: chosenPlan,
+          pricingBreakdown: computedBreakdown,
+          arrangementNote: arrangementNote.trim() || undefined,
+          customisations,
+          adults,
+          children,
+          infants,
+          originCountry: customisations?.originCountry || originCountry,
+          durationDays,
+          optionName,
+          isHotelAvailabilityRequest: false,
+          isAvailabilityInquiry: false,
+          supplierQuestionAnswers: compiledQuestionAnswers,
+          activeHold: currentHold,
+          emailVerificationToken: emailVerificationToken || undefined,
+          verifiedBookingId: result.bookingId || draftBookingId,
+          preVerifiedPaymentIntentId: result.paymentIntentId,
+          paymentMode: result.paymentMode
         }
       );
       if (confirmResult !== false) {
@@ -685,7 +984,7 @@ export function CheckoutForm({
         <span className="text-xs font-medium text-zinc-500 hidden sm:inline">
           {isAvailabilityInquiry
             ? 'Availability check required first — RM 0 is charged today'
-            : `Settled in MYR via Stripe Malaysia (${paymentCurrency} view)`}
+            : `Secure encrypted checkout (${paymentCurrency} view)`}
         </span>
       </div>
 
@@ -941,7 +1240,7 @@ export function CheckoutForm({
               )}
               {(computedBreakdown.stripeFeeMyr || 0) > 0 ? (
                 <div className="flex justify-between text-zinc-500">
-                  <span>Stripe Card &amp; FX ({computedBreakdown.stripeFeePercent ?? stripeFeePercent}%)</span>
+                  <span>Card &amp; FX Recovery ({computedBreakdown.stripeFeePercent ?? stripeFeePercent}%)</span>
                   <span className="font-semibold text-zinc-800 tabular-nums">
                     +{formatExact(convertToCurrencyExact(computedBreakdown.stripeFeeMyr || 0, paymentCurrency), paymentCurrency)}
                   </span>
@@ -949,7 +1248,7 @@ export function CheckoutForm({
               ) : (
                 !isAvailabilityInquiry && (
                   <div className="flex justify-between text-emerald-700 font-semibold">
-                    <span>Stripe Fee (Bank Transfer)</span>
+                    <span>Card &amp; FX Fee (Bank Transfer)</span>
                     <span>Waived</span>
                   </div>
                 )
@@ -992,136 +1291,433 @@ export function CheckoutForm({
           </div>
         </div>
 
-        {/* Left Form Column */}
+        {/* Left Form Column — 3-Step GetYourGuide Email-First Guest Checkout */}
         <div className="lg:col-span-7 order-last lg:order-first">
           <form onSubmit={handleSubmit} className="space-y-4">
-            {/* Compact 2x2 Traveler Details */}
-            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
-              <h3 className="text-sm font-extrabold text-zinc-950">Lead Traveler Details</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">
-                    First Name *
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    value={firstName}
-                    onChange={(e) => setFirstName(e.target.value)}
-                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
-                    placeholder="First name"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">
-                    Last Name *
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    value={lastName}
-                    onChange={(e) => setLastName(e.target.value)}
-                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
-                    placeholder="Last name"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">
-                    Email (E-Voucher &amp; Receipt) *
-                  </label>
-                  <input
-                    required
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
-                    placeholder="name@example.com"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-zinc-600 mb-1">
-                    Mobile / WhatsApp *
-                  </label>
-                  <input
-                    required
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
-                    placeholder="+91 98765 43210"
-                  />
-                </div>
-              </div>
+            {/* Clean 3-Step Checkout Stepper */}
+            <div className="bg-white rounded-2xl border border-zinc-200 p-3 grid grid-cols-3 gap-2">
+              {[
+                { num: 1 as const, label: 'Verify Email', done: isEmailVerified && checkoutStep > 1 },
+                {
+                  num: 2 as const,
+                  label: 'Traveler Details',
+                  done: checkoutStep > 2 && Boolean(firstName.trim() && lastName.trim() && phone.trim())
+                },
+                { num: 3 as const, label: isAvailabilityInquiry ? 'Confirm Inquiry' : 'Payment', done: false }
+              ].map((s) => {
+                const isActive = checkoutStep === s.num;
+                const canClick =
+                  s.num === 1 ||
+                  (s.num === 2 && isEmailVerified) ||
+                  (s.num === 3 && isEmailVerified && Boolean(firstName.trim() && lastName.trim() && phone.trim()));
+                return (
+                  <button
+                    key={s.num}
+                    type="button"
+                    disabled={!canClick}
+                    onClick={() => canClick && setCheckoutStep(s.num)}
+                    className={`flex items-center justify-center gap-2 px-2.5 py-2 rounded-xl text-xs font-extrabold transition-colors min-h-[40px] ${
+                      isActive
+                        ? 'bg-zinc-950 text-white'
+                        : s.done
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 cursor-pointer'
+                        : 'bg-zinc-50 text-zinc-400 cursor-not-allowed'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] shrink-0 ${
+                        isActive
+                          ? 'bg-white text-zinc-950'
+                          : s.done
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-zinc-200 text-zinc-500'
+                      }`}
+                    >
+                      {s.done ? <Check className="w-3 h-3" /> : s.num}
+                    </span>
+                    <span className="truncate">{s.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Dynamic Attraction Entry Details required by GlobalTix (questionList) */}
-            {supplierQuestions.length > 0 && (
-              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
+            {/* STEP 1: Contact Email & 6-Digit SMTP OTP Verification (No Account Required) */}
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 shadow-xs space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold flex items-center justify-center shrink-0">
+                      {isEmailVerified ? <Check className="w-3.5 h-3.5" /> : '1'}
+                    </span>
                     <h3 className="text-sm font-extrabold text-zinc-950">
-                      Attraction Entry Details
+                      {siteCopy.checkoutStep1Title}
                     </h3>
-                    <p className="text-[11px] text-zinc-500">
-                      Required by the venue for official GlobalTix gate ticket issuance
-                    </p>
                   </div>
-                  <span className="text-[11px] font-bold text-zinc-500">
-                    {supplierQuestions.filter((q) => q.required).length} required
-                  </span>
+                  <p className="text-xs text-zinc-500 mt-1 ml-8">
+                    {siteCopy.checkoutStep1Subtitle}
+                  </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {supplierQuestions.map((q) => {
-                    const value = questionAnswers[q.id] || '';
-                    return (
-                      <div
-                        key={q.id}
-                        className={supplierQuestions.length === 1 ? 'sm:col-span-2' : ''}
-                      >
-                        <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                          {q.question} {q.required ? '*' : ''}
-                        </label>
-                        {q.type === 'OPTION' && q.optionList && q.optionList.length > 0 ? (
-                          <select
-                            required={q.required}
-                            value={value}
-                            onChange={(e) =>
-                              setQuestionAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
-                            }
-                            className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
-                          >
-                            {q.optionList.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <input
-                            required={q.required}
-                            type={
-                              q.type === 'DATE'
-                                ? 'date'
-                                : q.type === 'NUMBER'
-                                ? 'number'
-                                : q.type === 'EMAIL'
-                                ? 'email'
-                                : 'text'
-                            }
-                            value={value}
-                            onChange={(e) =>
-                              setQuestionAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
-                            }
-                            placeholder={q.placeholder || 'Enter detail'}
-                            className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600"
-                          />
-                        )}
+                {checkoutStep !== 1 && isEmailVerified && (
+                  <button
+                    type="button"
+                    onClick={() => setCheckoutStep(1)}
+                    className="text-xs font-bold text-emerald-700 hover:underline shrink-0 cursor-pointer"
+                  >
+                    Change
+                  </button>
+                )}
+              </div>
+
+              {checkoutStep !== 1 && isEmailVerified ? (
+                <div className="ml-8 flex items-center gap-2 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+                  <Mail className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{normalizedEmail}</span>
+                  <span className="text-emerald-600 font-semibold shrink-0">· Verified</span>
+                </div>
+              ) : (
+                <div className="space-y-3 pt-1">
+                  {isEmailVerified ? (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-bold text-emerald-900 min-w-0">
+                          <CheckCircle className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <span className="truncate">Verified email: {normalizedEmail}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVerifiedEmail('');
+                            setEmailVerificationToken('');
+                            setOtpSentTo('');
+                            setOtpCode('');
+                          }}
+                          className="text-xs font-bold text-zinc-600 hover:text-zinc-950 underline cursor-pointer"
+                        >
+                          Use another email
+                        </button>
                       </div>
-                    );
-                  })}
+                      <button
+                        type="button"
+                        onClick={() => setCheckoutStep(2)}
+                        className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
+                      >
+                        <span>Continue to Traveler Details</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-col sm:flex-row gap-2.5">
+                        <div className="flex-1 min-w-0">
+                          <label className="block text-[11px] font-bold text-zinc-600 mb-1">
+                            Email Address (E-Voucher &amp; Receipt) *
+                          </label>
+                          <input
+                            required
+                            type="email"
+                            value={email}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              setEmail(next);
+                              if (otpSentTo && next.trim().toLowerCase() !== otpSentTo) {
+                                setOtpSentTo('');
+                                setOtpCode('');
+                              }
+                              setOtpError('');
+                            }}
+                            className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 min-h-[44px]"
+                            placeholder="name@example.com"
+                          />
+                        </div>
+                        <div className="sm:self-end">
+                          <button
+                            type="button"
+                            disabled={otpBusy || (otpSentTo === normalizedEmail && otpCooldown > 0)}
+                            onClick={handleSendCheckoutOtp}
+                            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px] whitespace-nowrap"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            <span>
+                              {otpBusy && otpSentTo !== normalizedEmail
+                                ? 'Sending...'
+                                : otpSentTo === normalizedEmail && otpCooldown > 0
+                                ? `Resend (${otpCooldown}s)`
+                                : otpSentTo === normalizedEmail
+                                ? 'Resend Code'
+                                : 'Send 6-Digit Code'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {otpNotice && (
+                        <div className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+                          {otpNotice}
+                        </div>
+                      )}
+
+                      {otpSentTo === normalizedEmail && normalizedEmail && (
+                        <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3.5 space-y-2.5">
+                          <label className="block text-xs font-extrabold text-zinc-900">
+                            Enter 6-Digit Verification Code sent to {normalizedEmail}
+                          </label>
+                          <div className="flex flex-col sm:flex-row gap-2.5">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
+                              maxLength={6}
+                              value={otpCode}
+                              onChange={(e) => {
+                                setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                                setOtpError('');
+                              }}
+                              placeholder="000000"
+                              className="flex-1 px-4 py-2.5 bg-white border border-zinc-300 rounded-xl text-base font-mono font-black tracking-[0.35em] text-center text-zinc-950 outline-none focus:border-emerald-600 min-h-[44px]"
+                            />
+                            <button
+                              type="button"
+                              disabled={otpBusy || otpCode.length < 6}
+                              onClick={handleVerifyCheckoutOtp}
+                              className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-zinc-300 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px] whitespace-nowrap"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>{otpBusy ? 'Verifying...' : 'Verify & Continue'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {otpError && (
+                        <div className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
+                          {otpError}
+                        </div>
+                      )}
+
+                      <div className="pt-1 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                        <button
+                          type="button"
+                          disabled={otpBusy}
+                          onClick={handleVerifyEmailWithGoogle}
+                          className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-900 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer min-h-[44px]"
+                        >
+                          <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <span>Verify Instantly with Google</span>
+                        </button>
+                        <span className="text-[11px] text-zinc-500">
+                          Instant 1-tap email verification (no password needed)
+                        </span>
+                      </div>
+
+                      <p className="text-[11px] text-zinc-500">
+                        No account login required to book. Verify your email once so your instant voucher &amp; invoice go to the right inbox — you can later sign in with this email to view My Bookings.
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* STEP 2: Lead Traveler Details & GlobalTix Questions */}
+            <div
+              className={`bg-white p-4 sm:p-5 rounded-2xl border shadow-xs space-y-3 transition-opacity ${
+                checkoutStep === 2
+                  ? 'border-zinc-900/20'
+                  : checkoutStep < 2
+                  ? 'border-zinc-200 opacity-60'
+                  : 'border-zinc-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`w-6 h-6 rounded-full text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                      checkoutStep > 2
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : checkoutStep === 2
+                        ? 'bg-zinc-950 text-white'
+                        : 'bg-zinc-100 text-zinc-400'
+                    }`}
+                  >
+                    {checkoutStep > 2 ? <Check className="w-3.5 h-3.5" /> : '2'}
+                  </span>
+                  <h3 className="text-sm font-extrabold text-zinc-950">Lead Traveler Details</h3>
+                </div>
+                {checkoutStep === 3 && (
+                  <button
+                    type="button"
+                    onClick={() => setCheckoutStep(2)}
+                    className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Edit
+                  </button>
+                )}
+              </div>
+
+              {checkoutStep === 1 && (
+                <p className="text-xs text-zinc-500 ml-8">
+                  Verify your contact email above to unlock traveler details.
+                </p>
+              )}
+
+              {checkoutStep === 3 && (
+                <div className="ml-8 text-xs text-zinc-700 font-medium flex flex-wrap gap-x-4 gap-y-1">
+                  <span className="font-bold text-zinc-950">
+                    {firstName} {lastName}
+                  </span>
+                  <span>{phone}</span>
+                  {supplierQuestions.length > 0 && (
+                    <span className="text-emerald-700 font-semibold">
+                      · {supplierQuestions.length} venue detail(s) saved
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {checkoutStep === 2 && (
+                <div className="space-y-4 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-zinc-600 mb-1">
+                        First Name *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={firstName}
+                        onChange={(e) => setFirstName(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 min-h-[44px]"
+                        placeholder="First name"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-zinc-600 mb-1">
+                        Last Name *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={lastName}
+                        onChange={(e) => setLastName(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 min-h-[44px]"
+                        placeholder="Last name"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-bold text-zinc-600 mb-1">
+                        Mobile / WhatsApp Number (for driver &amp; pickup coordination) *
+                      </label>
+                      <input
+                        required
+                        type="tel"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 min-h-[44px]"
+                        placeholder="+91 98765 43210"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Dynamic Attraction Entry Details required by GlobalTix (questionList) */}
+                  {supplierQuestions.length > 0 && (
+                    <div className="pt-3 border-t border-zinc-100 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-extrabold text-zinc-950">
+                            Attraction Entry Details
+                          </h4>
+                          <p className="text-[11px] text-zinc-500">
+                            Required by the venue for official gate ticket issuance
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-bold text-zinc-500">
+                          {supplierQuestions.filter((q) => q.required).length} required
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {supplierQuestions.map((q) => {
+                          const value = questionAnswers[q.id] || '';
+                          return (
+                            <div
+                              key={q.id}
+                              className={supplierQuestions.length === 1 ? 'sm:col-span-2' : ''}
+                            >
+                              <label className="block text-[11px] font-bold text-zinc-700 mb-1">
+                                {q.question} {q.required ? '*' : ''}
+                              </label>
+                              {q.type === 'OPTION' && q.optionList && q.optionList.length > 0 ? (
+                                <select
+                                  required={q.required}
+                                  value={value}
+                                  onChange={(e) =>
+                                    setQuestionAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                                  }
+                                  className="w-full px-3 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 min-h-[44px]"
+                                >
+                                  {q.optionList.map((opt) => (
+                                    <option key={opt} value={opt}>
+                                      {opt}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  required={q.required}
+                                  type={
+                                    q.type === 'DATE'
+                                      ? 'date'
+                                      : q.type === 'NUMBER'
+                                      ? 'number'
+                                      : q.type === 'EMAIL'
+                                      ? 'email'
+                                      : 'text'
+                                  }
+                                  value={value}
+                                  onChange={(e) =>
+                                    setQuestionAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                                  }
+                                  placeholder={q.placeholder || 'Enter detail'}
+                                  className="w-full px-3 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:bg-white focus:border-emerald-600 min-h-[44px]"
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-1 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleContinueToPaymentStep}
+                      className="w-full sm:w-auto px-6 py-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
+                    >
+                      <span>{isAvailabilityInquiry ? 'Continue to Review & Submit' : 'Continue to Payment'}</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* STEP 3: Payment Method, Terms & Confirm */}
+            {checkoutStep < 3 ? (
+              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-zinc-200 opacity-60 flex items-center gap-2.5">
+                <span className="w-6 h-6 rounded-full bg-zinc-100 text-zinc-400 text-xs font-extrabold flex items-center justify-center shrink-0">
+                  3
+                </span>
+                <div>
+                  <h3 className="text-sm font-extrabold text-zinc-950">
+                    {isAvailabilityInquiry ? 'Review & Submit Inquiry' : 'Payment & Confirmation'}
+                  </h3>
+                  <p className="text-xs text-zinc-500">
+                    Complete Step 1 &amp; Step 2 to select currency and payment option.
+                  </p>
                 </div>
               </div>
-            )}
+            ) : (
+              <>
 
             {/* Payment Method OR Payment Bypassed (Availability Verification First) */}
             {isAvailabilityInquiry ? (
@@ -1195,7 +1791,7 @@ export function CheckoutForm({
                 </div>
 
                 <div className="grid grid-cols-1 gap-2">
-                  {/* Option 1: Pay 100% Online via Stripe */}
+                  {/* Option 1: Pay 100% Online by Credit / Debit Card */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1204,24 +1800,24 @@ export function CheckoutForm({
                     }}
                     className={`p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
                       paymentMethod === 'stripe' && paymentPlan === 'full'
-                        ? 'border-indigo-600 bg-indigo-50/50 text-zinc-950'
+                        ? 'border-emerald-600 bg-emerald-50/50 text-zinc-950'
                         : 'border-zinc-200 hover:bg-zinc-50 bg-white text-zinc-700'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <CreditCard className="w-4 h-4 shrink-0 text-indigo-700" />
+                      <CreditCard className="w-4 h-4 shrink-0 text-emerald-700" />
                       <div className="min-w-0">
                         <p className="text-xs font-extrabold text-zinc-950">
-                          Pay 100% via Stripe ({paymentCurrency})
+                          Credit / Debit Card — Pay 100% ({paymentCurrency})
                         </p>
                         <p className="text-[11px] text-zinc-500 truncate">
                           {isInstantVoucher
-                            ? 'Card payment — Instant E-Voucher issued immediately'
-                            : 'Instant card settlement (Visa / Mastercard)'}
+                            ? 'Visa, Mastercard, Amex — Instant E-Voucher issued immediately'
+                            : 'Instant card settlement (Visa / Mastercard / Amex)'}
                         </p>
                       </div>
                     </div>
-                    <span className="text-xs font-black text-indigo-700 tabular-nums shrink-0">
+                    <span className="text-xs font-black text-emerald-700 tabular-nums shrink-0">
                       {formatExact(
                         convertToCurrencyExact(stripeQuoteBreakdown.grandTotalMyr, paymentCurrency),
                         paymentCurrency
@@ -1229,7 +1825,7 @@ export function CheckoutForm({
                     </span>
                   </button>
 
-                  {/* Option 2: 30% Deposit Online via Stripe (STRICTLY COMPLETE PACKAGES ONLY) */}
+                  {/* Option 2: 30% Deposit Online by Card (STRICTLY COMPLETE PACKAGES ONLY) */}
                   {isCompletePackage && (
                     <button
                       type="button"
@@ -1239,7 +1835,7 @@ export function CheckoutForm({
                       }}
                       className={`p-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
                         paymentMethod === 'stripe' && paymentPlan === 'deposit_30'
-                          ? 'border-indigo-600 bg-indigo-50/50 text-zinc-950'
+                          ? 'border-emerald-600 bg-emerald-50/50 text-zinc-950'
                           : 'border-zinc-200 hover:bg-zinc-50 bg-white text-zinc-700'
                       }`}
                     >
@@ -1247,7 +1843,7 @@ export function CheckoutForm({
                         <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-700" />
                         <div className="min-w-0">
                           <p className="text-xs font-extrabold text-zinc-950">
-                            Pay 30% Package Deposit ({paymentCurrency})
+                            Credit / Debit Card — 30% Package Deposit ({paymentCurrency})
                           </p>
                           <p className="text-[11px] text-zinc-500 truncate">
                             Remaining 70% balance due 7 days before travel
@@ -1286,7 +1882,7 @@ export function CheckoutForm({
                           Bank Transfer (NEFT / IMPS / Wire)
                         </p>
                         <p className="text-[11px] text-zinc-500 truncate">
-                          Proforma invoice · Waives {stripeFeePercent}% Stripe card/FX fee
+                          Proforma invoice · Waives {stripeFeePercent}% card &amp; FX processing fee
                         </p>
                       </div>
                     </div>
@@ -1368,37 +1964,94 @@ export function CheckoutForm({
               </label>
             </div>
 
-            {/* Confirm Action */}
-            <button
-              type="submit"
-              disabled={submitting || !acceptedTerms || isHoldExpired || reacquiringHold}
-              className={`w-full ${
-                isAvailabilityInquiry
-                  ? 'bg-emerald-700 hover:bg-emerald-800'
-                  : 'bg-indigo-600 hover:bg-indigo-700'
-              } disabled:bg-zinc-400 text-white py-3 px-5 rounded-xl font-bold text-sm shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer disabled:cursor-not-allowed`}
-            >
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>
-                {isHoldExpired
-                  ? 'Reservation Timer Expired — Re-Reserve Above to Continue'
-                  : reacquiringHold
-                  ? 'Locking Live Inventory...'
-                  : submitting
-                  ? isAvailabilityInquiry
-                    ? 'Submitting Inquiry...'
-                    : 'Processing...'
-                  : isAvailabilityInquiry
-                  ? 'Submit Inquiry (Payment Bypassed · RM 0 Now)'
-                  : paymentMethod === 'credit'
-                  ? `Confirm with Agent Wallet · RM ${safeGrandTotalMyr.toLocaleString()}`
-                  : paymentMethod === 'bank_transfer'
-                  ? `Submit Bank Transfer Request · ${formattedGrandTotal}`
-                  : isCompletePackage && paymentPlan === 'deposit_30'
-                  ? `Pay 30% Deposit via Stripe · ${formattedPayableNow}`
-                  : `Pay 100% via Stripe · ${formattedPayableNow}`}
-              </span>
-            </button>
+            {/* White-Label Embedded Card Form (for Card Payment) OR Standard Confirm Button */}
+            {!isAvailabilityInquiry && paymentMethod === 'stripe' ? (
+              <EmbeddedCardPaymentForm
+                intentRequest={{
+                  bookingId: draftBookingId,
+                  invoiceNumber: `INV-${draftBookingId}`,
+                  title: productTitle,
+                  currency: paymentCurrency,
+                  amountPayable: exactPayableAmount,
+                  amountMyr: payableNowMyr,
+                  totalTripMyr: safeGrandTotalMyr,
+                  balanceDueMyr: computedBreakdown.balanceDueMyr,
+                  paymentPlan:
+                    isCompletePackage && paymentPlan === 'deposit_30' ? 'deposit_30' : 'full',
+                  customerEmail: email.trim().toLowerCase(),
+                  customerName: `${firstName.trim()} ${lastName.trim()}`.trim() || 'Traveler',
+                  customerPhone: phone.trim(),
+                  pax,
+                  adults,
+                  children,
+                  nights: effectiveNights,
+                  rooms: effectiveRooms,
+                  originCountry: customisations?.originCountry || originCountry,
+                  hotelTierId: customisations?.hotelTierId,
+                  transportChoiceId: customisations?.transportTierId,
+                  addonSelections: customisations?.activities,
+                  promoCode: appliedPromoCode || undefined,
+                  date,
+                  itemId: product?.id ? String(product.id) : '',
+                  timeSlot,
+                  optionName,
+                  allotmentId: matchedAllotmentId,
+                  holdId: currentHold?.holdId,
+                  holdToken: currentHold?.holdToken
+                }}
+                disabled={submitting || !acceptedTerms || isHoldExpired || reacquiringHold}
+                disabledLabel={
+                  isHoldExpired
+                    ? 'Reservation Timer Expired — Re-Reserve Above'
+                    : reacquiringHold
+                    ? 'Locking Live Inventory...'
+                    : !acceptedTerms
+                    ? 'Tick Terms & Conditions Above to Pay'
+                    : undefined
+                }
+                submitLabel={
+                  isCompletePackage && paymentPlan === 'deposit_30'
+                    ? `Pay 30% Deposit · ${formattedPayableNow}`
+                    : `Pay ${formattedPayableNow} & Confirm Booking`
+                }
+                onBeforeConfirm={validateBeforeEmbeddedCardPay}
+                onPaymentSucceeded={handleEmbeddedCardSuccess}
+                onFallbackToBankTransfer={() => {
+                  setPaymentMethod('bank_transfer');
+                  setPaymentPlan('approved_arrangement');
+                }}
+                onHoldExpiredOrBounced={(msg) => {
+                  setHoldError(msg);
+                  setRemainingMs(0);
+                  showToast(msg);
+                }}
+              />
+            ) : (
+              <button
+                type="submit"
+                disabled={submitting || !acceptedTerms || isHoldExpired || reacquiringHold}
+                className="w-full bg-[#0066FF] hover:bg-[#0052CC] disabled:bg-zinc-400 text-white py-3.5 px-5 rounded-xl font-bold text-sm shadow-sm transition-colors flex justify-center items-center gap-2 cursor-pointer disabled:cursor-not-allowed min-h-[48px]"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>
+                  {isHoldExpired
+                    ? 'Reservation Timer Expired — Re-Reserve Above to Continue'
+                    : reacquiringHold
+                    ? 'Locking Live Inventory...'
+                    : submitting
+                    ? isAvailabilityInquiry
+                      ? 'Submitting Inquiry...'
+                      : 'Processing...'
+                    : isAvailabilityInquiry
+                    ? 'Submit Inquiry (Payment Bypassed · RM 0 Now)'
+                    : paymentMethod === 'credit'
+                    ? `Confirm with Agent Wallet · RM ${safeGrandTotalMyr.toLocaleString()}`
+                    : `Submit Bank Transfer Request · ${formattedGrandTotal}`}
+                </span>
+              </button>
+            )}
+              </>
+            )}
           </form>
         </div>
       </div>
@@ -1598,20 +2251,20 @@ export function BookingSuccess({
             ? 'Booking Confirmed — 30% Deposit Paid'
             : booking.paymentMethod === 'bank_transfer'
             ? 'Invoice Issued — Pending Bank Remittance (Unpaid)'
-            : 'Availability Confirmed — Awaiting Stripe Payment'}
+            : 'Availability Confirmed — Awaiting Card Payment'}
         </h1>
         <p className="text-zinc-600 font-medium text-sm leading-relaxed">
           {isInquirySubmitted ? (
             <>
               Payment was bypassed because this item requires an availability check. Booking Reference{' '}
               <strong className="font-mono text-zinc-950">{booking.id}</strong> is logged at{' '}
-              <strong>RM 0 charged today</strong> — once confirmed, our team will email your invoice and Stripe payment link for{' '}
+              <strong>RM 0 charged today</strong> — once confirmed, our team will email your invoice and online card payment link for{' '}
               <strong className="font-mono text-zinc-950">{booking.id}</strong> to{' '}
               <strong>{booking.email || 'your email'}</strong>.
             </>
           ) : isPaidAndSettled ? (
             <>
-              Your Stripe payment of <strong>{formatMyr(invoiceModel.grandTotalMyr)}</strong> has been verified. Booking{' '}
+              Your card payment of <strong>{formatMyr(invoiceModel.grandTotalMyr)}</strong> has been verified. Booking{' '}
               <strong className="font-mono text-zinc-950">#{booking.id}</strong> is now{' '}
               <strong className="text-emerald-700">BOOKING CONFIRMED</strong> and Invoice{' '}
               <strong className="font-mono text-zinc-950">#{invoiceModel.invoiceNumber}</strong> is stamped{' '}
@@ -1627,7 +2280,7 @@ export function BookingSuccess({
             <>
               Booking reference <strong className="font-mono text-zinc-950">#{booking.id}</strong> is saved, but payment is{' '}
               <strong className="text-amber-800">not yet paid and settled</strong>. Complete payment of{' '}
-              <strong>{formatMyr(invoiceModel.balanceDueMyr || invoiceModel.grandTotalMyr)}</strong> via your Stripe invoice payment link to confirm the booking.
+              <strong>{formatMyr(invoiceModel.balanceDueMyr || invoiceModel.grandTotalMyr)}</strong> via your online invoice payment page to confirm the booking.
             </>
           )}
         </p>
@@ -1656,7 +2309,7 @@ export function BookingSuccess({
                     ? 'INVOICE PAID & SETTLED'
                     : isDepositConfirmed
                     ? '30% DEPOSIT PAID'
-                    : 'UNPAID · AWAITING STRIPE SETTLEMENT'}
+                    : 'UNPAID · AWAITING CARD SETTLEMENT'}
                 </span>
                 <span className="text-xs font-extrabold font-mono text-zinc-700">
                   Invoice #{invoiceModel.invoiceNumber}
@@ -1682,11 +2335,11 @@ export function BookingSuccess({
                       autoOpenStripe: true
                     })
                   }
-                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                 >
                   <CreditCard className="w-4 h-4" />
                   <span>
-                    Open Stripe Payment Link ({formatMyr(invoiceModel.balanceDueMyr || invoiceModel.grandTotalMyr)})
+                    Pay Invoice by Card ({formatMyr(invoiceModel.balanceDueMyr || invoiceModel.grandTotalMyr)})
                   </span>
                 </button>
               )}
@@ -1946,7 +2599,7 @@ export function BookingSuccess({
                   Payment Confirmed — Operations Desk Finalizing Your Supplier E-Ticket
                 </h2>
                 <p className="text-xs text-zinc-600 leading-relaxed">
-                  Your Stripe payment is verified and Booking{' '}
+                  Your card payment is verified and Booking{' '}
                   <strong className="font-mono text-zinc-900">#{booking.id}</strong> is confirmed.
                   Our Kuala Lumpur Operations Desk has been notified to finalize your supplier e-ticket
                   and email your gate QR pass to <strong>{booking.email || 'your email'}</strong> shortly.
@@ -1975,9 +2628,17 @@ export function BookingSuccess({
         <button
           type="button"
           onClick={() => onNavigate('/my-bookings', { bookingId: booking.id })}
-          className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-3.5 px-6 rounded-xl text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer"
+          className="bg-[#0066FF] hover:bg-[#0052CC] text-white font-bold py-3.5 px-6 rounded-xl text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer"
         >
-          Open My Trips &amp; All Vouchers
+          Sign In to My Bookings
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('/help', { bookingRef: booking.id })}
+          className="bg-white hover:bg-slate-50 text-[#0D1B3E] border border-slate-300 font-bold py-3.5 px-5 rounded-xl text-xs uppercase tracking-wider transition-all inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <LifeBuoy className="w-4 h-4 text-[#0066FF]" />
+          <span>Need Help with #{booking.id}?</span>
         </button>
         <button
           type="button"

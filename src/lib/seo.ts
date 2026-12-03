@@ -210,6 +210,17 @@ function resolveRouteSeo(input: SeoUpdateInput): {
         image: defaultImage,
         canonicalPath: '/restaurants'
       };
+    case '/visa':
+      return {
+        title: 'Malaysia MDAC, eVisa & Outbound Visa Desk | GFK Holidays',
+        description:
+          'File Malaysia MDAC digital arrival cards, 30-day tourist eVisas, Singapore twin-country filing & outbound tourist visas with GFK Holidays.',
+        keywords: `Malaysia MDAC arrival card, Malaysia 30 day eVisa India, Singapore visa from Malaysia, GFK Holidays visa desk, ${defaultKeywords}`,
+        robots,
+        ogType: 'website',
+        image: defaultImage,
+        canonicalPath: '/visa'
+      };
     case '/marketplaces':
       return {
         title: 'Verified OTA Partner Tours | Viator, Klook & GYG',

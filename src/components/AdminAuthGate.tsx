@@ -67,6 +67,7 @@ export default function AdminAuthGate({
   const [setupQrDataUrl, setSetupQrDataUrl] = useState<string>('');
   const [mfaCode, setMfaCode] = useState('');
   const [copiedSecret, setCopiedSecret] = useState(false);
+  const [mfaReenrollNotice, setMfaReenrollNotice] = useState<string | null>(null);
 
   // Shown once right after first-time 2FA enrollment before opening dashboard
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
@@ -144,6 +145,7 @@ export default function AdminAuthGate({
     setSignedInName('');
     setBackupCodes([]);
     setPendingSuccess(null);
+    setMfaReenrollNotice(null);
     setErrorMsg(null);
   };
 
@@ -208,6 +210,9 @@ export default function AdminAuthGate({
         setMfaChallengeToken(String(data.mfaChallengeToken));
         setSetupSecret(String(data.secret || ''));
         setSetupQrDataUrl(String(data.qrCodeDataUrl || ''));
+        setMfaReenrollNotice(
+          typeof data.mfaReenrollNotice === 'string' ? data.mfaReenrollNotice : null
+        );
         setMfaCode('');
         setMfaStage('setup');
         return;
@@ -442,6 +447,12 @@ export default function AdminAuthGate({
                 <span className="text-zinc-400">Verified Google Account: </span>
                 <span className="font-mono font-bold text-emerald-400">{signedInEmail}</span>
               </div>
+
+              {mfaReenrollNotice && (
+                <div className="text-xs font-medium text-amber-200 bg-amber-950/60 border border-amber-700/70 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                  {mfaReenrollNotice}
+                </div>
+              )}
 
               <p className="text-xs text-zinc-300 leading-relaxed">
                 2-Step Verification is required for every Admin Portal login. Scan this QR code in{' '}

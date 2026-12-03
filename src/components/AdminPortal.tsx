@@ -5,7 +5,7 @@ import { handleFirestoreError, OperationType } from '../hooks/useFirestore';
 import { getAdminAuthHeaders, getAdminProfile } from '../lib/adminSession';
 import { apiFetch } from '../lib/csrf';
 import { FEATURES } from '../config/features';
-import { Package, MapPin, Users, Calendar, Settings, Image as ImageIcon, Plus, Trash2, Shield, Mail, Phone, CreditCard, DollarSign, Clock, CheckCircle, XCircle, Search, Filter, AlertTriangle, FileText, Check, LayoutDashboard, Ticket, Building2, Truck, Box, Package as PackageIcon, Globe, X, Edit, Crop, Plane, RefreshCw, Flame, ArrowRightLeft, Send, Server, Camera, Plug, Activity, Lock } from 'lucide-react';
+import { Package, MapPin, Users, Calendar, Settings, Image as ImageIcon, Plus, Trash2, Shield, Mail, Phone, CreditCard, DollarSign, Clock, CheckCircle, XCircle, Search, Filter, AlertTriangle, FileText, Check, LayoutDashboard, Ticket, Building2, Truck, Box, Package as PackageIcon, Globe, X, Edit, Crop, Plane, RefreshCw, Flame, ArrowRightLeft, Send, Server, Camera, Plug, Activity, Lock, Star, LifeBuoy, Sparkles, Stamp, Sliders } from 'lucide-react';
 import {
   useCurrencyRate,
   syncFxConfig,
@@ -34,14 +34,18 @@ import {
   InvoiceTemplateConfig
 } from '../types';
 import { IMAGE_MAP } from '../data';
-import { resolveCatalogPhoto } from '../lib/photoStorage';
+import {
+  resolveCatalogPhoto,
+  parsePhotoPosition,
+  classifyPhotoStorage,
+  deleteMultipleCatalogPhotosFromCloud
+} from '../lib/photoStorage';
 import {
   isCompletePackageProduct,
   isHotelProduct,
   isInstantVoucherProduct,
   requiresAvailabilityCheckFirst
 } from '../lib/pricing';
-import { ACTIVITY_TC_PRESETS } from '../lib/legalTerms';
 import {
   downloadInvoicePdf,
   formatMyr,
@@ -52,7 +56,14 @@ import {
 import DashboardCharts from './DashboardCharts';
 import HomepageCmsPanel from './HomepageCmsPanel';
 import EmailTemplateEditor from './EmailTemplateEditor';
-import CatalogPhotoManager from './CatalogPhotoManager';
+import AdminProductWizard from './AdminProductWizard';
+import AdminServiceCatalogToolbar, { CrossCatalogMatch } from './AdminServiceCatalogToolbar';
+import {
+  AdminServiceKind,
+  getServiceOptionsList,
+  getStartingCatalogPriceMyr,
+  isCatalogItemLive
+} from '../lib/catalogOptions';
 import ReservationsWorkspace from './ReservationsWorkspace';
 import {
   InvoiceStudioModal,
@@ -62,6 +73,12 @@ import SupplierApiHub from './SupplierApiHub';
 import GlobalTixSyncStatus from './GlobalTixSyncStatus';
 import AdminCredentialsPanel from './AdminCredentialsPanel';
 import TeamUsersPanel from './TeamUsersPanel';
+import { AdminReviewsPanel } from './AdminReviewsPanel';
+import AdminSiteControlPanel from './AdminSiteControlPanel';
+import AdminHelpCenterPanel from './AdminHelpCenterPanel';
+import AdminVisaDeskPanel from './AdminVisaDeskPanel';
+import { AdminPaymentGatewayPanel } from './AdminPaymentGatewayPanel';
+import { fetchAllReviewsForAdmin } from '../lib/reviews';
 
 export default function AdminPortal({
   settings,
@@ -82,6 +99,10 @@ export default function AdminPortal({
   tickets,
   onUpdateTickets: onUpdateTicketsProp,
   setTickets,
+  visas = [],
+  setVisas,
+  visaApplications = [],
+  setVisaApplications,
   agents,
   onUpdateAgents: onUpdateAgentsProp,
   setAgents,
@@ -110,6 +131,12 @@ export default function AdminPortal({
   const onUpdateAllotments = onUpdateAllotmentsProp || setAllotments;
   const onUpdateFlightInquiries = onUpdateFlightInquiriesProp || setFlightInquiries;
   const [activeTab, setActiveTab] = useState('reservations');
+  const [pendingReviewsCount, setPendingReviewsCount] = useState<number>(0);
+  useEffect(() => {
+    fetchAllReviewsForAdmin()
+      .then((list) => setPendingReviewsCount(list.filter((r) => r.status === 'pending').length))
+      .catch(() => {});
+  }, []);
   const [invPage, setInvPage] = useState(1);
   const ITEMS_PER_PAGE = 10;
   const [invSearchQuery, setInvSearchQuery] = useState('');
@@ -123,6 +150,24 @@ export default function AdminPortal({
     email?: string;
   } | null>(null);
 
+  // Systematic Service Catalog Search Engine & Filters (shared search query across all 4 service tabs)
+  const [serviceSearchQuery, setServiceSearchQuery] = useState<string>('');
+  const [pkgDestFilter, setPkgDestFilter] = useState<string>('all');
+  const [pkgStatusFilter, setPkgStatusFilter] = useState<string>('all');
+  const [pkgSort, setPkgSort] = useState<string>('default');
+
+  const [trAreaFilter, setTrAreaFilter] = useState<string>('all');
+  const [trStatusFilter, setTrStatusFilter] = useState<string>('all');
+  const [trSort, setTrSort] = useState<string>('default');
+
+  const [htStarFilter, setHtStarFilter] = useState<string>('all');
+  const [htStatusFilter, setHtStatusFilter] = useState<string>('all');
+  const [htSort, setHtSort] = useState<string>('default');
+
+  const [tkTypeFilter, setTkTypeFilter] = useState<string>('all');
+  const [tkStatusFilter, setTkStatusFilter] = useState<string>('all');
+  const [tkSort, setTkSort] = useState<string>('default');
+
   const [alotPkgId, setAlotPkgId] = useState<string>('');
   const [alotDate, setAlotDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [alotTimeSlot, setAlotTimeSlot] = useState<string>('09:00 AM');
@@ -133,50 +178,35 @@ export default function AdminPortal({
     getMergedInvoiceConfig()
   );
 
-  // other tabs states
-  const [editingItem, setEditingItem] = useState<any>(null);
-  const [newItemType, setNewItemType] = useState<string | null>(null);
+  // Guided Product Creator & Options Editor Wizard state (Packages, Hotels, Transport, Tickets)
+  const [wizardState, setWizardState] = useState<{
+    mode: 'create' | 'edit';
+    kind: AdminServiceKind;
+    item?: any;
+    sessionKey?: number;
+  } | null>(null);
+  const [legacyPhotoCount, setLegacyPhotoCount] = useState<number>(0);
+  const [repairingLegacyPhotos, setRepairingLegacyPhotos] = useState<boolean>(false);
+  const autoRepairedPhotosRef = useRef(false);
 
-  const [trChild, setTrChild] = useState<any>(null);
-  const [editingTrIdx, setEditingTrIdx] = useState<number | null>(null);
-  
-  const [editingHtIdx, setEditingHtIdx] = useState<number | null>(null);
-  const [htName, setHtName] = useState('');
-  const [htCat, setHtCat] = useState('');
-  const [htPrice, setHtPrice] = useState(0);
-  const [htImage, setHtImage] = useState('');
-  const [htMediaUrls, setHtMediaUrls] = useState<string[]>([]);
-  const [htInst, setHtInst] = useState('');
-  const [htImportant, setHtImportant] = useState('');
-  const [htTC, setHtTC] = useState('');
-  const [htTiming, setHtTiming] = useState('');
-  const [htChild, setHtChild] = useState<any>(null);
-  const [htRooms, setHtRooms] = useState<any[]>([]);
-  const [htTrending, setHtTrending] = useState(false);
-
-  const [editingTkIdx, setEditingTkIdx] = useState<number | null>(null);
-  const [tkName, setTkName] = useState('');
-  const [tkPrice, setTkPrice] = useState(0);
-  const [tkInfo, setTkInfo] = useState('');
-  const [tkAddInfo, setTkAddInfo] = useState('');
-  const [tkImage, setTkImage] = useState('');
-  const [tkMediaUrls, setTkMediaUrls] = useState<string[]>([]);
-  const [tkInst, setTkInst] = useState('');
-  const [tkImportant, setTkImportant] = useState('');
-  const [tkTC, setTkTC] = useState('');
-  const [tkTiming, setTkTiming] = useState('');
-  const [tkChild, setTkChild] = useState<any>(null);
-  const [tkCats, setTkCats] = useState<any[]>([]);
-  const [tkTrending, setTkTrending] = useState(false);
-  const [tkInstantVoucher, setTkInstantVoucher] = useState(true);
-  const [tkValidityDays, setTkValidityDays] = useState<number>(0);
-  const [tkAllowResale, setTkAllowResale] = useState(false);
-  const [tkReqCheck, setTkReqCheck] = useState(false);
-  const [tkMarketplaceEnabled, setTkMarketplaceEnabled] = useState(false);
-  const [tkGygUrl, setTkGygUrl] = useState('');
-  const [tkViatorUrl, setTkViatorUrl] = useState('');
-  const [tkTripadvisorUrl, setTkTripadvisorUrl] = useState('');
-  const [tkKlookUrl, setTkKlookUrl] = useState('');
+  useEffect(() => {
+    const countInline = (arr: any[]) =>
+      (Array.isArray(arr) ? arr : []).reduce((sum, item) => {
+        let n = 0;
+        if (typeof item?.image === 'string' && item.image.startsWith('data:image/')) n += 1;
+        if (typeof item?.imageUrl === 'string' && item.imageUrl.startsWith('data:image/')) n += 1;
+        if (Array.isArray(item?.mediaUrls)) {
+          n += item.mediaUrls.filter((u: any) => typeof u === 'string' && u.startsWith('data:image/')).length;
+        }
+        return sum + n;
+      }, 0);
+    const total =
+      countInline(packages) +
+      countInline(tickets) +
+      countInline(hotels) +
+      countInline(transport);
+    setLegacyPhotoCount(total);
+  }, [packages, tickets, hotels, transport]);
 
   const [editingAgIdx, setEditingAgIdx] = useState<number | null>(null);
   const [agComp, setAgComp] = useState('');
@@ -184,7 +214,7 @@ export default function AdminPortal({
   const [agPwd, setAgPwd] = useState('');
   const [agComm, setAgComm] = useState(0);
   const [agTopup, setAgTopup] = useState(0);
-  
+
   const [logoUrl, setLogoUrl] = useState('/logo-transparent.svg');
   const [invoiceLogoUrl, setInvoiceLogoUrl] = useState('/logo-transparent.svg');
   const [bankAccountName, setBankAccountName] = useState('');
@@ -192,43 +222,6 @@ export default function AdminPortal({
   const [bankAccountNumber, setBankAccountNumber] = useState('');
   const [invoiceMessage, setInvoiceMessage] = useState('');
   const [voucherDisplayMode, setVoucherDisplayMode] = useState<'payment_only' | 'homepage' | 'both' | 'hidden'>('payment_only');
-
-  const [editingPkgIdx, setEditingPkgIdx] = useState<number | null>(null);
-  const [pkgTitle, setPkgTitle] = useState('');
-  const [pkgCategory, setPkgCategory] = useState('');
-  const [pkgDest, setPkgDest] = useState('');
-  const [pkgPub, setPkgPub] = useState(0);
-  const [pkgNet, setPkgNet] = useState(0);
-  const [pkgDays, setPkgDays] = useState(0);
-  const [pkgTags, setPkgTags] = useState('');
-  const [pkgImg, setPkgImg] = useState('');
-  const [pkgRating, setPkgRating] = useState(5);
-  const [pkgVideoUrl, setPkgVideoUrl] = useState('');
-  const [pkgMediaUrls, setPkgMediaUrls] = useState<string[]>([]);
-  const [pkgDesc, setPkgDesc] = useState('');
-  const [pkgInst, setPkgInst] = useState('');
-  const [pkgImportant, setPkgImportant] = useState('');
-  const [pkgTC, setPkgTC] = useState('');
-  const [pkgTiming, setPkgTiming] = useState('');
-  const [pkgChild, setPkgChild] = useState<any>(null);
-  const [pkgItinerary, setPkgItinerary] = useState<any[]>([]);
-  const [pkgTrending, setPkgTrending] = useState(false);
-  const [pkgReqCheck, setPkgReqCheck] = useState(false);
-
-  const [trName, setTrName] = useState('');
-  const [trCar, setTrCar] = useState(0);
-  const [trMpv, setTrMpv] = useState(0);
-  const [trVan7, setTrVan7] = useState(0);
-  const [trVan13, setTrVan13] = useState(0);
-  const [trImage, setTrImage] = useState('');
-  const [trMediaUrls, setTrMediaUrls] = useState<string[]>([]);
-  const [trInst, setTrInst] = useState('');
-  const [trImportant, setTrImportant] = useState('');
-  const [trTC, setTrTC] = useState('');
-  const [trTiming, setTrTiming] = useState('');
-  const [trTrending, setTrTrending] = useState(false);
-  const [trReqCheck, setTrReqCheck] = useState(false);
-  
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPort, setSmtpPort] = useState('');
   const [smtpUser, setSmtpUser] = useState('');
@@ -330,6 +323,7 @@ export default function AdminPortal({
 
   const fetchServerSmtpConfig = async () => {
     let loadedFromServer = false;
+    let serverHasCreds = false;
     try {
       const res = await apiFetch('/api/smtp-config', {
         cache: 'no-store',
@@ -339,6 +333,7 @@ export default function AdminPortal({
         const data = await res.json();
         if (data?.ok) {
           loadedFromServer = true;
+          serverHasCreds = Boolean(data.smtpUser && data.hasPass);
           if (!smtpDirtyRef.current) {
             if (data.smtpHost) setSmtpHost(data.smtpHost);
             if (data.smtpPort) setSmtpPort(data.smtpPort);
@@ -352,7 +347,7 @@ export default function AdminPortal({
             persistedInDatabase: Boolean(data.persistedInDatabase),
             updatedAt: data.updatedAt
           });
-          if (data.persistedInDatabase && data.smtpUser && data.hasPass) {
+          if (data.persistedInDatabase && serverHasCreds) {
             return;
           }
         }
@@ -380,6 +375,7 @@ export default function AdminPortal({
             smtpPort: f.smtpPort?.stringValue || '',
             smtpUser: f.smtpUser?.stringValue || '',
             smtpPass: f.smtpPass?.stringValue || '',
+            fromEmail: f.fromEmail?.stringValue || '',
             fromName: f.fromName?.stringValue || '',
             updatedAt: f.updatedAt?.stringValue || ''
           };
@@ -393,6 +389,21 @@ export default function AdminPortal({
           if (dbData.fromName) setSmtpFromName(dbData.fromName);
         }
         const hasCreds = Boolean(dbData.smtpUser && dbData.smtpPass);
+        // If backend lost local smtp-config.json on restart, re-hydrate it automatically
+        if (hasCreds && !serverHasCreds) {
+          apiFetch('/api/smtp-config', {
+            method: 'POST',
+            headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              smtpHost: dbData.smtpHost || 'smtp.gmail.com',
+              smtpPort: dbData.smtpPort || '465',
+              smtpUser: dbData.smtpUser,
+              smtpPass: dbData.smtpPass,
+              fromEmail: dbData.fromEmail || dbData.smtpUser,
+              fromName: dbData.fromName || 'GFK Holidays Malaysia'
+            })
+          }).catch(() => {});
+        }
         setSmtpConfiguredStatus((prev) => ({
           ...prev,
           configured: prev.configured || hasCreds,
@@ -627,7 +638,7 @@ export default function AdminPortal({
             <strong>Invoice Amount Due:</strong> ${formatMyr(exactInvoicePayableMyr)} (Official PDF Invoice attached)
           </div>
           <div style="margin-bottom:8px;">
-            <strong>Tap to Pay via Stripe (${formatMyr(exactInvoicePayableMyr)}):</strong> <a href="${customPayUrl}" style="color:#111827;font-weight:700;text-decoration:underline;">${customPayUrl}</a>
+            <strong>Tap to Pay Invoice Online (${formatMyr(exactInvoicePayableMyr)}):</strong> <a href="${customPayUrl}" style="color:#111827;font-weight:700;text-decoration:underline;">${customPayUrl}</a>
           </div>
           <div>
             <strong>Bank Transfer Option:</strong> ${bankAccountName || 'GFK HOLIDAYS SDN BHD'} · ${bankPartner || 'Maybank'} · ${bankAccountNumber || '5141 2345 6789'}
@@ -646,7 +657,7 @@ export default function AdminPortal({
           total: formatMyr(exactInvoicePayableMyr),
           assignedDeskEmail: dispatch.primaryRecipient,
           billingEmail: dispatch.billingEmail,
-          policyNote: 'Your official PDF invoice with your direct Stripe payment link is attached.',
+          policyNote: 'Your official PDF invoice with your direct online card payment link is attached.',
           logo: resolvedLogo,
           companyName: invoiceConfig?.companyLegalName,
           bankDetailsHtml: bankDetailsBlock
@@ -1450,155 +1461,304 @@ export default function AdminPortal({
     });
   };
 
-  const toUrlArray = (val: unknown): string[] => {
-    if (Array.isArray(val)) return val.map((s) => String(s).trim()).filter(Boolean);
-    if (typeof val === 'string') return val.split(',').map((s) => s.trim()).filter(Boolean);
-    return [];
+  const purgeServicePhotosFromCloud = (item: any, label: string) => {
+    if (!item) return;
+    const urls = [
+      item.image,
+      item.imageUrl,
+      ...(Array.isArray(item.mediaUrls) ? item.mediaUrls : [])
+    ].filter((u): u is string => typeof u === 'string' && u.trim().length > 0);
+    if (urls.length === 0) return;
+    void deleteMultipleCatalogPhotosFromCloud(urls).then(({ deletedCount }) => {
+      if (deletedCount > 0) {
+        showToast(
+          `${label} deleted & ${deletedCount} uploaded ${
+            deletedCount === 1 ? 'photo' : 'photos'
+          } purged from Firebase.`
+        );
+      }
+    });
   };
 
-  const handleSavePackage = (e?: any) => {
-    if (e?.preventDefault) e.preventDefault();
-    const pkg = {
-      id: editingPkgIdx === -1 ? `pkg-${Date.now()}` : packages[editingPkgIdx!].id,
-      title: pkgTitle,
-      description: pkgDesc,
-      destination: pkgDest,
-      duration_days: Number(pkgDays) || 1,
-      image: pkgImg || 'kl',
-      videoUrl: pkgVideoUrl,
-      mediaUrls: toUrlArray(pkgMediaUrls),
-      category: pkgCategory || 'Packages',
-      tags: typeof pkgTags === 'string' ? pkgTags.split(',').map((s: string) => s.trim()).filter(Boolean) : pkgTags,
-      base_price: Number(pkgPub) || 0,
-      net_price: Number(pkgNet) || 0,
-      childPolicy: pkgChild ? pkgChild.toString() : undefined,
-      importantInfo: pkgImportant,
-      termsAndConditions: pkgTC,
-      instructions: pkgInst,
-      timings: pkgTiming,
-      itinerary: pkgItinerary,
-      rating: Number(pkgRating) || 5,
-      trending: Boolean(pkgTrending),
-      requiresAvailabilityCheck: Boolean(pkgReqCheck)
-    };
-    if (editingPkgIdx === -1) onUpdatePackages([...packages, pkg]);
-    else onUpdatePackages(packages.map((p: any, i: number) => i === editingPkgIdx ? { ...p, ...pkg } : p));
-    setEditingPkgIdx(null);
-    showToast('Malaysia Package & Photos Saved!');
-  };
   const handleDeletePackage = (i?: any) => {
-    const targetIdx = typeof i === 'number' ? i : editingPkgIdx;
-    if (targetIdx !== null && targetIdx >= 0) {
+    const targetIdx =
+      typeof i === 'string'
+        ? packages.findIndex((p: any) => p.id === i)
+        : typeof i === 'number'
+          ? i
+          : -1;
+    if (targetIdx >= 0 && targetIdx < packages.length) {
+      const target = packages[targetIdx];
       onUpdatePackages(packages.filter((_: any, idx: number) => idx !== targetIdx));
-      setEditingPkgIdx(null);
       showToast('Package Deleted');
-    }
-  };
-  
-  const handleSaveTransport = (e?: any) => {
-    if (e?.preventDefault) e.preventDefault();
-    const tr = {
-      id: editingTrIdx === -1 ? `tr-${Date.now()}` : transport[editingTrIdx!].id,
-      name: trName,
-      car: Number(trCar) || 0,
-      mpv: Number(trMpv) || 0,
-      van7: Number(trVan7) || 0,
-      van13: Number(trVan13) || 0,
-      childPolicy: trChild ? trChild.toString() : undefined,
-      image: trImage || 'transfer',
-      mediaUrls: toUrlArray(trMediaUrls),
-      importantInfo: trImportant,
-      termsAndConditions: trTC,
-      instructions: trInst,
-      timings: trTiming,
-      trending: Boolean(trTrending),
-      requiresAvailabilityCheck: Boolean(trReqCheck)
-    };
-    if (editingTrIdx === -1) onUpdateTransport([...transport, tr]);
-    else onUpdateTransport(transport.map((t: any, i: number) => i === editingTrIdx ? { ...t, ...tr } : t));
-    setEditingTrIdx(null);
-    showToast('Tour / Transfer Route & Photos Saved!');
-  };
-  const handleDeleteTransport = (i?: any) => {
-    const targetIdx = typeof i === 'number' ? i : editingTrIdx;
-    if (targetIdx !== null && targetIdx >= 0) {
-      onUpdateTransport(transport.filter((_: any, idx: number) => idx !== targetIdx));
-      setEditingTrIdx(null);
-      showToast('Transport Route Deleted');
-    }
-  };
-  
-  const handleSaveHotel = (e?: any) => {
-    if (e?.preventDefault) e.preventDefault();
-    const ht = {
-      id: editingHtIdx === -1 ? `ht-${Date.now()}` : hotels[editingHtIdx!].id,
-      name: htName,
-      cat: htCat || '4-Star',
-      price: Number(htPrice) || 0,
-      roomCategories: Array.isArray(htRooms) && htRooms.length > 0 ? htRooms : [{ name: 'Standard Room', price: Number(htPrice) || 0, pax: 2 }],
-      childPolicy: htChild ? htChild.toString() : undefined,
-      image: htImage || 'hotel',
-      mediaUrls: toUrlArray(htMediaUrls),
-      importantInfo: htImportant,
-      termsAndConditions: htTC,
-      instructions: htInst,
-      timings: htTiming,
-      trending: Boolean(htTrending)
-    };
-    if (editingHtIdx === -1) onUpdateHotels([...hotels, ht]);
-    else onUpdateHotels(hotels.map((h: any, i: number) => i === editingHtIdx ? { ...h, ...ht } : h));
-    setEditingHtIdx(null);
-    showToast('Hotel Contract & Photos Saved!');
-  };
-  const handleDeleteHotel = (i?: any) => {
-    const targetIdx = typeof i === 'number' ? i : editingHtIdx;
-    if (targetIdx !== null && targetIdx >= 0) {
-      onUpdateHotels(hotels.filter((_: any, idx: number) => idx !== targetIdx));
-      setEditingHtIdx(null);
-      showToast('Hotel Removed');
+      purgeServicePhotosFromCloud(target, 'Package');
     }
   };
 
-  const handleSaveTicket = (e?: any) => {
-    if (e?.preventDefault) e.preventDefault();
-    const needsVerification = Boolean(tkReqCheck) || !Boolean(tkInstantVoucher);
-    const tk = {
-      id: editingTkIdx === -1 ? `tk-${Date.now()}` : tickets[editingTkIdx!].id,
-      name: tkName,
-      ticketCategories: tkCats,
-      price: Number(tkPrice) || 0,
-      childPolicy: tkChild ? tkChild.toString() : undefined,
-      info: tkInfo,
-      addInfo: tkAddInfo,
-      image: tkImage || 'petronas',
-      mediaUrls: toUrlArray(tkMediaUrls),
-      importantInfo: tkImportant,
-      termsAndConditions: tkTC,
-      instructions: tkInst,
-      timings: tkTiming,
-      trending: Boolean(tkTrending),
-      instantVoucher: !needsVerification && Boolean(tkInstantVoucher),
-      requiresAvailabilityCheck: needsVerification,
-      validityDays: Number(tkValidityDays) || 0,
-      allowResale: Boolean(tkAllowResale),
-      marketplaceEnabled: Boolean(tkMarketplaceEnabled),
-      getyourguideUrl: tkGygUrl.trim(),
-      klookUrl: tkKlookUrl.trim(),
-      viatorUrl: tkViatorUrl.trim(),
-      tripadvisorUrl: tkTripadvisorUrl.trim()
-    };
-    if (editingTkIdx === -1) onUpdateTickets([...tickets, tk]);
-    else onUpdateTickets(tickets.map((t: any, i: number) => i === editingTkIdx ? { ...t, ...tk } : t));
-    setEditingTkIdx(null);
-    showToast('Attraction Ticket, Policy & Photos Saved!');
-  };
-  const handleDeleteTicket = (i?: any) => {
-    const targetIdx = typeof i === 'number' ? i : editingTkIdx;
-    if (targetIdx !== null && targetIdx >= 0) {
-      onUpdateTickets(tickets.filter((_: any, idx: number) => idx !== targetIdx));
-      setEditingTkIdx(null);
-      showToast('Attraction Deleted');
+  const handleDeleteTransport = (i?: any) => {
+    const targetIdx =
+      typeof i === 'string'
+        ? transport.findIndex((t: any) => t.id === i)
+        : typeof i === 'number'
+          ? i
+          : -1;
+    if (targetIdx >= 0 && targetIdx < transport.length) {
+      const target = transport[targetIdx];
+      onUpdateTransport(transport.filter((_: any, idx: number) => idx !== targetIdx));
+      showToast('Transport Route Deleted');
+      purgeServicePhotosFromCloud(target, 'Transport Route');
     }
+  };
+
+  const handleDeleteHotel = (i?: any) => {
+    const targetIdx =
+      typeof i === 'string'
+        ? hotels.findIndex((h: any) => h.id === i)
+        : typeof i === 'number'
+          ? i
+          : -1;
+    if (targetIdx >= 0 && targetIdx < hotels.length) {
+      const target = hotels[targetIdx];
+      onUpdateHotels(hotels.filter((_: any, idx: number) => idx !== targetIdx));
+      showToast('Hotel Removed');
+      purgeServicePhotosFromCloud(target, 'Hotel');
+    }
+  };
+
+  const handleDeleteTicket = (i?: any) => {
+    const targetIdx =
+      typeof i === 'string'
+        ? tickets.findIndex((t: any) => t.id === i)
+        : typeof i === 'number'
+          ? i
+          : -1;
+    if (targetIdx >= 0 && targetIdx < tickets.length) {
+      const target = tickets[targetIdx];
+      onUpdateTickets(tickets.filter((_: any, idx: number) => idx !== targetIdx));
+      showToast('Attraction Deleted');
+      purgeServicePhotosFromCloud(target, 'Attraction');
+    }
+  };
+
+  const handleRepairLegacyPhotos = async (silent = false) => {
+    if (repairingLegacyPhotos) return;
+    setRepairingLegacyPhotos(true);
+    try {
+      const res = await apiFetch('/api/cms-repair-photos', {
+        method: 'POST',
+        headers: getAdminAuthHeaders()
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.ok) {
+        const updated = data.updatedCollections || {};
+        if (Array.isArray(updated.packages)) onUpdatePackages(updated.packages);
+        if (Array.isArray(updated.tickets)) onUpdateTickets(updated.tickets);
+        if (Array.isArray(updated.hotels)) onUpdateHotels(updated.hotels);
+        if (Array.isArray(updated.transport)) onUpdateTransport(updated.transport);
+        if (!silent) {
+          showToast(
+            data.convertedCount > 0
+              ? `Optimized ${data.convertedCount} legacy photos and synced live catalog!`
+              : 'All catalog photos are already optimized.'
+          );
+        }
+      } else if (!silent) {
+        showToast('Could not optimize legacy photos right now.');
+      }
+    } catch {
+      if (!silent) showToast('Could not optimize legacy photos right now.');
+    } finally {
+      setRepairingLegacyPhotos(false);
+    }
+  };
+
+  useEffect(() => {
+    if (legacyPhotoCount > 0 && !autoRepairedPhotosRef.current) {
+      autoRepairedPhotosRef.current = true;
+      void handleRepairLegacyPhotos(true);
+    }
+  }, [legacyPhotoCount]);
+
+  // --- Guided Product Wizard & Quick Publish Helpers ---
+  const tabToServiceKind = (
+    tab: 'packages' | 'transport' | 'hotels' | 'attractions'
+  ): AdminServiceKind => (tab === 'attractions' ? 'tickets' : tab);
+
+  const serviceKindToTab = (
+    kind: AdminServiceKind
+  ): 'packages' | 'transport' | 'hotels' | 'attractions' =>
+    kind === 'tickets' ? 'attractions' : kind;
+
+  const openCreateWizard = (tab: 'packages' | 'transport' | 'hotels' | 'attractions') => {
+    setActiveTab(tab);
+    setWizardState({ mode: 'create', kind: tabToServiceKind(tab), sessionKey: Date.now() });
+  };
+
+  const openEditWizard = (kind: AdminServiceKind, item: any) => {
+    let clonedItem = item;
+    try {
+      clonedItem =
+        typeof structuredClone === 'function'
+          ? structuredClone(item)
+          : JSON.parse(JSON.stringify(item));
+    } catch (_e) {}
+    setWizardState({ mode: 'edit', kind, item: clonedItem, sessionKey: Date.now() });
+  };
+
+  const handleWizardSave = ({
+    kind,
+    item,
+    exitAfterSave
+  }: {
+    kind: AdminServiceKind;
+    item: any;
+    exitAfterSave: boolean;
+  }) => {
+    const upsert = (list: any[]) => {
+      const idx = list.findIndex((x: any) => x.id === item.id);
+      if (idx >= 0) return list.map((x: any, i: number) => (i === idx ? item : x));
+      return [...list, item];
+    };
+    if (kind === 'packages') onUpdatePackages(upsert(packages));
+    else if (kind === 'transport') onUpdateTransport(upsert(transport));
+    else if (kind === 'hotels') onUpdateHotels(upsert(hotels));
+    else onUpdateTickets(upsert(tickets));
+
+    setActiveTab(serviceKindToTab(kind));
+    const statusLabel = item.publishStatus === 'draft' ? 'Saved as Draft' : 'Published Live';
+    showToast(`${statusLabel}!`);
+    if (exitAfterSave) {
+      setWizardState(null);
+    } else {
+      setWizardState((prev) => ({
+        mode: 'edit',
+        kind,
+        item,
+        sessionKey: prev?.sessionKey || Date.now()
+      }));
+    }
+  };
+
+  const handleWizardDelete = (kind: AdminServiceKind, id: string) => {
+    if (kind === 'packages') handleDeletePackage(id);
+    else if (kind === 'transport') handleDeleteTransport(id);
+    else if (kind === 'hotels') handleDeleteHotel(id);
+    else handleDeleteTicket(id);
+    setWizardState(null);
+  };
+
+  const handleTogglePublishStatus = (kind: AdminServiceKind, item: any, origIdx: number) => {
+    const currentlyLive = isCatalogItemLive(item);
+    if (!currentlyLive) {
+      const startingPrice = getStartingCatalogPriceMyr(item, kind);
+      const hasVehPrice =
+        kind === 'transport' &&
+        (Number(item.car) > 0 || Number(item.mpv) > 0 || Number(item.van7) > 0 || Number(item.van13) > 0);
+      if (startingPrice <= 0 && !hasVehPrice) {
+        showToast('Set at least one price or option (> RM 0) before publishing live.');
+        openEditWizard(kind, item);
+        return;
+      }
+    }
+    const nextStatus = currentlyLive ? 'draft' : 'published';
+    const patch = (list: any[]) =>
+      list.map((entry: any, idx: number) =>
+        (item.id ? entry.id === item.id : idx === origIdx)
+          ? { ...entry, publishStatus: nextStatus, _updatedAt: Date.now() }
+          : entry
+      );
+    if (kind === 'packages') onUpdatePackages(patch(packages));
+    else if (kind === 'transport') onUpdateTransport(patch(transport));
+    else if (kind === 'hotels') onUpdateHotels(patch(hotels));
+    else onUpdateTickets(patch(tickets));
+    showToast(nextStatus === 'published' ? 'Published Live to Website!' : 'Moved to Draft (Hidden from Live Website)');
+  };
+
+  const matchesServiceTokens = (haystack: string, query: string): boolean => {
+    const trimmed = query.trim().toLowerCase();
+    if (!trimmed) return true;
+    const target = haystack.toLowerCase();
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    return tokens.every((tok) => target.includes(tok));
+  };
+
+  const countServicePhotos = (item: any): number => {
+    const cover = String(item?.image || item?.imageUrl || '').trim();
+    const gallery = Array.isArray(item?.mediaUrls) ? item.mediaUrls.filter(Boolean) : [];
+    return (cover ? 1 : 0) + gallery.length;
+  };
+
+  const countFirebasePhotosOnItem = (item: any): number => {
+    const urls = [
+      item?.image,
+      item?.imageUrl,
+      ...(Array.isArray(item?.mediaUrls) ? item.mediaUrls : [])
+    ].filter((u): u is string => typeof u === 'string' && u.trim().length > 0);
+    return urls.filter((u) => {
+      const k = classifyPhotoStorage(u);
+      return k === 'firebase-storage' || k === 'firestore-cms';
+    }).length;
+  };
+
+  const handleQuickAddService = (tab: 'packages' | 'transport' | 'hotels' | 'attractions') => {
+    openCreateWizard(tab);
+  };
+
+  const serviceCounts = {
+    packages: packages.length,
+    transport: transport.length,
+    hotels: hotels.length,
+    attractions: tickets.length
+  };
+
+  const getCrossCatalogMatches = (
+    currentTab: 'packages' | 'transport' | 'hotels' | 'attractions'
+  ): CrossCatalogMatch[] => {
+    if (serviceSearchQuery.trim().length < 2) return [];
+    const results: CrossCatalogMatch[] = [];
+    if (currentTab !== 'packages') {
+      const count = packages.filter((p: any) =>
+        matchesServiceTokens(
+          `${p.title || ''} ${p.destination || ''} ${p.description || ''} ${p.category || ''} ${
+            Array.isArray(p.tags) ? p.tags.join(' ') : p.tags || ''
+          }`,
+          serviceSearchQuery
+        )
+      ).length;
+      if (count > 0) results.push({ tabId: 'packages', label: 'Packages', count });
+    }
+    if (currentTab !== 'transport') {
+      const count = transport.filter((t: any) =>
+        matchesServiceTokens(
+          `${t.name || ''} ${t.importantInfo || ''} ${t.timings || ''} ${t.car ?? ''} ${t.mpv ?? ''} ${t.van7 ?? ''} ${t.van13 ?? ''}`,
+          serviceSearchQuery
+        )
+      ).length;
+      if (count > 0) results.push({ tabId: 'transport', label: 'Transport & Tours', count });
+    }
+    if (currentTab !== 'attractions') {
+      const count = tickets.filter((t: any) =>
+        matchesServiceTokens(
+          `${t.name || ''} ${t.info || ''} ${t.addInfo || ''} ${t.importantInfo || ''} ${
+            Array.isArray(t.ticketCategories) ? t.ticketCategories.map((c: any) => c.name).join(' ') : ''
+          }`,
+          serviceSearchQuery
+        )
+      ).length;
+      if (count > 0) results.push({ tabId: 'attractions', label: 'Attractions & Tickets', count });
+    }
+    if (currentTab !== 'hotels') {
+      const count = hotels.filter((h: any) =>
+        matchesServiceTokens(
+          `${h.name || ''} ${h.cat || h.category || ''} ${h.importantInfo || ''} ${
+            Array.isArray(h.roomCategories) ? h.roomCategories.map((r: any) => r.name).join(' ') : ''
+          }`,
+          serviceSearchQuery
+        )
+      ).length;
+      if (count > 0) results.push({ tabId: 'hotels', label: 'Hotels', count });
+    }
+    return results;
   };
 
   const handleSaveAgent = (e?: any) => {
@@ -1631,12 +1791,171 @@ export default function AdminPortal({
     }
   };
 
+  const newFlightInquiriesCount = (flightInquiries || []).filter(
+    (i: any) => i.status === 'NEW'
+  ).length;
+  const newVisaAppsCount = (visaApplications || []).filter(
+    (v: any) => v.status === 'NEW'
+  ).length;
+  const fallbackOpsCount = (bookings || []).filter(
+    (b: any) => b.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED'
+  ).length;
+
+  const isTabAuthorized = (tabId: string, permKeys?: string[]) => {
+    if (tabId === 'team_access') return true;
+    if (staffProfile.staffRole === 'super_admin') return true;
+    if (staffProfile.allowedTabs.length === 0) return true;
+    if (staffProfile.allowedTabs.includes(tabId)) return true;
+    if (permKeys && permKeys.some((k) => staffProfile.allowedTabs.includes(k))) return true;
+    return false;
+  };
+
+  type AdminSubTabDef = {
+    id: string;
+    label: string;
+    icon: any;
+    badge?: number;
+    permKeys?: string[];
+  };
+
+  type AdminNavGroupDef = {
+    id: string;
+    label: string;
+    description: string;
+    icon: any;
+    subTabs: AdminSubTabDef[];
+  };
+
+  const rawNavGroups: AdminNavGroupDef[] = [
+    {
+      id: 'bookings_support',
+      label: 'Bookings & Support',
+      description: 'Manage guest reservations, flight requests, and support center.',
+      icon: Calendar,
+      subTabs: [
+        { id: 'reservations', label: 'Reservations', icon: Calendar },
+        {
+          id: 'flight_inquiries',
+          label: 'Flight Inquiries',
+          icon: Plane,
+          badge: newFlightInquiriesCount
+        },
+        { id: 'help_center', label: 'Help Center', icon: LifeBuoy, permKeys: ['reservations', 'help_center'] }
+      ]
+    },
+    {
+      id: 'services_inventory',
+      label: 'Services & Inventory',
+      description: 'Create and manage packages, tickets, hotels, transfers, and daily slots.',
+      icon: PackageIcon,
+      subTabs: [
+        { id: 'packages', label: 'Packages', icon: PackageIcon },
+        { id: 'attractions', label: 'Tickets', icon: FileText },
+        { id: 'hotels', label: 'Hotels', icon: Building2 },
+        { id: 'transport', label: 'Transfers', icon: Globe },
+        { id: 'visa_desk', label: 'Visa Desk', icon: Stamp, badge: newVisaAppsCount },
+        { id: 'allotments', label: 'Slots', icon: MapPin }
+      ]
+    },
+    {
+      id: 'website_cms',
+      label: 'Website & Brand CMS',
+      description: 'Edit brand logo, hero media, living headings, service switches, site copy, reviews, and SEO.',
+      icon: Sparkles,
+      subTabs: [
+        { id: 'cms_logo_hero', label: 'Logo & Hero', icon: Crop, permKeys: ['settings'] },
+        { id: 'cms_highlights_media', label: 'Highlights & Media', icon: Globe, permKeys: ['settings'] },
+        { id: 'living_headings', label: 'Living Headings', icon: Flame, permKeys: ['settings', 'site_control'] },
+        { id: 'service_switches', label: 'Service Switches', icon: Sliders, permKeys: ['settings', 'site_control'] },
+        { id: 'site_control', label: 'Copy & Languages', icon: Sparkles, permKeys: ['settings', 'site_control'] },
+        {
+          id: 'reviews',
+          label: 'Customer Reviews',
+          icon: Star,
+          badge: pendingReviewsCount,
+          permKeys: ['settings', 'reviews', 'reservations']
+        },
+        { id: 'cms_seo', label: 'SEO & Keywords', icon: Globe, permKeys: ['settings'] }
+      ]
+    },
+    {
+      id: 'otas_suppliers',
+      label: 'OTAs & Suppliers',
+      description: 'Configure OTA marketplace portals, live GlobalTix APIs, and sync diagnostics.',
+      icon: Plug,
+      subTabs: [
+        {
+          id: 'cms_ota_marketplaces',
+          label: 'OTA Marketplaces',
+          icon: Globe,
+          permKeys: ['settings', 'supplier_api']
+        },
+        {
+          id: 'supplier_api',
+          label: 'Supplier API',
+          icon: Plug,
+          badge: fallbackOpsCount
+        },
+        { id: 'globaltix_sync_status', label: 'Sync Status', icon: Activity }
+      ]
+    },
+    {
+      id: 'finance_payments',
+      label: 'Finance, FX & Payments',
+      description: 'Track invoices, currency conversion buffers, card gateway settings, and B2B.',
+      icon: DollarSign,
+      subTabs: [
+        { id: 'accounts_invoices', label: 'Accounts & Invoices', icon: DollarSign },
+        { id: 'currency_fx', label: 'FX Buffer', icon: RefreshCw },
+        {
+          id: 'payment_gateway',
+          label: 'Cards & Sandbox',
+          icon: CreditCard,
+          permKeys: ['accounts_invoices', 'payment_gateway']
+        },
+        ...(FEATURES.B2B_AGENTS_ENABLED
+          ? [{ id: 'agents', label: 'B2B Agents', icon: Users }]
+          : [])
+      ]
+    },
+    {
+      id: 'comms_access',
+      label: 'Comms & Access',
+      description: 'Configure transactional email layouts, staff roles, and 2FA security.',
+      icon: Shield,
+      subTabs: [
+        { id: 'emails', label: 'Emails & Layouts', icon: Mail },
+        {
+          id: 'team_access',
+          label:
+            staffProfile.staffRole === 'super_admin'
+              ? 'Account Management'
+              : 'My Account & 2FA',
+          icon: Shield
+        }
+      ]
+    }
+  ];
+
+  const authorizedNavGroups = rawNavGroups
+    .map((group) => ({
+      ...group,
+      subTabs: group.subTabs.filter((sub) => isTabAuthorized(sub.id, sub.permKeys))
+    }))
+    .filter((group) => group.subTabs.length > 0);
+
+  const normalizedActiveTab = activeTab === 'settings' ? 'cms_logo_hero' : activeTab;
+
+  const activeNavGroup =
+    authorizedNavGroups.find((g) => g.subTabs.some((s) => s.id === normalizedActiveTab)) ||
+    authorizedNavGroups[0];
+
   return (
-    <div className="flex h-screen bg-zinc-100 overflow-hidden font-sans">
-      {/* Sidebar */}
-      <div className="w-72 bg-zinc-950 text-zinc-400 flex flex-col shrink-0">
-        <div className="p-6 border-b border-zinc-800 flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-zinc-900 border border-zinc-800 p-1 flex items-center justify-center shrink-0">
+    <div className="flex h-screen bg-slate-100 overflow-hidden font-sans">
+      {/* Sidebar: 6 Systematic Grouped Heads */}
+      <div className="w-72 bg-[#0D1B3E] text-slate-300 flex flex-col shrink-0 border-r border-slate-800/80">
+        <div className="p-5 border-b border-white/10 flex items-center gap-3">
+          <div className="w-11 h-11 rounded-xl bg-white/10 border border-white/15 p-1.5 flex items-center justify-center shrink-0">
             <img
               src={logoUrl && logoUrl !== 'https://iili.io/ChVw1zF.png' ? logoUrl : '/logo-transparent.svg'}
               onError={(e) => {
@@ -1649,89 +1968,223 @@ export default function AdminPortal({
               className="w-full h-full object-contain bg-transparent"
             />
           </div>
-          <div>
-            <div className="text-xl font-black text-white tracking-tighter leading-none">GFK ADMIN</div>
-            <div className="text-[10px] font-bold text-zinc-500 mt-1 uppercase tracking-widest truncate max-w-[165px]">
+          <div className="min-w-0">
+            <div className="text-lg font-extrabold text-white tracking-tight leading-none">
+              GFK Admin
+            </div>
+            <div className="text-[11px] font-medium text-blue-200/80 mt-1 truncate">
               {staffProfile.fullName} · {staffProfile.staffRole === 'super_admin' ? 'Super Admin' : staffProfile.staffRole}
             </div>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto p-4 space-y-1">
-          {[
-            { id: 'reservations', icon: Calendar, label: 'Reservations' },
-            { id: 'flight_inquiries', icon: Plane, label: `Flight Inquiries (${(flightInquiries || []).filter((i: any) => i.status === 'NEW').length})` },
-            { id: 'settings', icon: Crop, label: 'Logo Cropping & Homepage CMS' },
-            { id: 'packages', icon: PackageIcon, label: 'Malaysia Packages' },
-            { id: 'attractions', icon: FileText, label: 'Attraction Tickets' },
-            { id: 'hotels', icon: Building2, label: 'Hotel Contracts' },
-            { id: 'transport', icon: Globe, label: 'Transport Routes' },
-            { id: 'allotments', icon: MapPin, label: 'Allotment Slots' },
-            ...(FEATURES.B2B_AGENTS_ENABLED
-              ? [{ id: 'agents', icon: Users, label: 'B2B Agents' }]
-              : []),
-            { id: 'currency_fx', icon: RefreshCw, label: 'Currency & FX Buffer' },
-            { id: 'accounts_invoices', icon: DollarSign, label: 'Accounts & Invoices' },
-            {
-              id: 'supplier_api',
-              icon: Plug,
-              label:
-                (bookings || []).filter((b: any) => b.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED').length > 0
-                  ? `Supplier API Hub (${(bookings || []).filter((b: any) => b.supplierFulfillmentStatus === 'OPS_FALLBACK_REQUIRED').length})`
-                  : 'Supplier API Hub'
-            },
-            { id: 'globaltix_sync_status', icon: Activity, label: 'GlobalTix Sync Status' },
-            { id: 'emails', icon: Mail, label: 'Emails & Layouts' },
-            {
-              id: 'team_access',
-              icon: Shield,
-              label:
-                staffProfile.staffRole === 'super_admin'
-                  ? 'Account Management'
-                  : 'My Account & 2FA'
-            }
-          ]
-            .filter(
-              (t) =>
-                t.id === 'team_access' ||
-                staffProfile.staffRole === 'super_admin' ||
-                staffProfile.allowedTabs.length === 0 ||
-                staffProfile.allowedTabs.includes(t.id)
-            )
-            .map(t => (
-            <button
-              key={t.id}
-              onClick={() => setActiveTab(t.id)}
-              className={`w-full flex items-center px-4 py-3 rounded-xl text-sm font-bold transition-all ${activeTab === t.id ? 'bg-white text-zinc-900 shadow-md' : 'hover:bg-zinc-900 hover:text-white'}`}
-            >
-              <t.icon className={`w-4 h-4 mr-3 ${activeTab === t.id ? 'text-zinc-900' : 'text-zinc-500'}`} />
-              {t.label}
-            </button>
-          ))}
+
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-1.5">
+          {authorizedNavGroups.map((group) => {
+            const isGroupActive = activeNavGroup?.id === group.id;
+            const groupBadgeTotal = group.subTabs.reduce(
+              (acc, s) => acc + (s.badge || 0),
+              0
+            );
+            const GroupIcon = group.icon;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                onClick={() => {
+                  if (!isGroupActive && group.subTabs.length > 0) {
+                    setActiveTab(group.subTabs[0].id);
+                  }
+                }}
+                className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-3 rounded-xl text-left transition-all cursor-pointer ${
+                  isGroupActive
+                    ? 'bg-[#0066FF] text-white shadow-md shadow-blue-950/30'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <GroupIcon
+                    className={`w-4 h-4 shrink-0 ${
+                      isGroupActive ? 'text-white' : 'text-blue-300/80'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-bold leading-snug truncate">
+                      {group.label}
+                    </div>
+                    <div
+                      className={`text-[10.5px] truncate mt-0.5 ${
+                        isGroupActive ? 'text-blue-100' : 'text-slate-400'
+                      }`}
+                    >
+                      {group.subTabs.map((s) => s.label).join(' · ')}
+                    </div>
+                  </div>
+                </div>
+                {groupBadgeTotal > 0 && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold tabular-nums shrink-0 ${
+                      isGroupActive
+                        ? 'bg-white text-[#0066FF]'
+                        : 'bg-amber-400 text-slate-950'
+                    }`}
+                  >
+                    {groupBadgeTotal}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
-        <div className="p-4 border-t border-zinc-800 space-y-2">
+
+        <div className="p-4 border-t border-white/10 space-y-2">
           {onAdminLogout && (
             <button
               type="button"
               onClick={onAdminLogout}
-              className="w-full py-2.5 bg-red-600/20 border border-red-500/40 text-red-300 rounded-xl font-bold hover:bg-red-600/30 text-sm flex items-center justify-center gap-2 transition-colors"
+              className="w-full py-2.5 bg-rose-500/15 border border-rose-400/30 text-rose-200 rounded-xl font-bold hover:bg-rose-500/25 text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
-              <Lock className="w-4 h-4" />
+              <Lock className="w-3.5 h-3.5" />
               Lock Admin Portal
             </button>
           )}
-          <button onClick={() => window.location.href = '/'} className="w-full py-3 bg-zinc-800 text-white rounded-xl font-bold hover:bg-zinc-700 text-sm">Exit Admin</button>
+          <button
+            type="button"
+            onClick={() => (window.location.href = '/')}
+            className="w-full py-2.5 bg-white/10 text-white rounded-xl font-bold hover:bg-white/20 text-xs transition-colors cursor-pointer"
+          >
+            View Live Website
+          </button>
         </div>
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto relative bg-zinc-50">
-        <div className="p-8 lg:p-12 max-w-7xl mx-auto">
-          {/* Header */}
-          <div className="mb-8">
-            <h1 className="text-3xl font-black text-zinc-950 tracking-tight">System Dashboard</h1>
-            <p className="text-sm font-bold text-zinc-500 mt-2">Manage inventory, bookings, and system settings.</p>
-          </div>
+      <div className="flex-1 overflow-y-auto relative bg-[#F8FAFC]">
+        <div className="p-6 lg:p-10 max-w-7xl mx-auto">
+          {/* Grouped Workspace Header & Inner Horizontal Sub-Tabs */}
+          {activeNavGroup && (
+            <div className="mb-7 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                <div>
+                  <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0D1B3E] tracking-tight">
+                    {activeNavGroup.label}
+                  </h1>
+                  <p className="text-xs sm:text-sm font-medium text-slate-500 mt-1">
+                    {activeNavGroup.description}
+                  </p>
+                </div>
+              </div>
 
+              <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-white border border-slate-200/90 rounded-2xl shadow-xs">
+                {activeNavGroup.subTabs.map((sub) => {
+                  const isSubActive = normalizedActiveTab === sub.id;
+                  const SubIcon = sub.icon;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setActiveTab(sub.id)}
+                      className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all cursor-pointer ${
+                        isSubActive
+                          ? 'bg-[#0066FF] text-white shadow-sm'
+                          : 'text-slate-600 hover:text-[#0D1B3E] hover:bg-slate-100'
+                      }`}
+                    >
+                      <SubIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{sub.label}</span>
+                      {sub.badge && sub.badge > 0 ? (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums ${
+                            isSubActive
+                              ? 'bg-white text-[#0066FF]'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {sub.badge}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+
+      {/* --- SITE COPY, LIVING HEADINGS, SERVICE SWITCHES & LOADER TABS --- */}
+      {(activeTab === 'site_control' ||
+        activeTab === 'living_headings' ||
+        activeTab === 'service_switches') && (() => {
+        const currentGlobal = (settings || []).find((s: any) => s.id === 'global') || { id: 'global' };
+        const handleSaveSingleGlobal = (nextGlobal: any) => {
+          const list = Array.isArray(settings) ? settings : [];
+          const hasGlobal = list.some((s: any) => s.id === 'global');
+          const nextList = hasGlobal
+            ? list.map((s: any) => (s.id === 'global' ? { ...s, ...nextGlobal, id: 'global' } : s))
+            : [...list, { ...nextGlobal, id: 'global' }];
+          onUpdateSettings(nextList);
+        };
+        const subMode =
+          activeTab === 'living_headings'
+            ? 'headings'
+            : activeTab === 'service_switches'
+              ? 'services'
+              : 'loader';
+        return (
+          <AdminSiteControlPanel
+            key={activeTab}
+            initialSubTab={subMode}
+            settings={currentGlobal}
+            onUpdateSettings={handleSaveSingleGlobal}
+            showToast={showToast}
+          />
+        );
+      })()}
+
+      {/* --- VISA DESK & APPLICATIONS TAB --- */}
+      {activeTab === 'visa_desk' && (
+        <AdminVisaDeskPanel
+          visas={visas || []}
+          setVisas={setVisas || (() => {})}
+          visaApplications={visaApplications || []}
+          setVisaApplications={setVisaApplications || (() => {})}
+          showToast={showToast}
+          onOpenServiceSwitches={() => setActiveTab('service_switches')}
+        />
+      )}
+
+      {/* --- HELP CENTER & SUPPORT TICKETS TAB --- */}
+      {activeTab === 'help_center' && (() => {
+        const currentGlobal = (settings || []).find((s: any) => s.id === 'global') || { id: 'global' };
+        const handleSaveSingleGlobal = (nextGlobal: any) => {
+          const list = Array.isArray(settings) ? settings : [];
+          const hasGlobal = list.some((s: any) => s.id === 'global');
+          const nextList = hasGlobal
+            ? list.map((s: any) => (s.id === 'global' ? { ...s, ...nextGlobal, id: 'global' } : s))
+            : [...list, { ...nextGlobal, id: 'global' }];
+          onUpdateSettings(nextList);
+        };
+        return (
+          <AdminHelpCenterPanel
+            settings={currentGlobal}
+            onUpdateSettings={handleSaveSingleGlobal}
+            showToast={showToast}
+          />
+        );
+      })()}
+
+      {/* --- CUSTOMER REVIEWS MODERATION TAB --- */}
+      {activeTab === 'reviews' && (
+        <AdminReviewsPanel
+          packages={packages || []}
+          tickets={tickets || []}
+          hotels={hotels || []}
+          transport={transport || []}
+          bookings={bookings || []}
+          adminEmail={staffProfile?.email || staffProfile?.fullName || 'Admin'}
+          showToast={showToast}
+          onPendingCountChange={setPendingReviewsCount}
+        />
+      )}
 
       {/* --- SUPPLIER API HUB TAB --- */}
       {activeTab === 'supplier_api' && (
@@ -1991,366 +2444,1155 @@ export default function AdminPortal({
       })()}
 
       {/* --- PACKAGES TAB --- */}
-      {activeTab === 'packages' && (
-        <div className="space-y-6 animate-fade-in">
-          <div className="flex justify-between items-center bg-zinc-50 px-6 py-4 rounded-3xl border border-zinc-150">
-            <div>
-              <h2 className="text-xl font-black text-zinc-950">Packages</h2>
-              <p className="text-xs font-bold text-zinc-400 mt-0.5">Manage tour packages, cover images &amp; multi-photo galleries</p>
-            </div>
-          </div>
-          <div className="bg-white rounded-3xl border border-zinc-250 p-6">
-            <div className="space-y-4">
-              {packages.map((p: any, i: number) => {
-                const thumbSrc = resolveCatalogPhoto(p.image || p.imageUrl, IMAGE_MAP, 'kl');
-                const extraPhotos = Array.isArray(p.mediaUrls) ? p.mediaUrls.filter(Boolean) : [];
-                const extraCount = extraPhotos.length;
-                return (
-                <div key={i} className="flex flex-wrap items-center justify-between gap-3 p-4 border border-zinc-100 rounded-xl">
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="flex items-center gap-1 shrink-0">
-                      <img
-                        src={thumbSrc}
-                        alt={p.title}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => { (e.target as HTMLImageElement).src = IMAGE_MAP.kl; }}
-                        className="w-16 h-12 rounded-xl object-cover bg-zinc-100 border border-zinc-200 shrink-0"
-                      />
-                      {extraPhotos.slice(0, 2).map((u: string, pIdx: number) => (
-                        <img
-                          key={pIdx}
-                          src={resolveCatalogPhoto(u, IMAGE_MAP, 'kl')}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                          className="hidden sm:block w-10 h-12 rounded-lg object-cover bg-zinc-100 border border-zinc-200 shrink-0"
-                        />
-                      ))}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-zinc-900 flex items-center gap-2 flex-wrap">
-                        <span className="truncate">{p.title}</span>
-                        {p.trending && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
-                            <Flame className="w-3 h-3" /> Trending
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-zinc-500 flex items-center gap-2 flex-wrap mt-0.5">
-                        <span>{p.destination} • {p.duration_days || p.days || 1} Days • RM {p.base_price}</span>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md tabular-nums">
-                          <Camera className="w-3 h-3" /> {1 + extraCount} {1 + extraCount === 1 ? 'photo' : 'photos'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
+      {activeTab === 'packages' && (() => {
+        const distinctDestinations: string[] = Array.from(
+          new Set<string>(
+            packages
+              .map((p: any) => String(p.destination || '').trim())
+              .filter(Boolean)
+          )
+        ).sort((a, b) => a.localeCompare(b));
+
+        const filteredPackages = packages
+          .map((item: any, origIdx: number) => ({ item, origIdx }))
+          .filter(({ item: p }) => {
+            const haystack = `${p.title || ''} ${p.destination || ''} ${p.description || ''} ${
+              p.category || ''
+            } ${Array.isArray(p.tags) ? p.tags.join(' ') : p.tags || ''} ${p.base_price ?? ''}`;
+            if (!matchesServiceTokens(haystack, serviceSearchQuery)) return false;
+            if (pkgDestFilter !== 'all' && String(p.destination || '').trim() !== pkgDestFilter) {
+              return false;
+            }
+            if (pkgStatusFilter === 'published' && !isCatalogItemLive(p)) return false;
+            if (pkgStatusFilter === 'draft' && isCatalogItemLive(p)) return false;
+            if (pkgStatusFilter === 'trending' && !p.trending) return false;
+            if (pkgStatusFilter === 'verify' && !p.requiresAvailabilityCheck) return false;
+            if (pkgStatusFilter === 'has-gallery' && countServicePhotos(p) < 2) return false;
+            if (pkgStatusFilter === 'needs-photos' && countServicePhotos(p) >= 2) return false;
+            if (pkgStatusFilter === 'firebase' && countFirebasePhotosOnItem(p) === 0) return false;
+            return true;
+          })
+          .sort((a, b) => {
+            if (pkgSort === 'name-asc') return String(a.item.title || '').localeCompare(String(b.item.title || ''));
+            if (pkgSort === 'price-asc') return getStartingCatalogPriceMyr(a.item, 'packages') - getStartingCatalogPriceMyr(b.item, 'packages');
+            if (pkgSort === 'price-desc') return getStartingCatalogPriceMyr(b.item, 'packages') - getStartingCatalogPriceMyr(a.item, 'packages');
+            if (pkgSort === 'days-desc') return (Number(b.item.duration_days || b.item.days) || 0) - (Number(a.item.duration_days || a.item.days) || 0);
+            if (pkgSort === 'photos-desc') return countServicePhotos(b.item) - countServicePhotos(a.item);
+            return a.origIdx - b.origIdx;
+          });
+
+        const hasActivePkgFilters =
+          serviceSearchQuery.trim().length > 0 ||
+          pkgDestFilter !== 'all' ||
+          pkgStatusFilter !== 'all' ||
+          pkgSort !== 'default';
+
+        return (
+          <div className="space-y-4 animate-fade-in">
+            {legacyPhotoCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs">
+                <div className="flex items-center gap-2.5 text-amber-950 font-bold">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    {legacyPhotoCount} oversized inline catalog photos detected. Optimize them now so all new products sync smoothly to the live website.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={repairingLegacyPhotos}
+                  onClick={() => handleRepairLegacyPhotos(false)}
+                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${repairingLegacyPhotos ? 'animate-spin' : ''}`} />
+                  {repairingLegacyPhotos ? 'Optimizing...' : 'Optimize & Sync Photos'}
+                </button>
+              </div>
+            )}
+            <AdminServiceCatalogToolbar
+              activeServiceTab="packages"
+              title="Packages"
+              subtitle="Guided product creator, multi-tier option pricing, Draft/Live publishing, and Firebase photo galleries"
+              totalCount={packages.length}
+              filteredCount={filteredPackages.length}
+              searchQuery={serviceSearchQuery}
+              onSearchChange={setServiceSearchQuery}
+              searchPlaceholder="Search packages by title, destination, tags, days, or price (e.g. Langkawi 4 days)..."
+              filters={[
+                {
+                  id: 'pkg-dest',
+                  label: 'Destination',
+                  value: pkgDestFilter,
+                  onChange: setPkgDestFilter,
+                  options: [
+                    { value: 'all', label: 'All Destinations' },
+                    ...distinctDestinations.map((d) => ({ value: d, label: d }))
+                  ]
+                },
+                {
+                  id: 'pkg-status',
+                  label: 'Visibility & Photos',
+                  value: pkgStatusFilter,
+                  onChange: setPkgStatusFilter,
+                  options: [
+                    { value: 'all', label: 'All Statuses' },
+                    { value: 'published', label: 'Published Live Only' },
+                    { value: 'draft', label: 'Drafts (Hidden)' },
+                    { value: 'trending', label: 'Trending Only' },
+                    { value: 'verify', label: 'Requires Availability Check' },
+                    { value: 'has-gallery', label: 'Multi-Photo Gallery (2+)' },
+                    { value: 'needs-photos', label: 'Needs More Photos (0–1)' },
+                    { value: 'firebase', label: 'Has Firebase Uploads' }
+                  ]
+                }
+              ]}
+              sortValue={pkgSort}
+              onSortChange={setPkgSort}
+              sortOptions={[
+                { value: 'default', label: 'Sort: Catalog Order' },
+                { value: 'name-asc', label: 'Sort: Name (A–Z)' },
+                { value: 'price-asc', label: 'Sort: Price (Low → High)' },
+                { value: 'price-desc', label: 'Sort: Price (High → Low)' },
+                { value: 'days-desc', label: 'Sort: Longest Duration' },
+                { value: 'photos-desc', label: 'Sort: Most Photos' }
+              ]}
+              hasActiveFilters={hasActivePkgFilters}
+              onResetFilters={() => {
+                setServiceSearchQuery('');
+                setPkgDestFilter('all');
+                setPkgStatusFilter('all');
+                setPkgSort('default');
+              }}
+              addButtonLabel="Create New Package"
+              onAddPrimary={() => openCreateWizard('packages')}
+              onSwitchServiceTab={(tab) => setActiveTab(tab)}
+              onQuickAddService={handleQuickAddService}
+              serviceCounts={serviceCounts}
+              crossMatches={getCrossCatalogMatches('packages')}
+            />
+
+            <div className="bg-white rounded-3xl border border-zinc-200 p-4 sm:p-6">
+              {filteredPackages.length === 0 ? (
+                <div className="py-12 px-4 text-center border border-dashed border-zinc-200 rounded-2xl bg-zinc-50/70 space-y-3">
+                  <p className="text-sm font-extrabold text-zinc-800">
+                    No packages match your search or filters
+                  </p>
+                  <p className="text-xs text-zinc-500">
+                    Try clearing a filter, switching to a matching service tab above, or create a new package.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {hasActivePkgFilters && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setServiceSearchQuery('');
+                          setPkgDestFilter('all');
+                          setPkgStatusFilter('all');
+                          setPkgSort('default');
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-white border border-zinc-300 hover:bg-zinc-100 text-xs font-extrabold text-zinc-800 cursor-pointer"
+                      >
+                        Reset Search &amp; Filters
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        const updated = packages.map((item: any, idx: number) => idx === i ? { ...item, trending: !item.trending } : item);
-                        onUpdatePackages(updated);
-                        showToast(!p.trending ? 'Marked as Trending Package' : 'Removed from Trending');
-                      }}
-                      className={`px-3 py-1 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                        p.trending ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-100 text-zinc-600 hover:bg-amber-100'
-                      }`}
+                      onClick={() => openCreateWizard('packages')}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-xs font-extrabold text-white cursor-pointer"
                     >
-                      <Flame className="w-3.5 h-3.5" />
-                      <span>{p.trending ? 'Trending On' : 'Set Trending'}</span>
+                      + Create New Package
                     </button>
-                    <button onClick={() => { setEditingPkgIdx(i); setPkgTitle(p.title); setPkgDesc(p.description); setPkgDest(p.destination); setPkgDays(p.duration_days || p.days || 1); setPkgImg(p.image || p.imageUrl || ''); setPkgVideoUrl(p.videoUrl || ''); setPkgMediaUrls(toUrlArray(p.mediaUrls)); setPkgCategory(p.category || 'Packages'); setPkgTags(Array.isArray(p.tags) ? p.tags.join(', ') : (p.tags || '')); setPkgNet(p.net_price || p.pricing?.net || 0); setPkgPub(p.base_price || p.pricing?.published || 0); setPkgChild(p.childPolicy || ''); setPkgImportant(p.importantInfo || p.importantNotes || ''); setPkgTC(p.termsAndConditions || ''); setPkgInst(p.instructions || ''); setPkgTiming(p.timings || p.timing || ''); setPkgItinerary(p.itinerary || []); setPkgRating(p.rating || 5); setPkgTrending(Boolean(p.trending)); setPkgReqCheck(Boolean(p.requiresAvailabilityCheck)); }} className="px-3 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs inline-flex items-center gap-1 cursor-pointer">
-                      <Camera className="w-3.5 h-3.5" /> Edit &amp; Photos
-                    </button>
-                    <button onClick={() => handleDeletePackage(i)} className="text-red-500 hover:text-red-700 font-bold text-sm cursor-pointer">Delete</button>
                   </div>
                 </div>
-                );
-              })}
-              <div className="p-4 border border-zinc-200 border-dashed rounded-xl text-center bg-zinc-50">
-                <button onClick={() => { setEditingPkgIdx(-1); setPkgTitle(''); setPkgDesc(''); setPkgDest(''); setPkgDays(3); setPkgImg(''); setPkgVideoUrl(''); setPkgMediaUrls([]); setPkgCategory('Packages'); setPkgTags('Luxury, Malaysia'); setPkgNet(0); setPkgPub(0); setPkgChild(''); setPkgImportant(''); setPkgTC(''); setPkgInst(''); setPkgTiming(''); setPkgItinerary([]); setPkgRating(5); setPkgTrending(false); setPkgReqCheck(false); }} className="text-sm font-bold text-zinc-900 hover:text-rose-600 cursor-pointer">+ Add Malaysia Package</button>
-              </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredPackages.map(({ item: p, origIdx }) => {
+                    const coverRaw = p.image || p.imageUrl;
+                    const thumbSrc = resolveCatalogPhoto(coverRaw, IMAGE_MAP, 'kl');
+                    const thumbPos = parsePhotoPosition(coverRaw).objectPosition;
+                    const extraPhotos = Array.isArray(p.mediaUrls) ? p.mediaUrls.filter(Boolean) : [];
+                    const totalPhotos = countServicePhotos(p);
+                    const fbCount = countFirebasePhotosOnItem(p);
+                    const isLive = isCatalogItemLive(p);
+                    const optsCount = getServiceOptionsList(p, 'packages').length;
+                    const startPrice = getStartingCatalogPriceMyr(p, 'packages');
+                    return (
+                      <div key={p.id || origIdx} className="flex flex-wrap items-center justify-between gap-3 p-4 border border-zinc-100 hover:border-zinc-200 rounded-2xl transition-colors">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="flex items-center gap-1 shrink-0">
+                            <img
+                              key={`${p.id || origIdx}-cover-${thumbSrc}`}
+                              src={thumbSrc}
+                              alt={p.title}
+                              referrerPolicy="no-referrer"
+                              style={{ objectPosition: thumbPos }}
+                              onError={(e) => { (e.target as HTMLImageElement).src = IMAGE_MAP.kl; }}
+                              className="w-16 h-12 rounded-xl object-cover bg-zinc-100 border border-zinc-200 shrink-0"
+                            />
+                            {extraPhotos.slice(0, 2).map((u: string, pIdx: number) => (
+                              <img
+                                key={`${p.id || origIdx}-extra-${pIdx}-${u}`}
+                                src={resolveCatalogPhoto(u, IMAGE_MAP, 'kl')}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: parsePhotoPosition(u).objectPosition }}
+                                className="hidden sm:block w-10 h-12 rounded-lg object-cover bg-zinc-100 border border-zinc-200 shrink-0"
+                              />
+                            ))}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-zinc-900 flex items-center gap-2 flex-wrap">
+                              <span className="truncate">{p.title}</span>
+                              {isLive ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-extrabold">
+                                  <CheckCircle className="w-3 h-3" /> Published Live
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-200 text-zinc-800 text-[10px] font-extrabold">
+                                  Draft (Hidden)
+                                </span>
+                              )}
+                              {p.trending && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                  <Flame className="w-3 h-3" /> Trending
+                                </span>
+                              )}
+                              {optsCount > 0 && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-extrabold tabular-nums">
+                                  {optsCount} {optsCount === 1 ? 'Option' : 'Options'}
+                                </span>
+                              )}
+                              {fbCount > 0 && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold tabular-nums">
+                                  {fbCount} Firebase
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-zinc-500 flex items-center gap-2 flex-wrap mt-0.5">
+                              <span>{p.destination || 'Malaysia'} • {p.duration_days || p.days || 1} Days • {startPrice > 0 ? `From RM ${startPrice}` : 'Set Price'}</span>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md tabular-nums">
+                                <Camera className="w-3 h-3" /> {totalPhotos} {totalPhotos === 1 ? 'photo' : 'photos'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePublishStatus('packages', p, origIdx)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              isLive ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200' : 'bg-zinc-900 text-white hover:bg-zinc-800'
+                            }`}
+                          >
+                            {isLive ? 'Move to Draft' : 'Publish Live'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updated = packages.map((item: any, idx: number) => idx === origIdx ? { ...item, trending: !item.trending, _updatedAt: Date.now() } : item);
+                              onUpdatePackages(updated);
+                              showToast(!p.trending ? 'Marked as Trending Package' : 'Removed from Trending');
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              p.trending ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-100 text-zinc-600 hover:bg-amber-100'
+                            }`}
+                          >
+                            <Flame className="w-3.5 h-3.5" />
+                            <span>{p.trending ? 'Trending On' : 'Set Trending'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditWizard('packages', p)}
+                            className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit className="w-3.5 h-3.5" /> Edit &amp; Options
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePackage(p.id || origIdx)}
+                            className="px-2.5 py-1.5 rounded-lg text-red-600 hover:bg-red-50 font-bold text-xs cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* --- TRANSPORT & TOURS TAB --- */}
-      {activeTab === 'transport' && (
-        <div className="space-y-6 animate-fade-in">
-          <div className="flex justify-between items-center bg-zinc-50 px-6 py-4 rounded-3xl border border-zinc-150">
-            <div>
-              <h2 className="text-xl font-black text-zinc-950">Tours &amp; Transport Routes</h2>
-              <p className="text-xs font-bold text-zinc-400 mt-0.5">Manage transfer &amp; tour services, cover photos, and photo galleries</p>
-            </div>
-          </div>
-          <div className="bg-white rounded-3xl border border-zinc-250 p-6">
-             <div className="space-y-4">
-              <div className="p-4 border border-zinc-200 border-dashed rounded-xl text-center bg-zinc-50">
-                <button onClick={() => { setEditingTrIdx(-1); setTrName(''); setTrCar(0); setTrMpv(0); setTrVan7(0); setTrVan13(0); setTrChild(''); setTrImage(''); setTrMediaUrls([]); setTrImportant(''); setTrTC(''); setTrInst(''); setTrTiming(''); setTrTrending(false); setTrReqCheck(false); }} className="text-sm font-bold text-zinc-900 hover:text-rose-600 cursor-pointer">+ Add Tour / Transport Route</button>
+      {activeTab === 'transport' && (() => {
+        const matchTransportRegion = (name: string, area: string): boolean => {
+          if (area === 'all') return true;
+          const lower = name.toLowerCase();
+          if (area === 'airport') return /klia|airport|subang|transfer|arrival|departure/.test(lower);
+          if (area === 'genting') return /genting|batu cave|highland/.test(lower);
+          if (area === 'kl') return /kuala lumpur|\bkl\b|city tour|putrajaya|sunway|petronas/.test(lower);
+          if (area === 'melaka') return /melaka|malacca/.test(lower);
+          if (area === 'cameron') return /cameron/.test(lower);
+          if (area === 'penang') return /penang|ipoh/.test(lower);
+          if (area === 'langkawi') return /langkawi/.test(lower);
+          if (area === 'singapore') return /singapore|johor|\bjb\b|legoland/.test(lower);
+          return !/klia|airport|subang|genting|batu cave|kuala lumpur|\bkl\b|putrajaya|sunway|melaka|malacca|cameron|penang|ipoh|langkawi|singapore|johor|legoland/.test(lower);
+        };
+
+        const filteredTransport = transport
+          .map((item: any, origIdx: number) => ({ item, origIdx }))
+          .filter(({ item: t }) => {
+            const haystack = `${t.name || ''} ${t.importantInfo || ''} ${t.timings || ''} ${
+              t.car ?? ''
+            } ${t.mpv ?? ''} ${t.van7 ?? ''} ${t.van13 ?? ''}`;
+            if (!matchesServiceTokens(haystack, serviceSearchQuery)) return false;
+            if (!matchTransportRegion(String(t.name || ''), trAreaFilter)) return false;
+            if (trStatusFilter === 'published' && !isCatalogItemLive(t)) return false;
+            if (trStatusFilter === 'draft' && isCatalogItemLive(t)) return false;
+            if (trStatusFilter === 'trending' && !t.trending) return false;
+            if (trStatusFilter === 'verify' && !t.requiresAvailabilityCheck) return false;
+            if (trStatusFilter === 'has-gallery' && countServicePhotos(t) < 2) return false;
+            if (trStatusFilter === 'needs-photos' && countServicePhotos(t) >= 2) return false;
+            if (trStatusFilter === 'firebase' && countFirebasePhotosOnItem(t) === 0) return false;
+            return true;
+          })
+          .sort((a, b) => {
+            if (trSort === 'name-asc') return String(a.item.name || '').localeCompare(String(b.item.name || ''));
+            if (trSort === 'price-asc') return getStartingCatalogPriceMyr(a.item, 'transport') - getStartingCatalogPriceMyr(b.item, 'transport');
+            if (trSort === 'price-desc') return getStartingCatalogPriceMyr(b.item, 'transport') - getStartingCatalogPriceMyr(a.item, 'transport');
+            if (trSort === 'photos-desc') return countServicePhotos(b.item) - countServicePhotos(a.item);
+            return a.origIdx - b.origIdx;
+          });
+
+        const hasActiveTrFilters =
+          serviceSearchQuery.trim().length > 0 ||
+          trAreaFilter !== 'all' ||
+          trStatusFilter !== 'all' ||
+          trSort !== 'default';
+
+        return (
+          <div className="space-y-4 animate-fade-in">
+            {legacyPhotoCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs">
+                <div className="flex items-center gap-2.5 text-amber-950 font-bold">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    {legacyPhotoCount} oversized inline catalog photos detected. Optimize them now so all new products sync smoothly to the live website.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={repairingLegacyPhotos}
+                  onClick={() => handleRepairLegacyPhotos(false)}
+                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${repairingLegacyPhotos ? 'animate-spin' : ''}`} />
+                  {repairingLegacyPhotos ? 'Optimizing...' : 'Optimize & Sync Photos'}
+                </button>
               </div>
-              {transport.map((t: any, i: number) => {
-                const thumbSrc = resolveCatalogPhoto(t.image || t.imageUrl, IMAGE_MAP, 'transfer');
-                const extraPhotos = Array.isArray(t.mediaUrls) ? t.mediaUrls.filter(Boolean) : [];
-                const extraCount = extraPhotos.length;
-                return (
-                <div key={i} className="flex flex-wrap items-center justify-between gap-3 p-4 border border-zinc-100 rounded-xl">
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="flex items-center gap-1 shrink-0">
-                      <img
-                        src={thumbSrc}
-                        alt={t.name}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => { (e.target as HTMLImageElement).src = IMAGE_MAP.transfer; }}
-                        className="w-16 h-12 rounded-xl object-cover bg-zinc-100 border border-zinc-200 shrink-0"
-                      />
-                      {extraPhotos.slice(0, 2).map((u: string, pIdx: number) => (
-                        <img
-                          key={pIdx}
-                          src={resolveCatalogPhoto(u, IMAGE_MAP, 'transfer')}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                          className="hidden sm:block w-10 h-12 rounded-lg object-cover bg-zinc-100 border border-zinc-200 shrink-0"
-                        />
-                      ))}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-zinc-900 flex items-center gap-2 flex-wrap">
-                        <span className="truncate">{t.name}</span>
-                        {t.trending && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
-                            <Flame className="w-3 h-3" /> Trending
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-zinc-500 flex items-center gap-2 flex-wrap mt-0.5">
-                        <span>Car: RM {t.car} · MPV: RM {t.mpv} · Van7: RM {t.van7} · Van13: RM {t.van13}</span>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md tabular-nums">
-                          <Camera className="w-3 h-3" /> {1 + extraCount} {1 + extraCount === 1 ? 'photo' : 'photos'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
+            )}
+            <AdminServiceCatalogToolbar
+              activeServiceTab="transport"
+              title="Tours & Transport Routes"
+              subtitle="Guided product creator, custom vehicle options, Draft/Live publishing, and Firebase photo galleries"
+              totalCount={transport.length}
+              filteredCount={filteredTransport.length}
+              searchQuery={serviceSearchQuery}
+              onSearchChange={setServiceSearchQuery}
+              searchPlaceholder="Search routes by pickup/drop-off, destination, or rate (e.g. KLIA, Genting, Melaka, City Tour)..."
+              filters={[
+                {
+                  id: 'tr-area',
+                  label: 'Route Region',
+                  value: trAreaFilter,
+                  onChange: setTrAreaFilter,
+                  options: [
+                    { value: 'all', label: 'All Regions & Routes' },
+                    { value: 'airport', label: 'Airport / KLIA Transfers' },
+                    { value: 'kl', label: 'KL / Putrajaya / Sunway' },
+                    { value: 'genting', label: 'Genting Highlands & Batu Caves' },
+                    { value: 'melaka', label: 'Melaka Day Tours' },
+                    { value: 'cameron', label: 'Cameron Highlands' },
+                    { value: 'penang', label: 'Penang & Ipoh' },
+                    { value: 'langkawi', label: 'Langkawi' },
+                    { value: 'singapore', label: 'Singapore / Johor / Legoland' },
+                    { value: 'other', label: 'Other Routes' }
+                  ]
+                },
+                {
+                  id: 'tr-status',
+                  label: 'Visibility & Photos',
+                  value: trStatusFilter,
+                  onChange: setTrStatusFilter,
+                  options: [
+                    { value: 'all', label: 'All Statuses' },
+                    { value: 'published', label: 'Published Live Only' },
+                    { value: 'draft', label: 'Drafts (Hidden)' },
+                    { value: 'trending', label: 'Trending Only' },
+                    { value: 'verify', label: 'Requires Availability Check' },
+                    { value: 'has-gallery', label: 'Multi-Photo Gallery (2+)' },
+                    { value: 'needs-photos', label: 'Needs More Photos (0–1)' },
+                    { value: 'firebase', label: 'Has Firebase Uploads' }
+                  ]
+                }
+              ]}
+              sortValue={trSort}
+              onSortChange={setTrSort}
+              sortOptions={[
+                { value: 'default', label: 'Sort: Catalog Order' },
+                { value: 'name-asc', label: 'Sort: Route Name (A–Z)' },
+                { value: 'price-asc', label: 'Sort: Rate (Low → High)' },
+                { value: 'price-desc', label: 'Sort: Rate (High → Low)' },
+                { value: 'photos-desc', label: 'Sort: Most Photos' }
+              ]}
+              hasActiveFilters={hasActiveTrFilters}
+              onResetFilters={() => {
+                setServiceSearchQuery('');
+                setTrAreaFilter('all');
+                setTrStatusFilter('all');
+                setTrSort('default');
+              }}
+              addButtonLabel="Create New Route / Tour"
+              onAddPrimary={() => openCreateWizard('transport')}
+              onSwitchServiceTab={(tab) => setActiveTab(tab)}
+              onQuickAddService={handleQuickAddService}
+              serviceCounts={serviceCounts}
+              crossMatches={getCrossCatalogMatches('transport')}
+            />
+
+            <div className="bg-white rounded-3xl border border-zinc-200 p-4 sm:p-6">
+              {filteredTransport.length === 0 ? (
+                <div className="py-12 px-4 text-center border border-dashed border-zinc-200 rounded-2xl bg-zinc-50/70 space-y-3">
+                  <p className="text-sm font-extrabold text-zinc-800">
+                    No transport routes match your search or filters
+                  </p>
+                  <p className="text-xs text-zinc-500">
+                    Clear your filters or create a new private transfer / tour route directly.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {hasActiveTrFilters && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setServiceSearchQuery('');
+                          setTrAreaFilter('all');
+                          setTrStatusFilter('all');
+                          setTrSort('default');
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-white border border-zinc-300 hover:bg-zinc-100 text-xs font-extrabold text-zinc-800 cursor-pointer"
+                      >
+                        Reset Search &amp; Filters
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        const updated = transport.map((item: any, idx: number) => idx === i ? { ...item, trending: !item.trending } : item);
-                        onUpdateTransport(updated);
-                        showToast(!t.trending ? 'Marked as Trending Transfer' : 'Removed from Trending');
-                      }}
-                      className={`px-3 py-1 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                        t.trending ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-100 text-zinc-600 hover:bg-amber-100'
-                      }`}
+                      onClick={() => openCreateWizard('transport')}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-xs font-extrabold text-white cursor-pointer"
                     >
-                      <Flame className="w-3.5 h-3.5" />
-                      <span>{t.trending ? 'Trending On' : 'Set Trending'}</span>
+                      + Create New Route / Tour
                     </button>
-                    <button onClick={() => { setEditingTrIdx(i); setTrName(t.name); setTrCar(t.car ?? t.vehicles?.car ?? 0); setTrMpv(t.mpv ?? t.vehicles?.mpv ?? 0); setTrVan7(t.van7 ?? t.vehicles?.van7 ?? 0); setTrVan13(t.van13 ?? t.vehicles?.van13 ?? 0); setTrChild(t.childPolicy || ''); setTrImage(t.image || t.imageUrl || ''); setTrMediaUrls(toUrlArray(t.mediaUrls)); setTrImportant(t.importantInfo || t.importantNotes || ''); setTrTC(t.termsAndConditions || ''); setTrInst(t.instructions || ''); setTrTiming(t.timings || t.timing || ''); setTrTrending(Boolean(t.trending)); setTrReqCheck(Boolean(t.requiresAvailabilityCheck)); }} className="px-3 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs inline-flex items-center gap-1 cursor-pointer">
-                      <Camera className="w-3.5 h-3.5" /> Edit &amp; Photos
-                    </button>
-                    <button onClick={() => handleDeleteTransport(i)} className="text-red-500 hover:text-red-700 font-bold text-sm cursor-pointer">Delete</button>
                   </div>
                 </div>
-                );
-              })}
+              ) : (
+                <div className="space-y-3">
+                  {filteredTransport.map(({ item: t, origIdx }) => {
+                    const coverRaw = t.image || t.imageUrl;
+                    const thumbSrc = resolveCatalogPhoto(coverRaw, IMAGE_MAP, 'transfer');
+                    const thumbPos = parsePhotoPosition(coverRaw).objectPosition;
+                    const extraPhotos = Array.isArray(t.mediaUrls) ? t.mediaUrls.filter(Boolean) : [];
+                    const totalPhotos = countServicePhotos(t);
+                    const fbCount = countFirebasePhotosOnItem(t);
+                    const isLive = isCatalogItemLive(t);
+                    const optsCount = getServiceOptionsList(t, 'transport').length;
+                    return (
+                      <div key={t.id || origIdx} className="flex flex-wrap items-center justify-between gap-3 p-4 border border-zinc-100 hover:border-zinc-200 rounded-2xl transition-colors">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="flex items-center gap-1 shrink-0">
+                            <img
+                              key={`${t.id || origIdx}-cover-${thumbSrc}`}
+                              src={thumbSrc}
+                              alt={t.name}
+                              referrerPolicy="no-referrer"
+                              style={{ objectPosition: thumbPos }}
+                              onError={(e) => { (e.target as HTMLImageElement).src = IMAGE_MAP.transfer; }}
+                              className="w-16 h-12 rounded-xl object-cover bg-zinc-100 border border-zinc-200 shrink-0"
+                            />
+                            {extraPhotos.slice(0, 2).map((u: string, pIdx: number) => (
+                              <img
+                                key={`${t.id || origIdx}-extra-${pIdx}-${u}`}
+                                src={resolveCatalogPhoto(u, IMAGE_MAP, 'transfer')}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: parsePhotoPosition(u).objectPosition }}
+                                className="hidden sm:block w-10 h-12 rounded-lg object-cover bg-zinc-100 border border-zinc-200 shrink-0"
+                              />
+                            ))}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-zinc-900 flex items-center gap-2 flex-wrap">
+                              <span className="truncate">{t.name}</span>
+                              {isLive ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-extrabold">
+                                  <CheckCircle className="w-3 h-3" /> Published Live
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-200 text-zinc-800 text-[10px] font-extrabold">
+                                  Draft (Hidden)
+                                </span>
+                              )}
+                              {t.trending && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                  <Flame className="w-3 h-3" /> Trending
+                                </span>
+                              )}
+                              {optsCount > 0 && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-extrabold tabular-nums">
+                                  {optsCount} {optsCount === 1 ? 'Option' : 'Options'}
+                                </span>
+                              )}
+                              {fbCount > 0 && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold tabular-nums">
+                                  {fbCount} Firebase
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-zinc-500 flex items-center gap-2 flex-wrap mt-0.5">
+                              <span>Car: RM {t.car} · MPV: RM {t.mpv} · Van7: RM {t.van7} · Van13: RM {t.van13}</span>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md tabular-nums">
+                                <Camera className="w-3 h-3" /> {totalPhotos} {totalPhotos === 1 ? 'photo' : 'photos'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePublishStatus('transport', t, origIdx)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              isLive ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200' : 'bg-zinc-900 text-white hover:bg-zinc-800'
+                            }`}
+                          >
+                            {isLive ? 'Move to Draft' : 'Publish Live'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updated = transport.map((item: any, idx: number) => idx === origIdx ? { ...item, trending: !item.trending, _updatedAt: Date.now() } : item);
+                              onUpdateTransport(updated);
+                              showToast(!t.trending ? 'Marked as Trending Transfer' : 'Removed from Trending');
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              t.trending ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-100 text-zinc-600 hover:bg-amber-100'
+                            }`}
+                          >
+                            <Flame className="w-3.5 h-3.5" />
+                            <span>{t.trending ? 'Trending On' : 'Set Trending'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditWizard('transport', t)}
+                            className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit className="w-3.5 h-3.5" /> Edit &amp; Options
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTransport(t.id || origIdx)}
+                            className="px-2.5 py-1.5 rounded-lg text-red-600 hover:bg-red-50 font-bold text-xs cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* --- HOTELS TAB --- */}
-      {activeTab === 'hotels' && (
-        <div className="space-y-6 animate-fade-in">
-          <div className="flex justify-between items-center bg-zinc-50 px-6 py-4 rounded-3xl border border-zinc-150">
-            <div>
-              <h2 className="text-xl font-black text-zinc-950">Direct Malaysia Hotel Contracts</h2>
-              <p className="text-xs font-bold text-zinc-400 mt-0.5">Manage contracted 3-star to 5-star hotels, photos &amp; galleries displayed on the live website</p>
-            </div>
-          </div>
-          <div className="bg-white rounded-3xl border border-zinc-250 p-6">
-             <div className="space-y-4">
-              <div className="p-4 border border-zinc-200 border-dashed rounded-xl text-center bg-zinc-50">
-                <button onClick={() => { setEditingHtIdx(-1); setHtName(''); setHtCat('4-Star'); setHtPrice(0); setHtChild(''); setHtRooms([{ name: 'Standard Room', price: 0, pax: 2 }]); setHtImage(''); setHtMediaUrls([]); setHtImportant(''); setHtTC(''); setHtInst(''); setHtTiming(''); setHtTrending(false); }} className="text-sm font-bold text-zinc-900 hover:text-rose-600 cursor-pointer">+ Add Contracted Hotel</button>
+      {activeTab === 'hotels' && (() => {
+        const distinctStars: string[] = Array.from(
+          new Set<string>(
+            hotels
+              .map((h: any) => String(h.cat || h.category || '').trim())
+              .filter(Boolean)
+          )
+        ).sort((a, b) => a.localeCompare(b));
+
+        const filteredHotels = hotels
+          .map((item: any, origIdx: number) => ({ item, origIdx }))
+          .filter(({ item: h }) => {
+            const roomNames = Array.isArray(h.roomCategories)
+              ? h.roomCategories.map((r: any) => r.name).join(' ')
+              : '';
+            const haystack = `${h.name || ''} ${h.cat || h.category || ''} ${roomNames} ${
+              h.importantInfo || ''
+            } ${h.price ?? ''}`;
+            if (!matchesServiceTokens(haystack, serviceSearchQuery)) return false;
+            if (htStarFilter !== 'all' && String(h.cat || h.category || '').trim() !== htStarFilter) {
+              return false;
+            }
+            if (htStatusFilter === 'published' && !isCatalogItemLive(h)) return false;
+            if (htStatusFilter === 'draft' && isCatalogItemLive(h)) return false;
+            if (htStatusFilter === 'trending' && !h.trending) return false;
+            if (htStatusFilter === 'has-gallery' && countServicePhotos(h) < 2) return false;
+            if (htStatusFilter === 'needs-photos' && countServicePhotos(h) >= 2) return false;
+            if (htStatusFilter === 'firebase' && countFirebasePhotosOnItem(h) === 0) return false;
+            return true;
+          })
+          .sort((a, b) => {
+            if (htSort === 'name-asc') return String(a.item.name || '').localeCompare(String(b.item.name || ''));
+            if (htSort === 'price-asc') return getStartingCatalogPriceMyr(a.item, 'hotels') - getStartingCatalogPriceMyr(b.item, 'hotels');
+            if (htSort === 'price-desc') return getStartingCatalogPriceMyr(b.item, 'hotels') - getStartingCatalogPriceMyr(a.item, 'hotels');
+            if (htSort === 'photos-desc') return countServicePhotos(b.item) - countServicePhotos(a.item);
+            return a.origIdx - b.origIdx;
+          });
+
+        const hasActiveHtFilters =
+          serviceSearchQuery.trim().length > 0 ||
+          htStarFilter !== 'all' ||
+          htStatusFilter !== 'all' ||
+          htSort !== 'default';
+
+        return (
+          <div className="space-y-4 animate-fade-in">
+            {legacyPhotoCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs">
+                <div className="flex items-center gap-2.5 text-amber-950 font-bold">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    {legacyPhotoCount} oversized inline catalog photos detected. Optimize them now so all new products sync smoothly to the live website.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={repairingLegacyPhotos}
+                  onClick={() => handleRepairLegacyPhotos(false)}
+                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${repairingLegacyPhotos ? 'animate-spin' : ''}`} />
+                  {repairingLegacyPhotos ? 'Optimizing...' : 'Optimize & Sync Photos'}
+                </button>
               </div>
-              {hotels.map((h: any, i: number) => {
-                const thumbSrc = resolveCatalogPhoto(h.image || h.imageUrl, IMAGE_MAP, 'hotel');
-                const extraPhotos = Array.isArray(h.mediaUrls) ? h.mediaUrls.filter(Boolean) : [];
-                const extraCount = extraPhotos.length;
-                return (
-                <div key={i} className="flex flex-wrap items-center justify-between gap-3 p-4 border border-zinc-100 rounded-xl">
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="flex items-center gap-1 shrink-0">
-                      <img
-                        src={thumbSrc}
-                        alt={h.name}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => { (e.target as HTMLImageElement).src = IMAGE_MAP.hotel; }}
-                        className="w-16 h-12 rounded-xl object-cover bg-zinc-100 border border-zinc-200 shrink-0"
-                      />
-                      {extraPhotos.slice(0, 2).map((u: string, pIdx: number) => (
-                        <img
-                          key={pIdx}
-                          src={resolveCatalogPhoto(u, IMAGE_MAP, 'hotel')}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                          className="hidden sm:block w-10 h-12 rounded-lg object-cover bg-zinc-100 border border-zinc-200 shrink-0"
-                        />
-                      ))}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-zinc-900 flex items-center gap-2 flex-wrap">
-                        <span className="truncate">{h.name}</span>
-                        {h.trending && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
-                            <Flame className="w-3 h-3" /> Trending
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-zinc-500 flex items-center gap-2 flex-wrap mt-0.5">
-                        <span>{h.cat} · RM {h.price} / night</span>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md tabular-nums">
-                          <Camera className="w-3 h-3" /> {1 + extraCount} {1 + extraCount === 1 ? 'photo' : 'photos'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
+            )}
+            <AdminServiceCatalogToolbar
+              activeServiceTab="hotels"
+              title="Direct Malaysia Hotel Contracts"
+              subtitle="Guided hotel creator, room option cards with adult/child rates, Draft/Live toggle, and photo galleries"
+              totalCount={hotels.length}
+              filteredCount={filteredHotels.length}
+              searchQuery={serviceSearchQuery}
+              onSearchChange={setServiceSearchQuery}
+              searchPlaceholder="Search hotels by property name, star rating, city, or room type (e.g. 5-Star, Bukit Bintang, Deluxe)..."
+              filters={[
+                {
+                  id: 'ht-star',
+                  label: 'Star Category',
+                  value: htStarFilter,
+                  onChange: setHtStarFilter,
+                  options: [
+                    { value: 'all', label: 'All Star Ratings' },
+                    ...distinctStars.map((s) => ({ value: s, label: s }))
+                  ]
+                },
+                {
+                  id: 'ht-status',
+                  label: 'Visibility & Photos',
+                  value: htStatusFilter,
+                  onChange: setHtStatusFilter,
+                  options: [
+                    { value: 'all', label: 'All Statuses' },
+                    { value: 'published', label: 'Published Live Only' },
+                    { value: 'draft', label: 'Drafts (Hidden)' },
+                    { value: 'trending', label: 'Trending Stays' },
+                    { value: 'has-gallery', label: 'Multi-Photo Gallery (2+)' },
+                    { value: 'needs-photos', label: 'Needs More Photos (0–1)' },
+                    { value: 'firebase', label: 'Has Firebase Uploads' }
+                  ]
+                }
+              ]}
+              sortValue={htSort}
+              onSortChange={setHtSort}
+              sortOptions={[
+                { value: 'default', label: 'Sort: Catalog Order' },
+                { value: 'name-asc', label: 'Sort: Hotel Name (A–Z)' },
+                { value: 'price-asc', label: 'Sort: Rate (Low → High)' },
+                { value: 'price-desc', label: 'Sort: Rate (High → Low)' },
+                { value: 'photos-desc', label: 'Sort: Most Photos' }
+              ]}
+              hasActiveFilters={hasActiveHtFilters}
+              onResetFilters={() => {
+                setServiceSearchQuery('');
+                setHtStarFilter('all');
+                setHtStatusFilter('all');
+                setHtSort('default');
+              }}
+              addButtonLabel="Create New Hotel"
+              onAddPrimary={() => openCreateWizard('hotels')}
+              onSwitchServiceTab={(tab) => setActiveTab(tab)}
+              onQuickAddService={handleQuickAddService}
+              serviceCounts={serviceCounts}
+              crossMatches={getCrossCatalogMatches('hotels')}
+            />
+
+            <div className="bg-white rounded-3xl border border-zinc-200 p-4 sm:p-6">
+              {filteredHotels.length === 0 ? (
+                <div className="py-12 px-4 text-center border border-dashed border-zinc-200 rounded-2xl bg-zinc-50/70 space-y-3">
+                  <p className="text-sm font-extrabold text-zinc-800">
+                    No hotels match your search or filters
+                  </p>
+                  <p className="text-xs text-zinc-500">
+                    Clear your filters or create a new contracted hotel property.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {hasActiveHtFilters && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setServiceSearchQuery('');
+                          setHtStarFilter('all');
+                          setHtStatusFilter('all');
+                          setHtSort('default');
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-white border border-zinc-300 hover:bg-zinc-100 text-xs font-extrabold text-zinc-800 cursor-pointer"
+                      >
+                        Reset Search &amp; Filters
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        const updated = hotels.map((item: any, idx: number) => idx === i ? { ...item, trending: !item.trending } : item);
-                        onUpdateHotels(updated);
-                        showToast(!h.trending ? 'Marked as Trending Stay' : 'Removed from Trending');
-                      }}
-                      className={`px-3 py-1 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                        h.trending ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-100 text-zinc-600 hover:bg-amber-100'
-                      }`}
+                      onClick={() => openCreateWizard('hotels')}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-xs font-extrabold text-white cursor-pointer"
                     >
-                      <Flame className="w-3.5 h-3.5" />
-                      <span>{h.trending ? 'Trending On' : 'Set Trending'}</span>
+                      + Create New Hotel
                     </button>
-                    <button onClick={() => { setEditingHtIdx(i); setHtName(h.name); setHtCat(h.cat || h.category || '4-Star'); setHtPrice(h.price || h.priceOptions?.[0]?.price || 0); setHtChild(h.childPolicy || ''); setHtRooms(Array.isArray(h.roomCategories) ? h.roomCategories : [{ name: 'Standard Room', price: h.price || 0, pax: 2 }]); setHtImage(h.image || h.imageUrl || ''); setHtMediaUrls(toUrlArray(h.mediaUrls)); setHtImportant(h.importantInfo || h.importantNotes || ''); setHtTC(h.termsAndConditions || ''); setHtInst(h.instructions || ''); setHtTiming(h.timings || h.timing || ''); setHtTrending(Boolean(h.trending)); }} className="px-3 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs inline-flex items-center gap-1 cursor-pointer">
-                      <Camera className="w-3.5 h-3.5" /> Edit &amp; Photos
-                    </button>
-                    <button onClick={() => handleDeleteHotel(i)} className="text-red-500 hover:text-red-700 font-bold text-sm cursor-pointer">Delete</button>
                   </div>
                 </div>
-                );
-              })}
+              ) : (
+                <div className="space-y-3">
+                  {filteredHotels.map(({ item: h, origIdx }) => {
+                    const coverRaw = h.image || h.imageUrl;
+                    const thumbSrc = resolveCatalogPhoto(coverRaw, IMAGE_MAP, 'hotel');
+                    const thumbPos = parsePhotoPosition(coverRaw).objectPosition;
+                    const extraPhotos = Array.isArray(h.mediaUrls) ? h.mediaUrls.filter(Boolean) : [];
+                    const totalPhotos = countServicePhotos(h);
+                    const fbCount = countFirebasePhotosOnItem(h);
+                    const isLive = isCatalogItemLive(h);
+                    const optsCount = getServiceOptionsList(h, 'hotels').length;
+                    const startPrice = getStartingCatalogPriceMyr(h, 'hotels');
+                    return (
+                      <div key={h.id || origIdx} className="flex flex-wrap items-center justify-between gap-3 p-4 border border-zinc-100 hover:border-zinc-200 rounded-2xl transition-colors">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="flex items-center gap-1 shrink-0">
+                            <img
+                              key={`${h.id || origIdx}-cover-${thumbSrc}`}
+                              src={thumbSrc}
+                              alt={h.name}
+                              referrerPolicy="no-referrer"
+                              style={{ objectPosition: thumbPos }}
+                              onError={(e) => { (e.target as HTMLImageElement).src = IMAGE_MAP.hotel; }}
+                              className="w-16 h-12 rounded-xl object-cover bg-zinc-100 border border-zinc-200 shrink-0"
+                            />
+                            {extraPhotos.slice(0, 2).map((u: string, pIdx: number) => (
+                              <img
+                                key={`${h.id || origIdx}-extra-${pIdx}-${u}`}
+                                src={resolveCatalogPhoto(u, IMAGE_MAP, 'hotel')}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: parsePhotoPosition(u).objectPosition }}
+                                className="hidden sm:block w-10 h-12 rounded-lg object-cover bg-zinc-100 border border-zinc-200 shrink-0"
+                              />
+                            ))}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-zinc-900 flex items-center gap-2 flex-wrap">
+                              <span className="truncate">{h.name}</span>
+                              {isLive ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-extrabold">
+                                  <CheckCircle className="w-3 h-3" /> Published Live
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-200 text-zinc-800 text-[10px] font-extrabold">
+                                  Draft (Hidden)
+                                </span>
+                              )}
+                              {h.trending && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                  <Flame className="w-3 h-3" /> Trending
+                                </span>
+                              )}
+                              {optsCount > 0 && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-extrabold tabular-nums">
+                                  {optsCount} {optsCount === 1 ? 'Room' : 'Rooms'}
+                                </span>
+                              )}
+                              {fbCount > 0 && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold tabular-nums">
+                                  {fbCount} Firebase
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-zinc-500 flex items-center gap-2 flex-wrap mt-0.5">
+                              <span>{h.cat || h.category || '4-Star'} · {startPrice > 0 ? `From RM ${startPrice} / night` : 'Set Price'}</span>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md tabular-nums">
+                                <Camera className="w-3 h-3" /> {totalPhotos} {totalPhotos === 1 ? 'photo' : 'photos'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePublishStatus('hotels', h, origIdx)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              isLive ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200' : 'bg-zinc-900 text-white hover:bg-zinc-800'
+                            }`}
+                          >
+                            {isLive ? 'Move to Draft' : 'Publish Live'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updated = hotels.map((item: any, idx: number) => idx === origIdx ? { ...item, trending: !item.trending, _updatedAt: Date.now() } : item);
+                              onUpdateHotels(updated);
+                              showToast(!h.trending ? 'Marked as Trending Stay' : 'Removed from Trending');
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              h.trending ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-100 text-zinc-600 hover:bg-amber-100'
+                            }`}
+                          >
+                            <Flame className="w-3.5 h-3.5" />
+                            <span>{h.trending ? 'Trending On' : 'Set Trending'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditWizard('hotels', h)}
+                            className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit className="w-3.5 h-3.5" /> Edit &amp; Options
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteHotel(h.id || origIdx)}
+                            className="px-2.5 py-1.5 rounded-lg text-red-600 hover:bg-red-50 font-bold text-xs cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* --- ATTRACTIONS TAB --- */}
-      {activeTab === 'attractions' && (
-        <div className="space-y-6 animate-fade-in">
-          <div className="flex justify-between items-center bg-zinc-50 px-6 py-4 rounded-3xl border border-zinc-150">
-            <div>
-              <h2 className="text-xl font-black text-zinc-950">Attractions &amp; Tickets</h2>
-              <p className="text-xs font-bold text-zinc-400 mt-0.5">Manage attraction passes, photos &amp; galleries, and marketplace promotion</p>
-            </div>
-          </div>
-          <div className="bg-white rounded-3xl border border-zinc-250 p-6">
-             <div className="space-y-4">
-              <div className="p-4 border border-zinc-200 border-dashed rounded-xl text-center bg-zinc-50">
-                <button onClick={() => { setEditingTkIdx(-1); setTkName(''); setTkCats([]); setTkPrice(0); setTkChild(''); setTkInfo(''); setTkAddInfo(''); setTkImage(''); setTkMediaUrls([]); setTkImportant(''); setTkTC(''); setTkInst(''); setTkTiming(''); setTkTrending(false); setTkInstantVoucher(true); setTkValidityDays(15); setTkAllowResale(false); setTkReqCheck(false); setTkMarketplaceEnabled(false); setTkGygUrl(''); setTkViatorUrl(''); setTkTripadvisorUrl(''); setTkKlookUrl(''); }} className="text-sm font-bold text-zinc-900 hover:text-rose-600 cursor-pointer">+ Add Attraction</button>
+      {activeTab === 'attractions' && (() => {
+        const filteredTickets = tickets
+          .map((item: any, origIdx: number) => ({ item, origIdx }))
+          .filter(({ item: t }) => {
+            const catNames = Array.isArray(t.ticketCategories)
+              ? t.ticketCategories.map((c: any) => c.name).join(' ')
+              : '';
+            const haystack = `${t.name || ''} ${t.info || ''} ${t.addInfo || ''} ${
+              t.importantInfo || ''
+            } ${catNames} ${t.price ?? ''}`;
+            if (!matchesServiceTokens(haystack, serviceSearchQuery)) return false;
+
+            const isInstant = isInstantVoucherProduct(t);
+            if (tkTypeFilter === 'instant' && !isInstant) return false;
+            if (tkTypeFilter === 'verify' && isInstant) return false;
+            if (tkTypeFilter === 'marketplace' && !t.marketplaceEnabled) return false;
+            if (tkTypeFilter === 'transferable' && !t.allowResale) return false;
+
+            if (tkStatusFilter === 'published' && !isCatalogItemLive(t)) return false;
+            if (tkStatusFilter === 'draft' && isCatalogItemLive(t)) return false;
+            if (tkStatusFilter === 'trending' && !t.trending) return false;
+            if (tkStatusFilter === 'has-gallery' && countServicePhotos(t) < 2) return false;
+            if (tkStatusFilter === 'needs-photos' && countServicePhotos(t) >= 2) return false;
+            if (tkStatusFilter === 'firebase' && countFirebasePhotosOnItem(t) === 0) return false;
+            return true;
+          })
+          .sort((a, b) => {
+            if (tkSort === 'name-asc') return String(a.item.name || '').localeCompare(String(b.item.name || ''));
+            if (tkSort === 'price-asc') return getStartingCatalogPriceMyr(a.item, 'tickets') - getStartingCatalogPriceMyr(b.item, 'tickets');
+            if (tkSort === 'price-desc') return getStartingCatalogPriceMyr(b.item, 'tickets') - getStartingCatalogPriceMyr(a.item, 'tickets');
+            if (tkSort === 'photos-desc') return countServicePhotos(b.item) - countServicePhotos(a.item);
+            return a.origIdx - b.origIdx;
+          });
+
+        const hasActiveTkFilters =
+          serviceSearchQuery.trim().length > 0 ||
+          tkTypeFilter !== 'all' ||
+          tkStatusFilter !== 'all' ||
+          tkSort !== 'default';
+
+        return (
+          <div className="space-y-4 animate-fade-in">
+            {legacyPhotoCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs">
+                <div className="flex items-center gap-2.5 text-amber-950 font-bold">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    {legacyPhotoCount} oversized inline catalog photos detected. Optimize them now so all new products sync smoothly to the live website.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={repairingLegacyPhotos}
+                  onClick={() => handleRepairLegacyPhotos(false)}
+                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${repairingLegacyPhotos ? 'animate-spin' : ''}`} />
+                  {repairingLegacyPhotos ? 'Optimizing...' : 'Optimize & Sync Photos'}
+                </button>
               </div>
-              {tickets.map((t: any, i: number) => {
-                const thumbSrc = resolveCatalogPhoto(t.image || t.imageUrl, IMAGE_MAP, 'petronas');
-                const extraPhotos = Array.isArray(t.mediaUrls) ? t.mediaUrls.filter(Boolean) : [];
-                const extraCount = extraPhotos.length;
-                const isInstant = isInstantVoucherProduct(t);
-                const valDays = Number(t.validityDays || 0);
-                return (
-                <div key={i} className="flex flex-wrap items-center justify-between gap-3 p-4 border border-zinc-100 rounded-xl">
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="flex items-center gap-1 shrink-0">
-                      <img
-                        src={thumbSrc}
-                        alt={t.name}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => { (e.target as HTMLImageElement).src = IMAGE_MAP.petronas; }}
-                        className="w-16 h-12 rounded-xl object-cover bg-zinc-100 border border-zinc-200 shrink-0"
-                      />
-                      {extraPhotos.slice(0, 2).map((u: string, pIdx: number) => (
-                        <img
-                          key={pIdx}
-                          src={resolveCatalogPhoto(u, IMAGE_MAP, 'petronas')}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                          className="hidden sm:block w-10 h-12 rounded-lg object-cover bg-zinc-100 border border-zinc-200 shrink-0"
-                        />
-                      ))}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-zinc-900 flex items-center gap-2 flex-wrap">
-                        <span className="truncate">{t.name}</span>
-                        {isInstant ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-extrabold">
-                            Instant E-Voucher
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
-                            Verify Availability First
-                          </span>
-                        )}
-                        {valDays > 0 && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-extrabold">
-                            {valDays}d Open Validity
-                          </span>
-                        )}
-                        {t.allowResale && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 text-teal-800 text-[10px] font-extrabold">
-                            Transferable
-                          </span>
-                        )}
-                        {t.trending && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
-                            <Flame className="w-3 h-3" /> Trending
-                          </span>
-                        )}
-                        {t.marketplaceEnabled && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-extrabold">
-                            Marketplace Promoted
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-zinc-500 flex items-center gap-2 flex-wrap mt-0.5">
-                        <span>RM {t.price} · {t.info}</span>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-md tabular-nums">
-                          <Camera className="w-3 h-3" /> {1 + extraCount} {1 + extraCount === 1 ? 'photo' : 'photos'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
+            )}
+            <AdminServiceCatalogToolbar
+              activeServiceTab="attractions"
+              title="Attractions & Tickets"
+              subtitle="Guided ticket creator, multi-option pricing (Adult & Child), Draft/Live toggle, and photo galleries"
+              totalCount={tickets.length}
+              filteredCount={filteredTickets.length}
+              searchQuery={serviceSearchQuery}
+              onSearchChange={setServiceSearchQuery}
+              searchPlaceholder="Search attractions by name, ticket tier, theme park, or info (e.g. Sunway, Petronas, SkyWorlds)..."
+              filters={[
+                {
+                  id: 'tk-type',
+                  label: 'Fulfillment & Policy',
+                  value: tkTypeFilter,
+                  onChange: setTkTypeFilter,
+                  options: [
+                    { value: 'all', label: 'All Ticket Types' },
+                    { value: 'instant', label: 'Instant E-Voucher' },
+                    { value: 'verify', label: 'Verify Availability First' },
+                    { value: 'marketplace', label: 'Marketplace Promoted' },
+                    { value: 'transferable', label: 'Transferable / Resale' }
+                  ]
+                },
+                {
+                  id: 'tk-status',
+                  label: 'Visibility & Photos',
+                  value: tkStatusFilter,
+                  onChange: setTkStatusFilter,
+                  options: [
+                    { value: 'all', label: 'All Statuses' },
+                    { value: 'published', label: 'Published Live Only' },
+                    { value: 'draft', label: 'Drafts (Hidden)' },
+                    { value: 'trending', label: 'Trending Only' },
+                    { value: 'has-gallery', label: 'Multi-Photo Gallery (2+)' },
+                    { value: 'needs-photos', label: 'Needs More Photos (0–1)' },
+                    { value: 'firebase', label: 'Has Firebase Uploads' }
+                  ]
+                }
+              ]}
+              sortValue={tkSort}
+              onSortChange={setTkSort}
+              sortOptions={[
+                { value: 'default', label: 'Sort: Catalog Order' },
+                { value: 'name-asc', label: 'Sort: Attraction Name (A–Z)' },
+                { value: 'price-asc', label: 'Sort: Price (Low → High)' },
+                { value: 'price-desc', label: 'Sort: Price (High → Low)' },
+                { value: 'photos-desc', label: 'Sort: Most Photos' }
+              ]}
+              hasActiveFilters={hasActiveTkFilters}
+              onResetFilters={() => {
+                setServiceSearchQuery('');
+                setTkTypeFilter('all');
+                setTkStatusFilter('all');
+                setTkSort('default');
+              }}
+              addButtonLabel="Create New Attraction"
+              onAddPrimary={() => openCreateWizard('attractions')}
+              onSwitchServiceTab={(tab) => setActiveTab(tab)}
+              onQuickAddService={handleQuickAddService}
+              serviceCounts={serviceCounts}
+              crossMatches={getCrossCatalogMatches('attractions')}
+            />
+
+            <div className="bg-white rounded-3xl border border-zinc-200 p-4 sm:p-6">
+              {filteredTickets.length === 0 ? (
+                <div className="py-12 px-4 text-center border border-dashed border-zinc-200 rounded-2xl bg-zinc-50/70 space-y-3">
+                  <p className="text-sm font-extrabold text-zinc-800">
+                    No attractions match your search or filters
+                  </p>
+                  <p className="text-xs text-zinc-500">
+                    Clear your filters or create a new attraction pass.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {hasActiveTkFilters && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setServiceSearchQuery('');
+                          setTkTypeFilter('all');
+                          setTkStatusFilter('all');
+                          setTkSort('default');
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-white border border-zinc-300 hover:bg-zinc-100 text-xs font-extrabold text-zinc-800 cursor-pointer"
+                      >
+                        Reset Search &amp; Filters
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        const updated = tickets.map((item: any, idx: number) => idx === i ? { ...item, trending: !item.trending, marketplaceEnabled: !item.trending ? true : item.marketplaceEnabled } : item);
-                        onUpdateTickets(updated);
-                        showToast(!t.trending ? 'Marked as Trending Activity' : 'Removed from Trending');
-                      }}
-                      className={`px-3 py-1 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                        t.trending ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-100 text-zinc-600 hover:bg-amber-100'
-                      }`}
+                      onClick={() => openCreateWizard('attractions')}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-xs font-extrabold text-white cursor-pointer"
                     >
-                      <Flame className="w-3.5 h-3.5" />
-                      <span>{t.trending ? 'Trending On' : 'Set Trending'}</span>
+                      + Create New Attraction
                     </button>
-                    <button onClick={() => { setEditingTkIdx(i); setTkName(t.name); setTkCats(t.ticketCategories || []); setTkPrice(t.price || t.priceOptions?.[0]?.price || 0); setTkChild(t.childPolicy || ''); setTkInfo(t.info || ''); setTkAddInfo(t.addInfo || t.additionalInfo || ''); setTkImage(t.image || t.imageUrl || ''); setTkMediaUrls(toUrlArray(t.mediaUrls)); setTkImportant(t.importantInfo || t.importantNotes || ''); setTkTC(t.termsAndConditions || ''); setTkInst(t.instructions || ''); setTkTiming(t.timings || t.timing || ''); setTkTrending(Boolean(t.trending)); setTkInstantVoucher(t.instantVoucher !== false && !t.requiresAvailabilityCheck); setTkValidityDays(Number(t.validityDays) || 0); setTkAllowResale(Boolean(t.allowResale)); setTkReqCheck(Boolean(t.requiresAvailabilityCheck) || t.instantVoucher === false); setTkMarketplaceEnabled(Boolean(t.marketplaceEnabled ?? t.trending)); setTkGygUrl(t.getyourguideUrl || ''); setTkViatorUrl(t.viatorUrl || ''); setTkTripadvisorUrl(t.tripadvisorUrl || ''); setTkKlookUrl(t.klookUrl || ''); }} className="px-3 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs inline-flex items-center gap-1 cursor-pointer">
-                      <Camera className="w-3.5 h-3.5" /> Edit &amp; Photos
-                    </button>
-                    <button onClick={() => handleDeleteTicket(i)} className="text-red-500 hover:text-red-700 font-bold text-sm cursor-pointer">Delete</button>
                   </div>
                 </div>
-                );
-              })}
+              ) : (
+                <div className="space-y-3">
+                  {filteredTickets.map(({ item: t, origIdx }) => {
+                    const coverRaw = t.image || t.imageUrl;
+                    const thumbSrc = resolveCatalogPhoto(coverRaw, IMAGE_MAP, 'petronas');
+                    const thumbPos = parsePhotoPosition(coverRaw).objectPosition;
+                    const extraPhotos = Array.isArray(t.mediaUrls) ? t.mediaUrls.filter(Boolean) : [];
+                    const totalPhotos = countServicePhotos(t);
+                    const fbCount = countFirebasePhotosOnItem(t);
+                    const isInstant = isInstantVoucherProduct(t);
+                    const valDays = Number(t.validityDays || 0);
+                    const isLive = isCatalogItemLive(t);
+                    const optsCount = getServiceOptionsList(t, 'tickets').length;
+                    const startPrice = getStartingCatalogPriceMyr(t, 'tickets');
+                    return (
+                      <div key={t.id || origIdx} className="flex flex-wrap items-center justify-between gap-3 p-4 border border-zinc-100 hover:border-zinc-200 rounded-2xl transition-colors">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="flex items-center gap-1 shrink-0">
+                            <img
+                              key={`${t.id || origIdx}-cover-${thumbSrc}`}
+                              src={thumbSrc}
+                              alt={t.name}
+                              referrerPolicy="no-referrer"
+                              style={{ objectPosition: thumbPos }}
+                              onError={(e) => { (e.target as HTMLImageElement).src = IMAGE_MAP.petronas; }}
+                              className="w-16 h-12 rounded-xl object-cover bg-zinc-100 border border-zinc-200 shrink-0"
+                            />
+                            {extraPhotos.slice(0, 2).map((u: string, pIdx: number) => (
+                              <img
+                                key={`${t.id || origIdx}-extra-${pIdx}-${u}`}
+                                src={resolveCatalogPhoto(u, IMAGE_MAP, 'petronas')}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                style={{ objectPosition: parsePhotoPosition(u).objectPosition }}
+                                className="hidden sm:block w-10 h-12 rounded-lg object-cover bg-zinc-100 border border-zinc-200 shrink-0"
+                              />
+                            ))}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-zinc-900 flex items-center gap-2 flex-wrap">
+                              <span className="truncate">{t.name}</span>
+                              {isLive ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-extrabold">
+                                  <CheckCircle className="w-3 h-3" /> Published Live
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-200 text-zinc-800 text-[10px] font-extrabold">
+                                  Draft (Hidden)
+                                </span>
+                              )}
+                              {isInstant ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-extrabold">
+                                  Instant E-Voucher
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                  Verify Availability First
+                                </span>
+                              )}
+                              {valDays > 0 && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-extrabold">
+                                  {valDays}d Open Validity
+                                </span>
+                              )}
+                              {t.allowResale && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 text-teal-800 text-[10px] font-extrabold">
+                                  Transferable
+                                </span>
+                              )}
+                              {t.trending && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                  <Flame className="w-3 h-3" /> Trending
+                                </span>
+                              )}
+                              {optsCount > 0 && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-extrabold tabular-nums">
+                                  {optsCount} {optsCount === 1 ? 'Option' : 'Options'}
+                                </span>
+                              )}
+                              {fbCount > 0 && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold tabular-nums">
+                                  {fbCount} Firebase
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-zinc-500 flex items-center gap-2 flex-wrap mt-0.5">
+                              <span>{startPrice > 0 ? `From RM ${startPrice}` : 'Set Price'} · {t.info || 'Malaysia Attraction'}</span>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-md tabular-nums">
+                                <Camera className="w-3 h-3" /> {totalPhotos} {totalPhotos === 1 ? 'photo' : 'photos'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePublishStatus('tickets', t, origIdx)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              isLive ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200' : 'bg-zinc-900 text-white hover:bg-zinc-800'
+                            }`}
+                          >
+                            {isLive ? 'Move to Draft' : 'Publish Live'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updated = tickets.map((item: any, idx: number) => idx === origIdx ? { ...item, trending: !item.trending, marketplaceEnabled: !item.trending ? true : item.marketplaceEnabled, _updatedAt: Date.now() } : item);
+                              onUpdateTickets(updated);
+                              showToast(!t.trending ? 'Marked as Trending Activity' : 'Removed from Trending');
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              t.trending ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-100 text-zinc-600 hover:bg-amber-100'
+                            }`}
+                          >
+                            <Flame className="w-3.5 h-3.5" />
+                            <span>{t.trending ? 'Trending On' : 'Set Trending'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditWizard('tickets', t)}
+                            className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit className="w-3.5 h-3.5" /> Edit &amp; Options
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTicket(t.id || origIdx)}
+                            className="px-2.5 py-1.5 rounded-lg text-red-600 hover:bg-red-50 font-bold text-xs cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* --- AGENTS TAB --- */}
       {activeTab === 'agents' && (
@@ -2928,6 +4170,13 @@ export default function AdminPortal({
       )}
       
       
+      {/* --- CARD PAYMENTS & STRIPE SANDBOX TAB --- */}
+      {activeTab === 'payment_gateway' && (
+        <div className="space-y-6 animate-fade-in">
+          <AdminPaymentGatewayPanel showToast={showToast} />
+        </div>
+      )}
+
       {/* --- ACCOUNTS & INVOICES TAB --- */}
       {activeTab === 'accounts_invoices' && (
         <div className="space-y-6 animate-fade-in">
@@ -2987,6 +4236,9 @@ export default function AdminPortal({
               </p>
             </div>
           </div>
+
+          {/* Card Payment Gateway & Stripe Sandbox Readiness */}
+          <AdminPaymentGatewayPanel showToast={showToast} />
 
           {/* Common Invoice Settings (Logo, Tax Numbers, Footer Terms & Bank Details) */}
           <GlobalPdfInvoiceSettings
@@ -3226,13 +4478,25 @@ export default function AdminPortal({
         </div>
       )}
 
-      {/* --- SETTINGS / HOMEPAGE & BRAND CMS TAB --- */}
-      {activeTab === 'settings' && (
+      {/* --- SETTINGS / HOMEPAGE & BRAND CMS SUB-TABS --- */}
+      {(normalizedActiveTab === 'cms_logo_hero' ||
+        normalizedActiveTab === 'cms_highlights_media' ||
+        normalizedActiveTab === 'cms_seo' ||
+        normalizedActiveTab === 'cms_ota_marketplaces') && (
         <HomepageCmsPanel
           settings={settings}
           onUpdateSettings={onUpdateSettings}
           showToast={showToast}
           onSwitchTab={setActiveTab}
+          sectionGroup={
+            normalizedActiveTab === 'cms_highlights_media'
+              ? 'highlights_media'
+              : normalizedActiveTab === 'cms_seo'
+              ? 'seo'
+              : normalizedActiveTab === 'cms_ota_marketplaces'
+              ? 'ota_marketplaces'
+              : 'logo_hero'
+          }
         />
       )}
       {/* --- MODAL DIALOGS --- */}
@@ -3265,903 +4529,20 @@ export default function AdminPortal({
           onClose={() => setViewInvoiceBooking(null)}
         />
       )}
-      {/* 1. Package Form Modal */}
-      {editingPkgIdx !== null && (
-        <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-          <div className="bg-white rounded-[2rem] p-6 sm:p-8 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-zinc-100">
-            <h3 className="text-2xl font-black text-zinc-950 mb-6">
-              {editingPkgIdx === -1 ? 'Add New Package' : 'Edit Package Details'}
-            </h3>
-            <form onSubmit={handleSavePackage} className="space-y-4 text-xs font-bold text-zinc-600">
-              <div>
-                <label className="block text-zinc-500 mb-1">Package Title</label>
-                <input
-                  required
-                  value={pkgTitle}
-                  onChange={(e) => setPkgTitle(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  placeholder="e.g. Langkawi Overwater Spa Day"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-zinc-500 mb-1">Category Category</label>
-                  <select
-                    value={pkgCategory}
-                    onChange={(e) => setPkgCategory(e.target.value as any)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  >
-                    <option value="Packages">Packages</option>
-                    <option value="Transport">Transport</option>
-                    <option value="Attractions">Attractions</option>
-                    <option value="Food & Dining">Food & Dining</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-zinc-500 mb-1">Destination Location</label>
-                  <input
-                    required
-                    value={pkgDest}
-                    onChange={(e) => setPkgDest(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                    placeholder="e.g. Penang, George Town"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-zinc-500 mb-1">Public Ticket Price (RM)</label>
-                  <input
-                    required
-                    type="number"
-                    value={pkgPub}
-                    onChange={(e) => setPkgPub(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                    placeholder="Base public retail rate"
-                  />
-                </div>
-                <div>
-                  <label className="block text-zinc-500 mb-1">Agent Net Contract Price (RM)</label>
-                  <input
-                    required
-                    type="number"
-                    value={pkgNet}
-                    onChange={(e) => setPkgNet(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                    placeholder="Base agent cost"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-zinc-500 mb-1">Duration Days</label>
-                  <input
-                    type="number"
-                    value={pkgDays}
-                    onChange={(e) => setPkgDays(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-zinc-500 mb-1">Tags (Comma Separated)</label>
-                  <input
-                    value={pkgTags}
-                    onChange={(e) => setPkgTags(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                    placeholder="e.g. Adventure, Beach"
-                  />
-                </div>
-              </div>
-
-              <CatalogPhotoManager
-                coverImage={pkgImg}
-                onChangeCover={setPkgImg}
-                galleryImages={pkgMediaUrls}
-                onChangeGallery={setPkgMediaUrls}
-                scope="packages"
-                imageMap={IMAGE_MAP}
-                fallbackKey="kl"
-                coverLabel="Package Cover Photo"
-                galleryLabel="Package Photo Gallery"
-                onToast={showToast}
-              />
-
-              <div>
-                <label className="block text-zinc-500 mb-1">Rating</label>
-                <input
-                  value={pkgRating}
-                  onChange={(e) => setPkgRating(e.target.value)}
-                  type="number" step="0.1"
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  placeholder="4.5"
-                />
-              </div>
-
-              <div>
-                <label className="block text-zinc-500 mb-1">Promo Video YouTube/Embed URL (Optional)</label>
-                <input
-                  value={pkgVideoUrl}
-                  onChange={(e) => setPkgVideoUrl(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  placeholder="https://www.youtube.com/watch?v=..."
-                />
-              </div>
-
-              <div>
-                <label className="block text-zinc-500 mb-1">Vibe & Description</label>
-                <textarea
-                  required
-                  rows={2}
-                  value={pkgDesc}
-                  onChange={(e) => setPkgDesc(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-zinc-500 mb-1">Blackout dates or instructions</label>
-                <textarea
-                  rows={2}
-                  value={pkgInst}
-                  onChange={(e) => setPkgInst(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none"
-                  placeholder="e.g. Surcharges apply on national day holidays"
-                />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Points to be noted / Important Info</label>
-                <textarea rows={2} value={pkgImportant} onChange={(e) => setPkgImportant(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none" placeholder="Important points..." />
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="block text-zinc-700 font-bold">
-                    Terms &amp; Conditions (Shown at Checkout &amp; Voucher)
-                  </label>
-                  <div className="flex flex-wrap gap-1">
-                    {ACTIVITY_TC_PRESETS.filter((p) =>
-                      ['Package 30% Deposit', 'Availability Check First', 'Strict No-Cancellation'].includes(p.label)
-                    ).map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setPkgTC(preset.text)}
-                        className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold border border-emerald-200 cursor-pointer"
-                      >
-                        + {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <textarea rows={3} value={pkgTC} onChange={(e) => setPkgTC(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-semibold text-xs text-zinc-900 outline-none resize-y" placeholder="Strict No-Cancellation Policy once paid (30% package deposit accepted)..." />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Timings</label>
-                <input value={pkgTiming} onChange={(e) => setPkgTiming(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none" placeholder="e.g. 09:00 AM - 05:00 PM" />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Child Policy</label>
-                <textarea rows={2} value={pkgChild} onChange={(e) => setPkgChild(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none" placeholder="Child policy..." />
-              </div>
-
-              <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-2.5">
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={pkgReqCheck}
-                    onChange={(e) => setPkgReqCheck(e.target.checked)}
-                    className="w-4 h-4 accent-indigo-600 rounded"
-                  />
-                  <span className="font-extrabold text-zinc-900">
-                    Require Availability Verification Before Payment (RM 0 Inquiry First)
-                  </span>
-                </label>
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={pkgTrending}
-                    onChange={(e) => setPkgTrending(e.target.checked)}
-                    className="w-4 h-4 accent-amber-500 rounded"
-                  />
-                  <span className="font-extrabold text-zinc-900 inline-flex items-center gap-1">
-                    <Flame className="w-3.5 h-3.5 text-amber-600" />
-                    Mark as Trending Holiday Package (Direct Website Feature)
-                  </span>
-                </label>
-              </div>
-
-              <div className="pt-2 border-t border-zinc-100">
-                <div className="flex justify-between items-center mb-2">
-                  <label className="block text-zinc-500">Day-by-Day Itinerary</label>
-                  <button type="button" onClick={() => setPkgItinerary([...pkgItinerary, { day: pkgItinerary.length + 1, title: '', activities: '' }])} className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2 py-1 rounded-md">
-                    + Add Day
-                  </button>
-                </div>
-                <div className="space-y-3">
-                  {pkgItinerary.map((day, i) => (
-                    <div key={i} className="bg-zinc-50 border border-zinc-200 p-3 rounded-xl relative">
-                      <button type="button" onClick={() => setPkgItinerary(pkgItinerary.filter((_, idx) => idx !== i))} className="absolute top-2 right-2 text-rose-500 font-bold text-xs p-1">X</button>
-                      <div className="mb-2">
-                        <span className="text-[0.65rem] font-bold text-zinc-400 uppercase">Day {day.day} Title</span>
-                        <input value={day.title} onChange={e => { const newIti = [...pkgItinerary]; newIti[i].title = e.target.value; setPkgItinerary(newIti); }} className="w-full p-2 bg-white border border-zinc-200 rounded-lg text-xs font-bold outline-none mt-1" placeholder="e.g. Arrival in Kuala Lumpur" />
-                      </div>
-                      <div>
-                        <span className="text-[0.65rem] font-bold text-zinc-400 uppercase">Activities</span>
-                        <textarea value={day.activities} onChange={e => { const newIti = [...pkgItinerary]; newIti[i].activities = e.target.value; setPkgItinerary(newIti); }} className="w-full p-2 bg-white border border-zinc-200 rounded-lg text-xs font-bold outline-none mt-1 resize-none" rows={2} placeholder="e.g. Check-in, evening leisure..." />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex gap-3 pt-4">
-                <button
-                  type="submit"
-                  className="flex-1 bg-rose-600 text-white py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-rose-700 cursor-pointer border-none"
-                >
-                  Save Changes
-                </button>
-                {editingPkgIdx >= 0 && (
-                  <button
-                    type="button"
-                    onClick={handleDeletePackage}
-                    className="flex-1 bg-red-50 text-red-600 py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-red-100 cursor-pointer border-none"
-                  >
-                    Delete Package
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setEditingPkgIdx(null)}
-                  className="flex-1 bg-zinc-100 text-zinc-800 py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-zinc-200 cursor-pointer border-none"
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 2. Transport Route Modal */}
-      {editingTrIdx !== null && (
-        <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-          <div className="bg-white rounded-[2rem] p-6 sm:p-8 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-zinc-100">
-            <h3 className="text-2xl font-black text-zinc-950 mb-6">
-              {editingTrIdx === -1 ? 'Add Private Route' : 'Edit Route Rates'}
-            </h3>
-            <form onSubmit={handleSaveTransport} className="space-y-4 text-xs font-bold text-zinc-600">
-              <div>
-                <label className="block text-zinc-500 mb-1">Route Connection</label>
-                <input
-                  required
-                  value={trName}
-                  onChange={(e) => setTrName(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  placeholder="e.g. Penang Jetty - Batu Ferringhi Hotel"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-zinc-500 mb-1">Car Rate (1-3 Pax) (RM)</label>
-                  <input
-                    required
-                    type="number"
-                    value={trCar}
-                    onChange={(e) => setTrCar(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-zinc-500 mb-1">MPV Rate (4-5 Pax) (RM)</label>
-                  <input
-                    required
-                    type="number"
-                    value={trMpv}
-                    onChange={(e) => setTrMpv(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-zinc-500 mb-1">Van-7 Rate (RM)</label>
-                  <input
-                    required
-                    type="number"
-                    value={trVan7}
-                    onChange={(e) => setTrVan7(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-zinc-500 mb-1">Van-13 Rate (RM)</label>
-                  <input
-                    required
-                    type="number"
-                    value={trVan13}
-                    onChange={(e) => setTrVan13(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  />
-                </div>
-              </div>
-
-              <CatalogPhotoManager
-                coverImage={trImage}
-                onChangeCover={setTrImage}
-                galleryImages={trMediaUrls}
-                onChangeGallery={setTrMediaUrls}
-                scope="tours"
-                imageMap={IMAGE_MAP}
-                fallbackKey="transfer"
-                coverLabel="Tour / Transfer Cover Photo"
-                galleryLabel="Tour / Transfer Photo Gallery"
-                onToast={showToast}
-              />
-
-              <div>
-                <label className="block text-zinc-500 mb-1">Ferry/Midnight Surcharges Guidelines</label>
-                <textarea
-                  rows={2}
-                  value={trInst}
-                  onChange={(e) => setTrInst(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none"
-                  placeholder="e.g. midnight pick-up holds 50% surcharges"
-                />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Points to be noted / Important Info</label>
-                <textarea rows={2} value={trImportant} onChange={(e) => setTrImportant(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none" placeholder="Important points..." />
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="block text-zinc-700 font-bold">
-                    Terms &amp; Conditions (Shown at Checkout &amp; Voucher)
-                  </label>
-                  <div className="flex flex-wrap gap-1">
-                    {ACTIVITY_TC_PRESETS.filter((p) =>
-                      ['Strict No-Cancellation', 'Availability Check First'].includes(p.label)
-                    ).map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setTrTC(preset.text)}
-                        className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold border border-emerald-200 cursor-pointer"
-                      >
-                        + {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <textarea rows={3} value={trTC} onChange={(e) => setTrTC(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-semibold text-xs text-zinc-900 outline-none resize-y" placeholder="Strict No-Cancellation Policy once paid (Full Payment or Bank Transfer only)..." />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Timings</label>
-                <input value={trTiming} onChange={(e) => setTrTiming(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none" placeholder="e.g. 09:00 AM - 05:00 PM" />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Child Policy</label>
-                <textarea rows={2} value={trChild} onChange={(e) => setTrChild(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none" placeholder="Child policy..." />
-              </div>
-
-              <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-2.5">
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={trReqCheck}
-                    onChange={(e) => setTrReqCheck(e.target.checked)}
-                    className="w-4 h-4 accent-indigo-600 rounded"
-                  />
-                  <span className="font-extrabold text-zinc-900">
-                    Require Availability Verification First (RM 0 Before Payment)
-                  </span>
-                </label>
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={trTrending}
-                    onChange={(e) => setTrTrending(e.target.checked)}
-                    className="w-4 h-4 accent-amber-500 rounded"
-                  />
-                  <span className="font-extrabold text-zinc-900 inline-flex items-center gap-1">
-                    <Flame className="w-3.5 h-3.5 text-amber-600" />
-                    Mark as Trending Private Transfer (Direct Website Feature)
-                  </span>
-                </label>
-              </div>
-
-              <div className="flex gap-3 pt-4">
-                <button
-                  type="submit"
-                  className="flex-1 bg-rose-600 text-white py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-rose-700 cursor-pointer border-none"
-                >
-                  Save Route
-                </button>
-                {editingTrIdx >= 0 && (
-                  <button
-                    type="button"
-                    onClick={handleDeleteTransport}
-                    className="flex-1 bg-red-50 text-red-600 py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-red-100 cursor-pointer border-none"
-                  >
-                    Delete Route
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setEditingTrIdx(null)}
-                  className="flex-1 bg-zinc-100 text-zinc-800 py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-zinc-200 cursor-pointer border-none"
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 3. Hotel partner Modal */}
-      {editingHtIdx !== null && (
-        <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-          <div className="bg-white rounded-[2rem] p-6 sm:p-8 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-zinc-100">
-            <h3 className="text-2xl font-black text-zinc-950 mb-6">
-              {editingHtIdx === -1 ? 'Add Hotel Partner' : 'Modify Hotel Contract'}
-            </h3>
-            <form onSubmit={handleSaveHotel} className="space-y-4 text-xs font-bold text-zinc-600">
-              <div>
-                <label className="block text-zinc-500 mb-1">Hotel Property Name</label>
-                <input
-                  required
-                  value={htName}
-                  onChange={(e) => setHtName(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-zinc-500 mb-1">Accommodation Class</label>
-                  <select
-                    value={htCat}
-                    onChange={(e) => setHtCat(e.target.value as any)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  >
-                    <option value="3-Star">3-Star</option>
-                    <option value="4-Star">4-Star</option>
-                    <option value="5-Star">5-Star</option>
-                    <option value="Resort">Resort</option>
-                    <option value="Regional">Regional</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-zinc-500 mb-1">Contract Price per night (RM)</label>
-                  <input
-                    required
-                    type="number"
-                    value={htPrice}
-                    onChange={(e) => setHtPrice(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  />
-                </div>
-              </div>
-
-              <CatalogPhotoManager
-                coverImage={htImage}
-                onChangeCover={setHtImage}
-                galleryImages={htMediaUrls}
-                onChangeGallery={setHtMediaUrls}
-                scope="hotels"
-                imageMap={IMAGE_MAP}
-                fallbackKey="hotel"
-                coverLabel="Hotel Cover Photo"
-                galleryLabel="Hotel Room & Property Gallery"
-                onToast={showToast}
-              />
-
-              <div>
-                <label className="block text-zinc-500 mb-1">Blackout dates or Booking constraints</label>
-                <textarea
-                  rows={2}
-                  value={htInst}
-                  onChange={(e) => setHtInst(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none"
-                  placeholder="e.g. Surcharges apply on Christmas and Hari Raya"
-                />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Points to be noted / Important Info</label>
-                <textarea rows={2} value={htImportant} onChange={(e) => setHtImportant(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none" placeholder="Important points..." />
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="block text-zinc-700 font-bold">
-                    Terms &amp; Conditions (Shown at Checkout &amp; Voucher)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setHtTC(
-                        'Availability verified with hotel BEFORE payment (RM 0 inquiry first). Strict No-Cancellation Policy once payment link is settled. RM 10/night Tourism Tax applies for non-citizens.'
-                      )
-                    }
-                    className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold border border-emerald-200 cursor-pointer"
-                  >
-                    + Hotel Availability &amp; No-Cancel
-                  </button>
-                </div>
-                <textarea rows={3} value={htTC} onChange={(e) => setHtTC(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-semibold text-xs text-zinc-900 outline-none resize-y" placeholder="Hotel availability first, strict no-cancellation once settled..." />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Timings</label>
-                <input value={htTiming} onChange={(e) => setHtTiming(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none" placeholder="e.g. 09:00 AM - 05:00 PM" />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Child Policy</label>
-                <textarea rows={2} value={htChild} onChange={(e) => setHtChild(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none" placeholder="Child policy..." />
-              </div>
-
-              <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-2xl">
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={htTrending}
-                    onChange={(e) => setHtTrending(e.target.checked)}
-                    className="w-4 h-4 accent-amber-500 rounded"
-                  />
-                  <span className="font-extrabold text-zinc-900 inline-flex items-center gap-1">
-                    <Flame className="w-3.5 h-3.5 text-amber-600" />
-                    Mark as Trending Stay (Direct Website Feature)
-                  </span>
-                </label>
-              </div>
-
-              <div className="pt-2 border-t border-zinc-100">
-                <div className="flex justify-between items-center mb-2">
-                  <label className="block text-zinc-500">Room Categories</label>
-                  <button type="button" onClick={() => setHtRooms([...htRooms, { name: '', price: 0, pax: 2 }])} className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2 py-1 rounded-md">
-                    + Add Room
-                  </button>
-                </div>
-                <div className="space-y-3 max-h-48 overflow-y-auto pr-2">
-                  {htRooms.map((room, i) => (
-                    <div key={i} className="bg-zinc-50 border border-zinc-200 p-3 rounded-xl relative grid grid-cols-1 gap-2">
-                      <button type="button" onClick={() => setHtRooms(htRooms.filter((_, idx) => idx !== i))} className="absolute top-2 right-2 text-rose-500 font-bold text-xs p-1">X</button>
-                      <div>
-                        <span className="text-[0.65rem] font-bold text-zinc-400 uppercase">Room Name</span>
-                        <input value={room.name} onChange={e => { const r = [...htRooms]; r[i].name = e.target.value; setHtRooms(r); }} className="w-full p-2 bg-white border border-zinc-200 rounded-lg text-xs font-bold outline-none mt-1" placeholder="e.g. Deluxe Sea View" />
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <span className="text-[0.65rem] font-bold text-zinc-400 uppercase">Price / Night (RM)</span>
-                          <input type="number" value={room.price} onChange={e => { const r = [...htRooms]; r[i].price = parseInt(e.target.value)||0; setHtRooms(r); }} className="w-full p-2 bg-white border border-zinc-200 rounded-lg text-xs font-bold outline-none mt-1" />
-                        </div>
-                        <div>
-                          <span className="text-[0.65rem] font-bold text-zinc-400 uppercase">Max Pax</span>
-                          <input type="number" value={room.pax} onChange={e => { const r = [...htRooms]; r[i].pax = parseInt(e.target.value)||2; setHtRooms(r); }} className="w-full p-2 bg-white border border-zinc-200 rounded-lg text-xs font-bold outline-none mt-1" />
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex gap-3 pt-4">
-                <button
-                  type="submit"
-                  className="flex-1 bg-rose-600 text-white py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-rose-700 cursor-pointer border-none"
-                >
-                  Save Contract
-                </button>
-                {editingHtIdx >= 0 && (
-                  <button
-                    type="button"
-                    onClick={handleDeleteHotel}
-                    className="flex-1 bg-red-50 text-red-600 py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-red-100 cursor-pointer border-none"
-                  >
-                    Remove Hotel
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setEditingHtIdx(null)}
-                  className="flex-1 bg-zinc-100 text-zinc-800 py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-zinc-200 cursor-pointer border-none"
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 4. Ticket Pass Modal */}
-      {editingTkIdx !== null && (
-        <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-          <div className="bg-white rounded-[2rem] p-6 sm:p-8 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-zinc-100">
-            <h3 className="text-2xl font-black text-zinc-950 mb-6">
-              {editingTkIdx === -1 ? 'Add Attraction Ticket' : 'Edit Ticket Parameters'}
-            </h3>
-            <form onSubmit={handleSaveTicket} className="space-y-4 text-xs font-bold text-zinc-600">
-              <div>
-                <label className="block text-zinc-500 mb-1">Attraction Pass Label</label>
-                <input
-                  required
-                  value={tkName}
-                  onChange={(e) => setTkName(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-zinc-500 mb-1">Single Price (RM)</label>
-                  <input
-                    required
-                    type="number"
-                    value={tkPrice}
-                    onChange={(e) => setTkPrice(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-zinc-500 mb-1">Voucher &amp; Cancellation Summary Badge</label>
-                  <input
-                    value={tkInfo}
-                    onChange={(e) => setTkInfo(e.target.value)}
-                    className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                    placeholder="e.g. Instant E-Voucher | 15-Day Open Validity | Non-Refundable"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-zinc-500 mb-1">Operational Hours / Duration (Required for Instant E-Voucher)</label>
-                <input
-                  value={tkAddInfo}
-                  onChange={(e) => setTkAddInfo(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none"
-                  placeholder="e.g. Daily 9:00 AM - 6:00 PM (Leave blank if slot verification required)"
-                />
-              </div>
-
-              {/* Ticket Fulfillment, Open Validity & Transfer/Resale Rules */}
-              <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
-                <div className="text-[11px] font-black uppercase tracking-wider text-emerald-950">
-                  Fulfillment Mode, Open Validity &amp; Transfer/Resale Rules (Live Website Checkout)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTkInstantVoucher(true);
-                      setTkReqCheck(false);
-                    }}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                      tkInstantVoucher && !tkReqCheck
-                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
-                        : 'bg-white text-zinc-800 border-zinc-200 hover:bg-zinc-50'
-                    }`}
-                  >
-                    <span className="font-black text-xs block">Instant E-Voucher Upon Payment</span>
-                    <span className={`text-[11px] block mt-0.5 ${tkInstantVoucher && !tkReqCheck ? 'text-emerald-100' : 'text-zinc-500'}`}>
-                      100% Full Payment / Bank Transfer · Auto-issues QR voucher immediately
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTkInstantVoucher(false);
-                      setTkReqCheck(true);
-                    }}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                      tkReqCheck || !tkInstantVoucher
-                        ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
-                        : 'bg-white text-zinc-800 border-zinc-200 hover:bg-zinc-50'
-                    }`}
-                  >
-                    <span className="font-black text-xs block">Verify Availability First (RM 0 Inquiry)</span>
-                    <span className={`text-[11px] block mt-0.5 ${tkReqCheck || !tkInstantVoucher ? 'text-amber-100' : 'text-zinc-500'}`}>
-                      Ops checks slot availability first, then emails direct payment link
-                    </span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center pt-1">
-                  <div>
-                    <label className="block text-[11px] font-extrabold text-zinc-700 mb-1">
-                      Open Ticket Validity After Purchase
-                    </label>
-                    <select
-                      value={tkValidityDays}
-                      onChange={(e) => setTkValidityDays(Number(e.target.value) || 0)}
-                      className="w-full p-2.5 bg-white border border-emerald-200 rounded-xl font-black text-zinc-900 outline-none"
-                    >
-                      <option value={0}>0 — Fixed Selected Date Only</option>
-                      <option value={15}>15 Days Open Validity (From Payment)</option>
-                      <option value={30}>30 Days Open Validity (From Payment)</option>
-                      <option value={90}>90 Days Open Validity (From Payment)</option>
-                    </select>
-                  </div>
-                  <label className="flex items-start gap-2.5 p-2.5 bg-white border border-emerald-200 rounded-xl cursor-pointer mt-2 sm:mt-4">
-                    <input
-                      type="checkbox"
-                      checked={tkAllowResale}
-                      onChange={(e) => setTkAllowResale(e.target.checked)}
-                      className="w-4 h-4 accent-emerald-700 rounded mt-0.5 shrink-0"
-                    />
-                    <span className="text-[11px] font-bold text-zinc-900 leading-snug">
-                      Allow Customer Transfer / Resale{' '}
-                      <span className="font-normal text-zinc-500 block">
-                        Guest may gift or resell unused pass before QR scan
-                      </span>
-                    </span>
-                  </label>
-                </div>
-              </div>
-
-              <CatalogPhotoManager
-                coverImage={tkImage}
-                onChangeCover={setTkImage}
-                galleryImages={tkMediaUrls}
-                onChangeGallery={setTkMediaUrls}
-                scope="attractions"
-                imageMap={IMAGE_MAP}
-                fallbackKey="petronas"
-                coverLabel="Attraction Cover Photo"
-                galleryLabel="Attraction Gallery Photos"
-                onToast={showToast}
-              />
-
-              <div>
-                <label className="block text-zinc-500 mb-1">Important Redemption Guidelines</label>
-                <textarea
-                  rows={2}
-                  value={tkInst}
-                  onChange={(e) => setTkInst(e.target.value)}
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none"
-                  placeholder="e.g. Present mobile QR voucher at gate turnstile; Strict No-Cancellation once paid"
-                />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Points to be noted / Important Info</label>
-                <textarea rows={2} value={tkImportant} onChange={(e) => setTkImportant(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none" placeholder="Important points..." />
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="block text-zinc-700 font-bold">
-                    Activity Terms &amp; Conditions (Shown at Checkout &amp; Voucher)
-                  </label>
-                  <div className="flex flex-wrap gap-1">
-                    {ACTIVITY_TC_PRESETS.filter((p) => p.label !== 'Package 30% Deposit').map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setTkTC(preset.text)}
-                        className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold border border-emerald-200 cursor-pointer"
-                      >
-                        + {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <textarea rows={3} value={tkTC} onChange={(e) => setTkTC(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-semibold text-xs text-zinc-900 outline-none resize-y" placeholder="Editable per-activity policy shown when customer clicks Terms & Conditions at checkout..." />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Timings</label>
-                <input value={tkTiming} onChange={(e) => setTkTiming(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none" placeholder="e.g. 09:00 AM - 05:00 PM" />
-              </div>
-              <div>
-                <label className="block text-zinc-500 mb-1">Child Policy</label>
-                <textarea rows={2} value={tkChild} onChange={(e) => setTkChild(e.target.value)} className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-black text-zinc-900 outline-none resize-none" placeholder="Child policy..." />
-              </div>
-
-              <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-2.5">
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={tkTrending}
-                    onChange={(e) => setTkTrending(e.target.checked)}
-                    className="w-4 h-4 accent-amber-500 rounded"
-                  />
-                  <span className="font-extrabold text-zinc-900 inline-flex items-center gap-1">
-                    <Flame className="w-3.5 h-3.5 text-amber-600" />
-                    Mark as Trending Activity / Pass
-                  </span>
-                </label>
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={tkMarketplaceEnabled}
-                    onChange={(e) => setTkMarketplaceEnabled(e.target.checked)}
-                    className="w-4 h-4 accent-emerald-700 rounded"
-                  />
-                  <span className="font-extrabold text-emerald-950">
-                    Promote on External Marketplace Hub (GetYourGuide / Viator / TripAdvisor / Klook)
-                  </span>
-                </label>
-                <input
-                  value={tkGygUrl}
-                  onChange={(e) => setTkGygUrl(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl font-semibold text-zinc-900 outline-none"
-                  placeholder="GetYourGuide URL (Optional)"
-                />
-                <input
-                  value={tkViatorUrl}
-                  onChange={(e) => setTkViatorUrl(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl font-semibold text-zinc-900 outline-none"
-                  placeholder="Viator URL (Optional)"
-                />
-                <input
-                  value={tkTripadvisorUrl}
-                  onChange={(e) => setTkTripadvisorUrl(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl font-semibold text-zinc-900 outline-none"
-                  placeholder="TripAdvisor URL (Optional)"
-                />
-                <input
-                  value={tkKlookUrl}
-                  onChange={(e) => setTkKlookUrl(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl font-semibold text-zinc-900 outline-none"
-                  placeholder="Klook URL (Optional)"
-                />
-              </div>
-
-              <div className="pt-2 border-t border-zinc-100">
-                <div className="flex justify-between items-center mb-2">
-                  <label className="block text-zinc-500">Ticket Categories</label>
-                  <button type="button" onClick={() => setTkCats([...tkCats, { name: '', price: 0, description: '' }])} className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2 py-1 rounded-md">
-                    + Add Category
-                  </button>
-                </div>
-                <div className="space-y-3 max-h-48 overflow-y-auto pr-2">
-                  {tkCats.map((cat, i) => (
-                    <div key={i} className="bg-zinc-50 border border-zinc-200 p-3 rounded-xl relative grid grid-cols-1 gap-2">
-                      <button type="button" onClick={() => setTkCats(tkCats.filter((_, idx) => idx !== i))} className="absolute top-2 right-2 text-rose-500 font-bold text-xs p-1">X</button>
-                      <div>
-                        <span className="text-[0.65rem] font-bold text-zinc-400 uppercase">Category Name</span>
-                        <input value={cat.name} onChange={e => { const r = [...tkCats]; r[i].name = e.target.value; setTkCats(r); }} className="w-full p-2 bg-white border border-zinc-200 rounded-lg text-xs font-bold outline-none mt-1" placeholder="e.g. Adult Entry (Non-Malaysian)" />
-                      </div>
-                      <div className="grid grid-cols-1 gap-2">
-                        <div>
-                          <span className="text-[0.65rem] font-bold text-zinc-400 uppercase">Price (RM)</span>
-                          <input type="number" value={cat.price} onChange={e => { const r = [...tkCats]; r[i].price = parseInt(e.target.value)||0; setTkCats(r); }} className="w-full p-2 bg-white border border-zinc-200 rounded-lg text-xs font-bold outline-none mt-1" />
-                        </div>
-                        <div>
-                          <span className="text-[0.65rem] font-bold text-zinc-400 uppercase">Description</span>
-                          <input value={cat.description} onChange={e => { const r = [...tkCats]; r[i].description = e.target.value; setTkCats(r); }} className="w-full p-2 bg-white border border-zinc-200 rounded-lg text-xs font-bold outline-none mt-1" placeholder="e.g. Valid for ages 13+" />
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex gap-3 pt-4">
-                <button
-                  type="submit"
-                  className="flex-1 bg-rose-600 text-white py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-rose-700 cursor-pointer border-none"
-                >
-                  Save Attraction
-                </button>
-                {editingTkIdx >= 0 && (
-                  <button
-                    type="button"
-                    onClick={handleDeleteTicket}
-                    className="flex-1 bg-red-50 text-red-600 py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-red-100 cursor-pointer border-none"
-                  >
-                    Delete Entry
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setEditingTkIdx(null)}
-                  className="flex-1 bg-zinc-100 text-zinc-800 py-3.5 rounded-full font-black text-xs uppercase tracking-wider hover:bg-zinc-200 cursor-pointer border-none"
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {/* Guided Step-by-Step Product Creator & Options Editor */}
+      {wizardState && (
+        <React.Fragment key={wizardState.sessionKey || `${wizardState.kind}-${wizardState.item?.id || 'new'}`}>
+          <AdminProductWizard
+            mode={wizardState.mode}
+            initialKind={wizardState.kind}
+            initialItem={wizardState.item}
+            imageMap={IMAGE_MAP}
+            onSave={handleWizardSave}
+            onDelete={handleWizardDelete}
+            onCancel={() => setWizardState(null)}
+            onToast={showToast}
+          />
+        </React.Fragment>
       )}
 
       {/* 5. Agent Portal Setup/Top-Up Modal */}

@@ -20,6 +20,7 @@ import {
   PartnerLogoItem,
   AvailableFlight,
   PackagePoster,
+  DestinationSpotlight,
   GlobalSettings
 } from '../types';
 import {
@@ -30,6 +31,7 @@ import {
   DEFAULT_FLIGHT_PARTNER_LOGOS,
   DEFAULT_AVAILABLE_FLIGHTS,
   DEFAULT_PACKAGE_POSTERS,
+  DEFAULT_DESTINATION_SPOTLIGHTS,
   DEFAULT_SEO_KEYWORDS,
   DEFAULT_GLOBAL_SETTINGS
 } from '../data';
@@ -45,20 +47,24 @@ import {
   Award,
   Globe,
   Info,
-  Building2,
   Plane,
-  Tv,
   Image as ImageIcon,
   RefreshCw,
-  Eye,
-  EyeOff,
   CheckCircle2,
   AlertCircle,
   Sliders,
-  Tag
+  Tag,
+  MapPin,
+  ArrowUp,
+  ArrowDown,
+  Crop,
+  GripVertical,
+  Sparkles,
+  Mic
 } from 'lucide-react';
 import LogoQuickUploader from './LogoQuickUploader';
 import VideoUploaderWithProgress from './VideoUploaderWithProgress';
+import PhotoCropPositionModal from './PhotoCropPositionModal';
 import {
   getVideoSourceMode,
   getUploadedServerVideoUrl,
@@ -67,7 +73,27 @@ import {
   ensureUploadedVideoSyncedToServer,
   DEFAULT_SCENIC_HERO_VIDEO
 } from '../lib/videoStorage';
-import { uploadCmsPhoto } from '../lib/photoStorage';
+import {
+  uploadCmsPhoto,
+  uploadCatalogPhoto,
+  parsePhotoPosition,
+  resolveCatalogPhoto
+} from '../lib/photoStorage';
+import { IMAGE_MAP } from '../data';
+
+type CmsSubTabId =
+  | 'logo_brand'
+  | 'hero_video'
+  | 'hero_copy'
+  | 'smart_search'
+  | 'destinations'
+  | 'partner_marquee'
+  | 'customer_media'
+  | 'social_media'
+  | 'seo'
+  | 'flights_cms'
+  | 'posters_cms'
+  | 'marketplace_cms';
 
 interface HomepageCmsPanelProps {
   settings: any[];
@@ -75,6 +101,7 @@ interface HomepageCmsPanelProps {
   setSettings?: (newSettings: any[]) => Promise<void> | void;
   showToast: (msg: string) => void;
   onSwitchTab?: (tabId: string) => void;
+  sectionGroup?: 'logo_hero' | 'highlights_media' | 'seo' | 'ota_marketplaces';
 }
 
 export default function HomepageCmsPanel({
@@ -82,7 +109,8 @@ export default function HomepageCmsPanel({
   onUpdateSettings,
   setSettings,
   showToast,
-  onSwitchTab
+  onSwitchTab,
+  sectionGroup
 }: HomepageCmsPanelProps) {
   const getSafeActiveLogo = (rawUrl?: string): string => {
     if (
@@ -153,23 +181,10 @@ export default function HomepageCmsPanel({
     packagePosters: Array.isArray(g?.packagePosters)
       ? g.packagePosters
       : DEFAULT_PACKAGE_POSTERS,
-    partnerReelStyle: g?.partnerReelStyle || DEFAULT_GLOBAL_SETTINGS.partnerReelStyle || 'live-video-sequence',
-    partnerReelStageDuration:
-      g?.partnerReelStageDuration !== undefined
-        ? Number(g.partnerReelStageDuration)
-        : Number(DEFAULT_GLOBAL_SETTINGS.partnerReelStageDuration || 7),
-    partnerReelBgVideoUrl:
-      g?.partnerReelBgVideoUrl !== undefined
-        ? g.partnerReelBgVideoUrl
-        : DEFAULT_GLOBAL_SETTINGS.partnerReelBgVideoUrl || '',
-    partnerReelAutoPlay:
-      g?.partnerReelAutoPlay !== undefined
-        ? Boolean(g.partnerReelAutoPlay)
-        : true,
-    partnerReelShowHud:
-      g?.partnerReelShowHud !== undefined
-        ? Boolean(g.partnerReelShowHud)
-        : true
+    destinationSpotlights:
+      Array.isArray(g?.destinationSpotlights) && g.destinationSpotlights.length > 0
+        ? g.destinationSpotlights
+        : DEFAULT_DESTINATION_SPOTLIGHTS
   });
 
   const [formState, setFormState] = useState<GlobalSettings>(() =>
@@ -180,23 +195,26 @@ export default function HomepageCmsPanel({
     formStateRef.current = formState;
   }, [formState]);
 
-  const [activeSubTab, setActiveSubTab] = useState<
-    | 'logo_brand'
-    | 'hero_video'
-    | 'hero_copy'
-    | 'partner_marquee'
-    | 'customer_media'
-    | 'social_media'
-    | 'seo'
-    | 'flights_cms'
-    | 'posters_cms'
-    | 'marketplace_cms'
-  >('logo_brand');
+  const defaultTabForGroup = (group?: HomepageCmsPanelProps['sectionGroup']): CmsSubTabId => {
+    if (group === 'highlights_media') return 'destinations';
+    if (group === 'seo') return 'seo';
+    if (group === 'ota_marketplaces') return 'marketplace_cms';
+    return 'logo_brand';
+  };
+
+  const [activeSubTab, setActiveSubTab] = useState<CmsSubTabId>(() =>
+    defaultTabForGroup(sectionGroup)
+  );
+
+  useEffect(() => {
+    if (sectionGroup) {
+      setActiveSubTab(defaultTabForGroup(sectionGroup));
+    }
+  }, [sectionGroup]);
 
   const [syncStatus, setSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'quota_warning' | 'error'>('saved');
   const [lastSavedTime, setLastSavedTime] = useState<string>('Synced with Firebase');
   const [syncErrorMsg, setSyncErrorMsg] = useState<string | null>(null);
-  const [showLiveReelPreview, setShowLiveReelPreview] = useState<boolean>(true);
   const [showFirebaseConfigDrawer, setShowFirebaseConfigDrawer] = useState<boolean>(false);
   const [customFirebaseInput, setCustomFirebaseInput] = useState<string>('');
   const [firebaseTestResult, setFirebaseTestResult] = useState<FirebaseConnectionCheckResult | null>(null);
@@ -480,35 +498,58 @@ export default function HomepageCmsPanel({
     enabled: true
   });
 
-  // New OTA Partner state
-  const [newOta, setNewOta] = useState<Partial<OtaPartner>>({
+  // New Destination Spotlight state
+  const [newSpotlight, setNewSpotlight] = useState<Partial<DestinationSpotlight>>({
     name: '',
-    logoUrl: '',
-    roleBadge: 'Official Malaysia Local Supplier',
-    description: '',
-    rating: '4.9 / 5.0',
-    reviewsCount: '10,000+ Verified Bookings',
-    accentColor: '#10b981',
-    verified: true
+    subtitle: '',
+    imageUrl: '',
+    filterDestination: '',
+    startingPriceRm: 299,
+    enabled: true
   });
 
-  // New Contracted Hotel Logo state
-  const [newHotelLogo, setNewHotelLogo] = useState<Partial<PartnerLogoItem>>({
-    name: '',
-    logoUrl: '',
-    subtitle: 'Kuala Lumpur • 5-Star Contract',
-    badgeText: 'Direct Room Allotment',
-    accentColor: '#10b981'
-  });
+  // Destination Spotlight crop/enhance modal & drag-and-drop reorder state
+  const [editingSpotlightCrop, setEditingSpotlightCrop] = useState<{
+    target: 'new' | number;
+    photoValue: string;
+    resolvedUrl: string;
+    label: string;
+  } | null>(null);
+  const [draggedSpotlightIdx, setDraggedSpotlightIdx] = useState<number | null>(null);
 
-  // New Flight Partnership Logo state
-  const [newFlightLogo, setNewFlightLogo] = useState<Partial<PartnerLogoItem>>({
-    name: '',
-    logoUrl: '',
-    subtitle: 'KLIA Domestic & International Routes',
-    badgeText: 'Official Aviation Partner',
-    accentColor: '#38bdf8'
-  });
+  const moveDestinationSpotlight = (fromIdx: number, toIdx: number) => {
+    const list = [...(formStateRef.current.destinationSpotlights || [])];
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= list.length || toIdx >= list.length || fromIdx === toIdx) {
+      return;
+    }
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    saveToFirebase(
+      { destinationSpotlights: list },
+      `Moved "${moved.name}" to position #${toIdx + 1}!`
+    );
+  };
+
+  const handleHdDestinationUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    onResult: (url: string, cleanName: string) => void
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const cleanFileName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
+    e.target.value = '';
+    try {
+      showToast('Uploading HD destination photo...');
+      const uploaded = await uploadCatalogPhoto(file, 'cms', 1600, false);
+      if (uploaded?.url) {
+        onResult(uploaded.url, cleanFileName);
+        return;
+      }
+    } catch (err: any) {
+      console.debug('[HomepageCmsPanel] HD destination upload fallback:', err);
+    }
+    handleFileUpload(e, onResult, 1600);
+  };
 
   // New Partner Marquee Logo state
   const [newMarqueeLogo, setNewMarqueeLogo] = useState<Partial<PartnerLogoItem>>({
@@ -549,6 +590,39 @@ export default function HomepageCmsPanel({
     priceLabel: 'From RM 899',
     validUntil: 'Limited Allocation'
   });
+
+  // Live Self-Learning Engine Insights (fetched when Smart Search tab is open)
+  const [learningInsights, setLearningInsights] = useState<{
+    totalSignals: number;
+    catalogIndexedCount: number;
+    trendingKeywords: string[];
+    topPairings: string[];
+  } | null>(null);
+  const [loadingInsights, setLoadingInsights] = useState(false);
+
+  const fetchLearningInsights = () => {
+    setLoadingInsights(true);
+    fetch('/api/ai/insights')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.ok) {
+          setLearningInsights({
+            totalSignals: Number(data.totalSignals) || 0,
+            catalogIndexedCount: Number(data.catalogIndexedCount) || 0,
+            trendingKeywords: Array.isArray(data.trendingKeywords) ? data.trendingKeywords : [],
+            topPairings: Array.isArray(data.topPairings) ? data.topPairings : []
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoadingInsights(false));
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'smart_search') {
+      fetchLearningInsights();
+    }
+  }, [activeSubTab]);
 
   // Keep matching partnerMarqueeLogos entry in sync when an OTA partner logo is updated
   const syncPartnerMarqueeWithOta = (
@@ -954,38 +1028,49 @@ service firebase.storage {
         )}
       </div>
 
-      {/* Sub-Navigation Tabs: 9 Unified, Dedicated Sections */}
-      <div className="flex flex-wrap items-center gap-2 bg-zinc-100 p-1.5 rounded-2xl border border-zinc-200">
-        {[
-          { id: 'logo_brand', label: '1. Brand Logo & Header', icon: ImageIcon },
-          { id: 'hero_video', label: '2. Hero & Featured Video', icon: Video },
-          { id: 'hero_copy', label: '3. Hero Headlines & Content', icon: Sliders },
-          { id: 'partner_marquee', label: '4. Partner Preview Ticker', icon: Award },
-          { id: 'customer_media', label: '5. Guest Photos & Videos', icon: Camera },
-          { id: 'social_media', label: '6. Social Media Presence', icon: Share2 },
-          { id: 'seo', label: '7. SEO & Trending Keywords', icon: Globe },
-          { id: 'flights_cms', label: '8. Available Flights & Status', icon: Plane },
-          { id: 'posters_cms', label: '9. Ongoing Posters', icon: Tag },
-          { id: 'marketplace_cms', label: '10. Viator & TripAdvisor Portals', icon: Globe }
-        ].map((tab) => {
-          const IconComp = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveSubTab(tab.id as any)}
-              className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-                activeSubTab === tab.id
-                  ? 'bg-zinc-950 text-white shadow-sm'
-                  : 'text-zinc-600 hover:text-zinc-950 hover:bg-white/60'
-              }`}
-            >
-              <IconComp className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {/* Scoped Sub-Navigation Tabs (Hidden when a single-section group is active) */}
+      {(() => {
+        const allTabs: { id: CmsSubTabId; label: string; icon: any; group: string }[] = [
+          { id: 'logo_brand', label: 'Brand Logo & Header', icon: ImageIcon, group: 'logo_hero' },
+          { id: 'hero_video', label: 'Hero Backdrop Video', icon: Video, group: 'logo_hero' },
+          { id: 'hero_copy', label: 'Hero Headlines & Copy', icon: Sliders, group: 'logo_hero' },
+          { id: 'smart_search', label: 'Smart Search & Messages', icon: Sparkles, group: 'logo_hero' },
+          { id: 'destinations', label: 'Popular Destinations', icon: MapPin, group: 'highlights_media' },
+          { id: 'partner_marquee', label: 'Partner Marquee', icon: Award, group: 'highlights_media' },
+          { id: 'flights_cms', label: 'Available Flights', icon: Plane, group: 'highlights_media' },
+          { id: 'posters_cms', label: 'Ongoing Posters', icon: Tag, group: 'highlights_media' },
+          { id: 'customer_media', label: 'Guest Photos & Videos', icon: Camera, group: 'highlights_media' },
+          { id: 'social_media', label: 'Social Channels', icon: Share2, group: 'highlights_media' },
+          { id: 'seo', label: 'SEO & Keywords', icon: Globe, group: 'seo' },
+          { id: 'marketplace_cms', label: 'OTA Marketplaces Hub', icon: Globe, group: 'ota_marketplaces' }
+        ];
+        const visibleTabs = sectionGroup
+          ? allTabs.filter((t) => t.group === sectionGroup)
+          : allTabs;
+        if (visibleTabs.length <= 1) return null;
+        return (
+          <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
+            {visibleTabs.map((tab) => {
+              const IconComp = tab.icon;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveSubTab(tab.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                    activeSubTab === tab.id
+                      ? 'bg-[#0D1B3E] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-950 hover:bg-white/70'
+                  }`}
+                >
+                  <IconComp className="w-3.5 h-3.5" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {/* =====================================================================
           SUB-TAB 1: BRAND LOGO & AUTO-CROP EDGE-TO-EDGE
@@ -1269,6 +1354,301 @@ service firebase.storage {
           </div>
         </div>
       )}
+
+      {/* =====================================================================
+          SUB-TAB 1D: SMART SEARCH ENGINE & CUSTOMIZABLE RESPONSE MESSAGES
+      ===================================================================== */}
+      {activeSubTab === 'smart_search' && (() => {
+        const smartCfg = formState.smartSearchConfig || { mode: 'catalog_only' as const };
+        const updateSmartCfg = (patch: Partial<NonNullable<GlobalSettings['smartSearchConfig']>>, saveNow = false) => {
+          const next = {
+            mode: smartCfg.mode || 'catalog_only',
+            ...smartCfg,
+            ...patch
+          };
+          if (saveNow) {
+            saveToFirebase({ smartSearchConfig: next }, 'Smart Search & Response Messages saved!');
+          } else {
+            updateFieldWithAutoSave({ smartSearchConfig: next });
+          }
+        };
+        return (
+          <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-6 max-w-4xl">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-base font-black text-slate-950 flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-[#0066FF]" />
+                  Smart Search Engine &amp; Custom Response Messages
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Powers the hero Search &amp; Build Trip engine using your live website data with zero API failures. Customize the response tone and quick prompts below.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => saveToFirebase(undefined, 'Smart Search settings saved to Firebase!')}
+                className="bg-[#0066FF] hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Check className="w-3.5 h-3.5" /> Save Settings
+              </button>
+            </div>
+
+            {/* Engine Mode Selector: Self-Learning Zero-API Default vs Optional External AI Backup */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => updateSmartCfg({ mode: 'catalog_only' }, true)}
+                className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                  (smartCfg.mode || 'catalog_only') === 'catalog_only'
+                    ? 'border-[#0066FF] bg-blue-50/70 ring-2 ring-blue-100'
+                    : 'border-slate-200 bg-slate-50 hover:bg-white'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-[#0D1B3E]">
+                    Self-Learning Website Engine (Zero APIs)
+                  </div>
+                  {(smartCfg.mode || 'catalog_only') === 'catalog_only' && (
+                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#0066FF] text-white">
+                      Active
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
+                  100% free &amp; zero external APIs. Learns automatically from your live catalog, typo/voice matches, and customer clicks &amp; bookings in Firestore to rank results and build custom trips.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => updateSmartCfg({ mode: 'auto' }, true)}
+                className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                  smartCfg.mode === 'auto'
+                    ? 'border-[#0066FF] bg-blue-50/70 ring-2 ring-blue-100'
+                    : 'border-slate-200 bg-slate-50 hover:bg-white'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-[#0D1B3E]">
+                    External AI API Backup (Optional)
+                  </div>
+                  {smartCfg.mode === 'auto' && (
+                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#0066FF] text-white">
+                      Enabled
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
+                  Keep OFF for zero API usage. Turn ON anytime as a backup to use Gemini AI when credits are active—automatically falls back to your local Self-Learning Engine with zero errors.
+                </p>
+              </button>
+            </div>
+
+            {/* Double-Tap Voice Command Control + Live Self-Learning Knowledge Monitor */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-5 p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-xs font-extrabold text-[#0D1B3E] flex items-center gap-1.5">
+                    <Mic className="w-4 h-4 text-[#0066FF]" />
+                    <span>Double-Tap Voice Command</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Visitors can double-tap the search bar (or tap the mic icon) and speak any ticket, hotel, transfer, flight, or custom Malaysia package—100% free using built-in browser speech recognition.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSmartCfg(
+                      { voiceSearchEnabled: smartCfg.voiceSearchEnabled === false },
+                      true
+                    )
+                  }
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                    smartCfg.voiceSearchEnabled !== false
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                  }`}
+                >
+                  {smartCfg.voiceSearchEnabled !== false
+                    ? 'Voice Command: ON (Double-Tap + Mic)'
+                    : 'Voice Command: OFF (Click to Enable)'}
+                </button>
+              </div>
+
+              <div className="lg:col-span-7 p-4 rounded-2xl bg-blue-50/50 border border-blue-200/80 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-[#0D1B3E]">
+                    Live Self-Learning Website Memory (Firestore Synced)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={fetchLearningInsights}
+                    disabled={loadingInsights}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0066FF] hover:underline cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loadingInsights ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="bg-white rounded-xl p-2.5 border border-blue-100">
+                    <div className="text-[10.5px] font-bold text-slate-500 uppercase">Live Items Indexed</div>
+                    <div className="text-lg font-extrabold text-[#0D1B3E] tabular-nums">
+                      {learningInsights?.catalogIndexedCount ?? '—'}
+                    </div>
+                  </div>
+                  <div className="bg-white rounded-xl p-2.5 border border-blue-100">
+                    <div className="text-[10.5px] font-bold text-slate-500 uppercase">Customer Signals Learned</div>
+                    <div className="text-lg font-extrabold text-[#0066FF] tabular-nums">
+                      {learningInsights?.totalSignals ?? '—'}
+                    </div>
+                  </div>
+                </div>
+                {learningInsights && learningInsights.trendingKeywords.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span className="text-[10.5px] font-bold text-slate-500">Top learned terms:</span>
+                    {learningInsights.trendingKeywords.slice(0, 6).map((kw) => (
+                      <span
+                        key={kw}
+                        className="px-2 py-0.5 rounded-full bg-white border border-blue-200 text-[10.5px] font-bold text-[#0D1B3E]"
+                      >
+                        {kw}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Brand Badge Label */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Smart Assistant Header Title
+                </label>
+                <input
+                  type="text"
+                  value={smartCfg.brandBadgeLabel ?? 'GFK Smart Trip Architect'}
+                  onChange={(e) => updateSmartCfg({ brandBadgeLabel: e.target.value })}
+                  placeholder="GFK Smart Trip Architect"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                />
+              </div>
+              <div className="p-3 rounded-2xl bg-blue-50/60 border border-blue-100 text-[11px] text-slate-700">
+                <strong className="text-[#0D1B3E] block mb-1">Dynamic Placeholders Available:</strong>
+                Use <code className="bg-white px-1 rounded font-bold">{'{destination}'}</code>,{' '}
+                <code className="bg-white px-1 rounded font-bold">{'{days}'}</code>,{' '}
+                <code className="bg-white px-1 rounded font-bold">{'{travelers}'}</code>, and{' '}
+                <code className="bg-white px-1 rounded font-bold">{'{count}'}</code> inside any response message below.
+              </div>
+            </div>
+
+            {/* Customizable Response Messages */}
+            <div className="space-y-3">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                Customizable Response Messages (Shown When Visitors Search)
+              </div>
+              {[
+                {
+                  key: 'defaultSummaryTemplate' as const,
+                  label: 'AI Trip Finder (All Services)',
+                  placeholder:
+                    'We matched {count} live GFK Holidays services for {destination} and assembled a customizable {days}-day plan for {travelers} travellers at direct local operator rates.'
+                },
+                {
+                  key: 'packagesTemplate' as const,
+                  label: 'Packages Tab Message',
+                  placeholder:
+                    'Showing {count} top GFK Holidays tour packages for {destination}, plus a customizable {days}-day bundle you can tailor and book direct.'
+                },
+                {
+                  key: 'ticketsTemplate' as const,
+                  label: 'Tickets Tab Message',
+                  placeholder:
+                    'Found {count} instant-voucher attraction tickets for {destination}, plus a smart pass & transfer bundle ready to customize below.'
+                },
+                {
+                  key: 'hotelsTemplate' as const,
+                  label: 'Hotels Tab Message',
+                  placeholder:
+                    'Matched {count} contracted GFK Holidays hotels in {destination} and paired your stay with airport pickup and local sightseeing.'
+                },
+                {
+                  key: 'transfersTemplate' as const,
+                  label: 'Transfers Tab Message',
+                  placeholder:
+                    'Found {count} private chauffeur transfer options for {destination} with instant vehicle pricing for {travelers} travellers.'
+                },
+                {
+                  key: 'flightsTemplate' as const,
+                  label: 'Flights Tab Message',
+                  placeholder:
+                    'Matched {count} live GFK Holidays flight allocations and ground services for {destination}, ready for group fare inquiry or direct booking.'
+                },
+                {
+                  key: 'fallbackTemplate' as const,
+                  label: 'Custom Architect Alternative Message (When searched item is not directly listed — never says "not available")',
+                  placeholder:
+                    'We crafted a tailored {days}-day {destination} itinerary for {travelers} travellers from our live GFK Holidays inventory, plus the closest ready-to-book matches below.'
+                }
+              ].map((field) => (
+                <div key={field.key}>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    {field.label}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={(smartCfg as any)[field.key] ?? ''}
+                    onChange={(e) => updateSmartCfg({ [field.key]: e.target.value })}
+                    placeholder={field.placeholder}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 resize-none"
+                  />
+                </div>
+              ))}
+            </div>
+
+            {/* Quick Prompt Suggestions */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Hero Quick Search Suggestions (1 per line, up to 4 chips)
+              </label>
+              <textarea
+                rows={4}
+                value={(smartCfg.quickPrompts || []).join('\n')}
+                onChange={(e) =>
+                  updateSmartCfg({
+                    quickPrompts: e.target.value
+                      .split('\n')
+                      .map((line) => line.trim())
+                      .filter(Boolean)
+                      .slice(0, 4)
+                  })
+                }
+                placeholder={
+                  '4 days Kuala Lumpur & Genting family trip with hotel & tickets\nLangkawi 3 days couple escape with island hopping\nSunway Lagoon tickets & private transfer'
+                }
+                className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
+              />
+            </div>
+
+            {/* Result Priority & Tab Control Guide */}
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs text-slate-600">
+              <div className="font-extrabold text-[#0D1B3E]">
+                How Smart Ordering &amp; Hero Tabs Work:
+              </div>
+              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11.5px]">
+                <li><strong>Listed Item Found:</strong> Exact searched item appears FIRST → GFK Smart Trip Architect → Best Direct Matches</li>
+                <li><strong>Not Directly Listed:</strong> Never says &ldquo;not available&rdquo; — GFK Smart Trip Architect appears FIRST → Closest Best Matches</li>
+                <li><strong>Packages:</strong> Admin → Packages Catalog</li>
+                <li><strong>Tickets:</strong> Admin → Attraction Tickets</li>
+                <li><strong>Hotels:</strong> Admin → Contracted Hotels</li>
+                <li><strong>Transfers &amp; Flights:</strong> Admin → Private Transfers / Available Flights</li>
+              </ul>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* =====================================================================
           SUB-TAB 2: CUSTOMER PHOTOS, VIDEOS & ANIMATION STYLE
@@ -1796,1069 +2176,389 @@ service firebase.storage {
       )}
 
       {/* =====================================================================
-          SUB-TAB 4: LIVE-VIDEO SEQUENCED PARTNERSHIP BROADCAST REEL
-                     (01. HOTEL LOGOS -> 02. SUPPLIER PLATFORMS -> 03. FLIGHT LOGOS)
+          POPULAR HOLIDAY DESTINATIONS SPOTLIGHT MANAGER (LIVE ON HOMEPAGE)
       ===================================================================== */}
-      {false && (
-        <div className="space-y-6">
-          {/* 1. LIVE VIDEO BROADCAST ANIMATION ENGINE SETTINGS */}
-          <div className="bg-white rounded-3xl p-6 border border-zinc-200 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
-              <div>
-                <h3 className="text-base font-black text-zinc-950 flex items-center gap-2">
-                  <Tv className="w-5 h-5 text-emerald-700" />
-                  Live-Video Sequenced Partnership Reel — Animation &amp; Duration Controls
-                </h3>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  Plays Contracted Hotel Logos first → finishes → plays Registered Supplier Platform Logos → finishes → plays Flight Partnership Logos. Every change below saves immediately to Firebase!
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowLiveReelPreview(!showLiveReelPreview)}
-                  className="text-xs font-bold text-zinc-800 bg-zinc-100 hover:bg-zinc-200 px-3.5 py-2 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {showLiveReelPreview ? (
-                    <>
-                      <EyeOff className="w-4 h-4" /> Hide Live Video Preview
-                    </>
-                  ) : (
-                    <>
-                      <Eye className="w-4 h-4" /> Show Live Video Preview
-                    </>
-                  )}
-                </button>
-                {onSwitchTab && (
+      {activeSubTab === 'destinations' && (
+        <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h3 className="text-base font-black text-slate-950 flex items-center gap-2">
+                <MapPin className="w-5 h-5 text-[#0066FF]" />
+                Popular Holiday Destinations Carousel ({(formState.destinationSpotlights || []).length} Cards)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Directly powers the &quot;Popular holiday destinations&quot; photo cards on the homepage. Clicking &quot;View trip&quot; filters the live catalog to that destination.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  saveToFirebase(
+                    { destinationSpotlights: DEFAULT_DESTINATION_SPOTLIGHTS },
+                    'Restored default Malaysia Popular Destinations!'
+                  )
+                }
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Reset Defaults
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  saveToFirebase(undefined, 'Popular Destinations saved to Firebase!')
+                }
+                className="bg-[#0066FF] hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" /> Save Destinations
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end bg-blue-50/50 p-4 rounded-2xl border border-blue-200/80">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Destination Name
+              </label>
+              <input
+                type="text"
+                value={newSpotlight.name || ''}
+                onChange={(e) => setNewSpotlight({ ...newSpotlight, name: e.target.value })}
+                placeholder="e.g. Langkawi"
+                className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Short Subtitle (1 line)
+              </label>
+              <input
+                type="text"
+                value={newSpotlight.subtitle || ''}
+                onChange={(e) => setNewSpotlight({ ...newSpotlight, subtitle: e.target.value })}
+                placeholder="Sky Bridge and island views"
+                className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-800"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Starting Price (RM)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={newSpotlight.startingPriceRm ?? ''}
+                onChange={(e) =>
+                  setNewSpotlight({
+                    ...newSpotlight,
+                    startingPriceRm: Number(e.target.value) || 0
+                  })
+                }
+                placeholder="499"
+                className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-900 tabular-nums"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                HD Cover Photo (3:4 Portrait)
+              </label>
+              <div className="flex items-center gap-2">
+                {newSpotlight.imageUrl && (() => {
+                  const parsedNew = parsePhotoPosition(newSpotlight.imageUrl);
+                  return (
+                    <img
+                      src={resolveCatalogPhoto(parsedNew.src, IMAGE_MAP, 'kl')}
+                      alt="Preview"
+                      style={{ objectPosition: parsedNew.objectPosition }}
+                      className="w-9 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                  );
+                })()}
+                <label className="flex-1 flex items-center justify-center gap-1.5 p-2.5 bg-white border border-dashed border-blue-400 hover:border-blue-600 rounded-xl text-xs font-bold text-[#0066FF] cursor-pointer">
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {newSpotlight.imageUrl ? 'Replace HD' : 'Upload HD'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) =>
+                      handleHdDestinationUpload(e, (url, cleanFileName) => {
+                        setNewSpotlight((prev) => ({
+                          ...prev,
+                          name: prev.name || cleanFileName,
+                          imageUrl: url
+                        }));
+                        showToast('HD photo ready! Click "Crop & HD" to adjust or "+ Add Card".');
+                      })
+                    }
+                  />
+                </label>
+                {newSpotlight.imageUrl && (
                   <button
                     type="button"
-                    onClick={() => onSwitchTab('hotels')}
-                    className="text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-2 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                    onClick={() =>
+                      setEditingSpotlightCrop({
+                        target: 'new',
+                        photoValue: newSpotlight.imageUrl || '',
+                        resolvedUrl: resolveCatalogPhoto(newSpotlight.imageUrl, IMAGE_MAP, 'kl'),
+                        label: `Crop & Enhance: ${newSpotlight.name || 'New Destination'}`
+                      })
+                    }
+                    className="px-2.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    title="Crop to 3:4 & Enhance HD Quality"
                   >
-                    <Building2 className="w-4 h-4" /> Edit Hotel Room Rates →
+                    <Crop className="w-3.5 h-3.5" />
+                    <span>Crop</span>
                   </button>
                 )}
               </div>
             </div>
-
-            {/* 3 Animation Action / Style Cards (Auto-Saves Immediately on Click) */}
-            <div>
-              <label className="block text-xs font-black uppercase tracking-wider text-zinc-700 mb-2.5">
-                Choose Live Broadcast Animation Action / Style (Clicks Save Immediately to Firebase):
-              </label>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {[
-                  {
-                    id: 'live-video-sequence',
-                    title: '1. Live Video Sequenced Broadcast (Default)',
-                    desc: 'Plays Hotel Logos → finishes → plays Supplier Platforms → finishes → plays Flight Logos with live camera spotlight & timeline'
-                  },
-                  {
-                    id: 'spotlight-stage',
-                    title: '2. Full-Screen Jumbo Stage Broadcast',
-                    desc: 'Zooms into each partner logo one-by-one in sequence across Hotels → Suppliers → Flights like a TV commercial'
-                  },
-                  {
-                    id: 'triple-cinema-stream',
-                    title: '3. Triple-Tier Continuous Cinema Stream',
-                    desc: 'Displays all 3 sequenced tiers flowing simultaneously in alternating cinema marquee tracks'
+            <div className="sm:col-span-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!newSpotlight.name?.trim()) {
+                    showToast('Please enter a Destination Name first.');
+                    return;
                   }
-                ].map((mode) => {
-                  const isSelected =
-                    (formState.partnerReelStyle || 'live-video-sequence') === mode.id;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      onClick={() =>
-                        saveToFirebase(
-                          { partnerReelStyle: mode.id as any },
-                          `Animation style changed to "${mode.title}" & saved to Firebase!`
-                        )
-                      }
-                      className={`p-4 rounded-2xl border text-left transition-all cursor-pointer relative ${
-                        isSelected
-                          ? 'bg-zinc-950 text-white border-zinc-950 shadow-md ring-2 ring-emerald-500/40'
-                          : 'bg-zinc-50 hover:bg-white text-zinc-800 border-zinc-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className="text-xs font-black">{mode.title}</span>
-                        {isSelected && (
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase">
-                            Active
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className={`text-[11px] leading-relaxed ${
-                          isSelected ? 'text-zinc-300' : 'text-zinc-500'
-                        }`}
-                      >
-                        {mode.desc}
-                      </div>
-                    </button>
+                  const cleanName = newSpotlight.name.trim();
+                  const item: DestinationSpotlight = {
+                    id: `dest-${Date.now()}`,
+                    name: cleanName,
+                    subtitle: newSpotlight.subtitle?.trim() || 'Direct local tours & stays',
+                    imageUrl: newSpotlight.imageUrl || 'kl',
+                    filterDestination: newSpotlight.filterDestination?.trim() || cleanName,
+                    startingPriceRm: Number(newSpotlight.startingPriceRm) || undefined,
+                    enabled: true
+                  };
+                  const nextList = [
+                    ...(formStateRef.current.destinationSpotlights || []),
+                    item
+                  ];
+                  saveToFirebase(
+                    { destinationSpotlights: nextList },
+                    `Added "${cleanName}" to Popular Destinations!`
                   );
-                })}
-              </div>
+                  setNewSpotlight({
+                    name: '',
+                    subtitle: '',
+                    imageUrl: '',
+                    filterDestination: '',
+                    startingPriceRm: 299,
+                    enabled: true
+                  });
+                }}
+                className="w-full bg-[#0D1B3E] hover:bg-slate-800 text-white p-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> Add Card
+              </button>
             </div>
+          </div>
 
-            {/* Duration, Auto-Play, HUD & Hotel Grid Controls (Auto-Saves Immediately) */}
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 pt-2 bg-zinc-50 p-4 rounded-2xl border border-zinc-200">
-              {/* Stage Duration Control */}
-              <div className="md:col-span-5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-black text-zinc-800">
-                    Stage Duration (Seconds per Chapter):{' '}
-                    <span className="text-emerald-700 font-mono">
-                      {formState.partnerReelStageDuration || 7}s
-                    </span>
-                  </label>
+          <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
+            <span>
+              Tip: Drag rows or use the up/down arrows to arrange display order on the homepage. Click <strong>Crop &amp; HD</strong> to frame any photo to exact 3:4 card dimensions and sharpen quality.
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {(formState.destinationSpotlights || []).map((spot, idx, allSpots) => {
+              const parsedSpot = parsePhotoPosition(spot.imageUrl);
+              const resolvedSpotUrl = resolveCatalogPhoto(parsedSpot.src, IMAGE_MAP, 'langkawi');
+              return (
+                <div
+                  key={spot.id}
+                  draggable
+                  onDragStart={() => setDraggedSpotlightIdx(idx)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (draggedSpotlightIdx !== null && draggedSpotlightIdx !== idx) {
+                      moveDestinationSpotlight(draggedSpotlightIdx, idx);
+                    }
+                    setDraggedSpotlightIdx(null);
+                  }}
+                  onDragEnd={() => setDraggedSpotlightIdx(null)}
+                  className={`grid grid-cols-1 lg:grid-cols-12 gap-3 items-center p-3.5 rounded-2xl border transition-colors ${
+                    draggedSpotlightIdx === idx
+                      ? 'bg-blue-50/70 border-[#0066FF] shadow-md'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  {/* Order Controls + 3:4 Preview + Upload / Crop & HD */}
+                  <div className="lg:col-span-3 flex items-center gap-2.5">
+                    <div className="flex flex-col items-center gap-1 shrink-0">
+                      <span
+                        title="Drag to reorder"
+                        className="text-slate-400 cursor-grab active:cursor-grabbing"
+                      >
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="text-[10px] font-black text-[#0066FF] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded tabular-nums">
+                        #{idx + 1}
+                      </span>
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveDestinationSpotlight(idx, idx - 1)}
+                          aria-label={`Move ${spot.name} up`}
+                          title="Move Up"
+                          className="p-1 rounded bg-white border border-slate-200 hover:border-[#0066FF] hover:text-[#0066FF] disabled:opacity-35 text-slate-600 cursor-pointer"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === allSpots.length - 1}
+                          onClick={() => moveDestinationSpotlight(idx, idx + 1)}
+                          aria-label={`Move ${spot.name} down`}
+                          title="Move Down"
+                          className="p-1 rounded bg-white border border-slate-200 hover:border-[#0066FF] hover:text-[#0066FF] disabled:opacity-35 text-slate-600 cursor-pointer"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="w-14 aspect-[3/4] rounded-xl bg-slate-200 overflow-hidden shrink-0 border border-slate-300 shadow-xs">
+                      <img
+                        src={resolvedSpotUrl}
+                        alt={spot.name}
+                        style={{ objectPosition: parsedSpot.objectPosition }}
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-1.5 min-w-0">
+                      <label className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-bold text-[#0066FF] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap">
+                        <Upload className="w-3 h-3 shrink-0" />
+                        <span>HD Photo</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) =>
+                            handleHdDestinationUpload(e, (url) => {
+                              const list = [...(formStateRef.current.destinationSpotlights || [])];
+                              list[idx] = { ...list[idx], imageUrl: url };
+                              saveToFirebase(
+                                { destinationSpotlights: list },
+                                `Uploaded HD photo for "${spot.name}"!`
+                              );
+                            })
+                          }
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingSpotlightCrop({
+                            target: idx,
+                            photoValue: spot.imageUrl || '',
+                            resolvedUrl: resolvedSpotUrl,
+                            label: `Crop & HD Enhance: ${spot.name}`
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                        title="Adjust 3:4 crop, focal area & HD enhancement"
+                      >
+                        <Sparkles className="w-3 h-3 text-blue-300 shrink-0" />
+                        <span>Crop &amp; HD</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={spot.name}
+                    onChange={(e) => {
+                      const list = [...(formStateRef.current.destinationSpotlights || [])];
+                      list[idx] = { ...list[idx], name: e.target.value };
+                      updateFieldWithAutoSave({ destinationSpotlights: list });
+                    }}
+                    placeholder="Destination Name"
+                    className="lg:col-span-2 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-900"
+                  />
+                  <input
+                    type="text"
+                    value={spot.subtitle}
+                    onChange={(e) => {
+                      const list = [...(formStateRef.current.destinationSpotlights || [])];
+                      list[idx] = { ...list[idx], subtitle: e.target.value };
+                      updateFieldWithAutoSave({ destinationSpotlights: list });
+                    }}
+                    placeholder="Short subtitle"
+                    className="lg:col-span-2 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-700"
+                  />
+                  <input
+                    type="text"
+                    value={spot.filterDestination}
+                    onChange={(e) => {
+                      const list = [...(formStateRef.current.destinationSpotlights || [])];
+                      list[idx] = { ...list[idx], filterDestination: e.target.value };
+                      updateFieldWithAutoSave({ destinationSpotlights: list });
+                    }}
+                    placeholder="Filter keyword (e.g. Langkawi)"
+                    className="lg:col-span-2 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-700"
+                  />
                   <input
                     type="number"
-                    min={3}
-                    max={30}
-                    value={formState.partnerReelStageDuration || 7}
+                    min={0}
+                    value={spot.startingPriceRm ?? ''}
                     onChange={(e) => {
-                      const val = Math.max(3, Math.min(30, Number(e.target.value) || 7));
-                      saveToFirebase(
-                        { partnerReelStageDuration: val },
-                        `Stage duration updated to ${val}s & saved to Firebase!`
-                      );
+                      const list = [...(formStateRef.current.destinationSpotlights || [])];
+                      list[idx] = {
+                        ...list[idx],
+                        startingPriceRm: Number(e.target.value) || undefined
+                      };
+                      updateFieldWithAutoSave({ destinationSpotlights: list });
                     }}
-                    className="w-16 px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-black text-center text-zinc-900"
+                    placeholder="From RM"
+                    className="lg:col-span-1 bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-900 tabular-nums"
                   />
-                </div>
-                <input
-                  type="range"
-                  min={3}
-                  max={25}
-                  value={formState.partnerReelStageDuration || 7}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    saveToFirebase(
-                      { partnerReelStageDuration: val },
-                      `Stage duration updated to ${val}s & saved to Firebase!`
-                    );
-                  }}
-                  className="w-full accent-emerald-700 cursor-pointer"
-                />
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] font-bold text-zinc-400 mr-1">Quick Presets:</span>
-                  {[
-                    { label: '4s Fast', val: 4 },
-                    { label: '7s Standard', val: 7 },
-                    { label: '10s Cinema', val: 10 },
-                    { label: '15s Extended', val: 15 }
-                  ].map((p) => (
-                    <button
-                      key={p.val}
-                      type="button"
-                      onClick={() =>
-                        saveToFirebase(
-                          { partnerReelStageDuration: p.val },
-                          `Stage duration set to ${p.val}s & saved to Firebase!`
-                        )
-                      }
-                      className={`px-2 py-1 rounded-md text-[10px] font-black cursor-pointer ${
-                        Number(formState.partnerReelStageDuration || 7) === p.val
-                          ? 'bg-emerald-700 text-white'
-                          : 'bg-white border border-zinc-200 text-zinc-700 hover:bg-zinc-100'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Playback & HUD Toggles */}
-              <div className="md:col-span-4 space-y-2">
-                <label className="block text-xs font-black text-zinc-800">
-                  Live Player Playback &amp; HUD Controls
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextVal = formState.partnerReelAutoPlay === false;
-                      saveToFirebase(
-                        { partnerReelAutoPlay: nextVal },
-                        `Auto-Play turned ${nextVal ? 'ON' : 'OFF'} & saved to Firebase!`
-                      );
-                    }}
-                    className={`p-2.5 rounded-xl border text-xs font-black transition-all cursor-pointer ${
-                      formState.partnerReelAutoPlay !== false
-                        ? 'bg-emerald-700 text-white border-emerald-700'
-                        : 'bg-white text-zinc-700 border-zinc-300'
-                    }`}
-                  >
-                    Auto-Play: {formState.partnerReelAutoPlay !== false ? 'ON' : 'OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextVal = formState.partnerReelShowHud === false;
-                      saveToFirebase(
-                        { partnerReelShowHud: nextVal },
-                        `Broadcast HUD turned ${nextVal ? 'ON' : 'OFF'} & saved to Firebase!`
-                      );
-                    }}
-                    className={`p-2.5 rounded-xl border text-xs font-black transition-all cursor-pointer ${
-                      formState.partnerReelShowHud !== false
-                        ? 'bg-zinc-900 text-white border-zinc-900'
-                        : 'bg-white text-zinc-700 border-zinc-300'
-                    }`}
-                  >
-                    Timeline HUD: {formState.partnerReelShowHud !== false ? 'SHOWN' : 'HIDDEN'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Hotel Cards Layout Above Reel */}
-              <div className="md:col-span-3 space-y-2">
-                <label className="block text-xs font-black text-zinc-800">
-                  Hotel Cards Layout Above Reel
-                </label>
-                <select
-                  value={formState.hotelContractsStyle || 'grid'}
-                  onChange={(e) =>
-                    saveToFirebase(
-                      { hotelContractsStyle: e.target.value as any },
-                      'Hotel cards layout saved to Firebase!'
-                    )
-                  }
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                >
-                  <option value="grid">4-Column Hotel Grid</option>
-                  <option value="sliding">Sliding Hotel Carousel</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Ambient Background Video & Section Headlines */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-zinc-700 mb-1">
-                  Ambient Background Video URL (.mp4)
-                </label>
-                <input
-                  type="text"
-                  value={formState.partnerReelBgVideoUrl || ''}
-                  onChange={(e) =>
-                    updateFieldWithAutoSave({
-                      partnerReelBgVideoUrl: e.target.value
-                    })
-                  }
-                  placeholder="https://cdn.pixabay.com/video/..."
-                  className="w-full p-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-zinc-700 mb-1">
-                  Partnership Reel Section Headline
-                </label>
-                <input
-                  type="text"
-                  value={formState.partnerReelTitle || ''}
-                  onChange={(e) =>
-                    updateFieldWithAutoSave({
-                      partnerReelTitle: e.target.value
-                    })
-                  }
-                  className="w-full p-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-zinc-700 mb-1">
-                  Partnership Reel Subtitle
-                </label>
-                <input
-                  type="text"
-                  value={formState.partnerReelSubtitle || ''}
-                  onChange={(e) =>
-                    updateFieldWithAutoSave({
-                      partnerReelSubtitle: e.target.value
-                    })
-                  }
-                  className="w-full p-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                />
-              </div>
-            </div>
-          </div>
-
-
-
-          {/* 2. STAGE 1 MANAGER: CONTRACTED HOTEL LOGOS */}
-          <div className="bg-white rounded-3xl p-6 border border-zinc-200 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
-              <div>
-                <span className="text-[10px] font-black uppercase tracking-widest text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded border border-emerald-200">
-                  STAGE 01 OF 03 • PLAYS FIRST
-                </span>
-                <h3 className="text-base font-black text-zinc-950 mt-2">
-                  Contracted Hotel Brand Logos ({(formState.hotelPartnerLogos || []).length} Logos)
-                </h3>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  Upload hotel logo photos from your device or paste URLs. Uploading or adding saves immediately to Firebase!
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  saveToFirebase(undefined, 'Stage 1 Contracted Hotel Logos saved to Firebase!')
-                }
-                className="bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
-              >
-                <Check className="w-3.5 h-3.5" /> Save Stage 1 to Firebase
-              </button>
-            </div>
-
-            {/* Add New Contracted Hotel Logo */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end bg-emerald-50/40 p-4 rounded-2xl border border-emerald-200/80">
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Hotel Brand Name
-                </label>
-                <input
-                  type="text"
-                  value={newHotelLogo.name || ''}
-                  onChange={(e) =>
-                    setNewHotelLogo({ ...newHotelLogo, name: e.target.value })
-                  }
-                  placeholder="e.g. W Kuala Lumpur"
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Location &amp; Star Tier
-                </label>
-                <input
-                  type="text"
-                  value={newHotelLogo.subtitle || ''}
-                  onChange={(e) =>
-                    setNewHotelLogo({ ...newHotelLogo, subtitle: e.target.value })
-                  }
-                  placeholder="KLCC • 5-Star Luxury"
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs text-zinc-800"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Contract Badge
-                </label>
-                <input
-                  type="text"
-                  value={newHotelLogo.badgeText || ''}
-                  onChange={(e) =>
-                    setNewHotelLogo({ ...newHotelLogo, badgeText: e.target.value })
-                  }
-                  placeholder="Direct Allotment"
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Upload Logo Photo or Paste URL
-                </label>
-                <div className="flex items-center gap-2">
-                  {newHotelLogo.logoUrl && (
-                    <div className="w-10 h-10 rounded-lg bg-zinc-900 p-1 flex items-center justify-center shrink-0">
-                      <img
-                        src={newHotelLogo.logoUrl}
-                        alt="Preview"
-                        className="max-h-full max-w-full object-contain"
-                      />
-                    </div>
-                  )}
-                  <label className="flex-1 flex items-center justify-center gap-1.5 p-2.5 bg-white border border-dashed border-emerald-400 hover:border-emerald-600 rounded-xl text-xs font-bold text-emerald-700 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span className="truncate">
-                      {newHotelLogo.logoUrl ? 'Change Photo' : 'Upload Photo'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) =>
-                        handleFileUpload(e, (dataUrl, cleanFileName) => {
-                          setNewHotelLogo((prev) => ({
-                            ...prev,
-                            name: prev.name || cleanFileName,
-                            logoUrl: dataUrl
-                          }));
-                          showToast('Logo photo loaded! Click "+ Add & Save" to publish.');
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-              </div>
-              <div className="sm:col-span-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!newHotelLogo.name && !newHotelLogo.logoUrl) {
-                      showToast('Please enter a Hotel Brand Name or upload a logo photo.');
-                      return;
-                    }
-                    const resolvedName = newHotelLogo.name || 'Contracted Hotel Partner';
-                    const fallbackLogo = `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                      resolvedName
-                    )}&background=064e3b&color=34d399&size=200&bold=true`;
-                    const item: PartnerLogoItem = {
-                      id: `hlogo-${Date.now()}`,
-                      category: 'hotel',
-                      name: resolvedName,
-                      logoUrl: newHotelLogo.logoUrl || fallbackLogo,
-                      subtitle: newHotelLogo.subtitle || 'Malaysia • Direct Hotel Contract',
-                      badgeText: newHotelLogo.badgeText || 'Direct Room Allotment',
-                      accentColor: newHotelLogo.accentColor || '#10b981',
-                      verified: true
-                    };
-                    const updatedList = [
-                      ...(formStateRef.current.hotelPartnerLogos || []),
-                      item
-                    ];
-                    saveToFirebase(
-                      { hotelPartnerLogos: updatedList },
-                      `Added "${resolvedName}" to Stage 1 & saved to Firebase!`
-                    );
-                    setNewHotelLogo({
-                      name: '',
-                      logoUrl: '',
-                      subtitle: 'Kuala Lumpur • 5-Star Contract',
-                      badgeText: 'Direct Room Allotment',
-                      accentColor: '#10b981'
-                    });
-                  }}
-                  className="w-full bg-zinc-950 hover:bg-zinc-800 text-white p-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" /> Add &amp; Save
-                </button>
-              </div>
-            </div>
-
-            {/* Existing Contracted Hotel Logos List */}
-            <div className="space-y-3">
-              {(formState.hotelPartnerLogos || []).map((hItem, idx) => (
-                <div
-                  key={hItem.id}
-                  className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center p-3.5 bg-zinc-50 rounded-2xl border border-zinc-200"
-                >
-                  <div className="md:col-span-2 flex items-center gap-2.5">
-                    <div className="w-16 h-11 rounded-xl bg-zinc-900 border border-zinc-300 flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
-                      <img
-                        src={hItem.logoUrl}
-                        alt={hItem.name}
-                        className="max-h-full max-w-full object-contain"
-                      />
-                    </div>
-                    <label className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-800 cursor-pointer flex items-center gap-1">
-                      <Upload className="w-3 h-3" />
-                      <span>Upload</span>
+                  <div className="lg:col-span-2 flex items-center justify-end gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer">
                       <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) =>
-                          handleFileUpload(e, (dataUrl) => {
-                            const list = [...(formStateRef.current.hotelPartnerLogos || [])];
-                            list[idx] = { ...list[idx], logoUrl: dataUrl };
-                            saveToFirebase(
-                              { hotelPartnerLogos: list },
-                              `Uploaded new logo for "${hItem.name}" & saved to Firebase!`
-                            );
-                          })
-                        }
+                        type="checkbox"
+                        checked={spot.enabled !== false}
+                        onChange={(e) => {
+                          const list = [...(formStateRef.current.destinationSpotlights || [])];
+                          list[idx] = { ...list[idx], enabled: e.target.checked };
+                          saveToFirebase(
+                            { destinationSpotlights: list },
+                            `${spot.name} ${e.target.checked ? 'shown' : 'hidden'} on homepage!`
+                          );
+                        }}
+                        className="w-3.5 h-3.5 accent-[#0066FF]"
                       />
+                      <span>Live</span>
                     </label>
-                  </div>
-                  <input
-                    type="text"
-                    value={hItem.name}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.hotelPartnerLogos || [])];
-                      list[idx] = { ...list[idx], name: e.target.value };
-                      updateFieldWithAutoSave({ hotelPartnerLogos: list });
-                    }}
-                    placeholder="Hotel Name"
-                    className="md:col-span-3 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-black text-zinc-900"
-                  />
-                  <input
-                    type="text"
-                    value={hItem.subtitle}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.hotelPartnerLogos || [])];
-                      list[idx] = { ...list[idx], subtitle: e.target.value };
-                      updateFieldWithAutoSave({ hotelPartnerLogos: list });
-                    }}
-                    placeholder="Location / Subtitle"
-                    className="md:col-span-3 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs text-zinc-700"
-                  />
-                  <input
-                    type="text"
-                    value={hItem.badgeText}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.hotelPartnerLogos || [])];
-                      list[idx] = { ...list[idx], badgeText: e.target.value };
-                      updateFieldWithAutoSave({ hotelPartnerLogos: list });
-                    }}
-                    placeholder="Contract Badge"
-                    className="md:col-span-2 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-emerald-700"
-                  />
-                  <input
-                    type="text"
-                    value={hItem.logoUrl}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.hotelPartnerLogos || [])];
-                      list[idx] = { ...list[idx], logoUrl: e.target.value };
-                      updateFieldWithAutoSave({ hotelPartnerLogos: list });
-                    }}
-                    placeholder="Logo URL or DataURI"
-                    className="md:col-span-1 bg-white border border-zinc-200 rounded-xl px-2 py-2 text-[11px] text-zinc-500"
-                  />
-                  <div className="md:col-span-1 flex justify-end">
                     <button
                       type="button"
                       onClick={() => {
-                        const list = (formStateRef.current.hotelPartnerLogos || []).filter(
+                        const list = (formStateRef.current.destinationSpotlights || []).filter(
                           (_, i) => i !== idx
                         );
                         saveToFirebase(
-                          { hotelPartnerLogos: list },
-                          `Removed "${hItem.name}" & saved to Firebase!`
+                          { destinationSpotlights: list },
+                          `Removed "${spot.name}" from Popular Destinations.`
                         );
                       }}
-                      className="p-2 text-red-600 hover:bg-red-50 rounded-xl cursor-pointer"
-                      title="Delete Hotel Logo"
+                      className="p-2 text-rose-600 hover:bg-rose-50 rounded-xl cursor-pointer"
+                      title="Delete Destination"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
-
-          {/* 3. STAGE 2 MANAGER: REGISTERED SUPPLIER PLATFORM LOGOS (GetYourGuide, Trip.com, Viator, etc.) */}
-          <div className="bg-white rounded-3xl p-6 border border-zinc-200 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
-              <div>
-                <span className="text-[10px] font-black uppercase tracking-widest text-amber-700 bg-amber-50 px-2.5 py-1 rounded border border-amber-200">
-                  STAGE 02 OF 03 • PLAYS AFTER HOTEL LOGOS FINISH
-                </span>
-                <h3 className="text-base font-black text-zinc-950 mt-2">
-                  Registered Supplier Platform Logos ({(formState.otaPartners || []).length} Platforms)
-                </h3>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  Upload platform logos or edit supplier credentials. Uploading or adding saves immediately to Firebase!
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  saveToFirebase(undefined, 'Stage 2 Supplier Platform Logos saved to Firebase!')
-                }
-                className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
-              >
-                <Check className="w-3.5 h-3.5" /> Save Stage 2 to Firebase
-              </button>
-            </div>
-
-            {/* Add New OTA Partner */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end bg-amber-50/40 p-4 rounded-2xl border border-amber-200/80">
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Platform Name
-                </label>
-                <input
-                  type="text"
-                  value={newOta.name || ''}
-                  onChange={(e) => setNewOta({ ...newOta, name: e.target.value })}
-                  placeholder="e.g. Booking.com"
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Supplier Role Badge
-                </label>
-                <input
-                  type="text"
-                  value={newOta.roleBadge || ''}
-                  onChange={(e) =>
-                    setNewOta({ ...newOta, roleBadge: e.target.value })
-                  }
-                  placeholder="Official Local Supplier"
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Partnership Description
-                </label>
-                <input
-                  type="text"
-                  value={newOta.description || ''}
-                  onChange={(e) =>
-                    setNewOta({ ...newOta, description: e.target.value })
-                  }
-                  placeholder="Direct contracted ground operator..."
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs text-zinc-800"
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Upload Platform Logo Photo
-                </label>
-                <div className="flex items-center gap-2">
-                  {newOta.logoUrl && (
-                    <div className="w-10 h-10 rounded-lg bg-white border border-zinc-200 p-1 flex items-center justify-center shrink-0">
-                      <img
-                        src={newOta.logoUrl}
-                        alt="Preview"
-                        className="max-h-full max-w-full object-contain"
-                      />
-                    </div>
-                  )}
-                  <label className="flex-1 flex items-center justify-center gap-1.5 p-2.5 bg-white border border-dashed border-amber-400 hover:border-amber-600 rounded-xl text-xs font-bold text-amber-800 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span className="truncate">
-                      {newOta.logoUrl ? 'Change Photo' : 'Upload Photo'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) =>
-                        handleFileUpload(e, (dataUrl, cleanFileName) => {
-                          setNewOta((prev) => ({
-                            ...prev,
-                            name: prev.name || cleanFileName,
-                            logoUrl: dataUrl
-                          }));
-                          showToast('Platform logo uploaded! Click "+ Add & Save" to publish.');
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-              </div>
-              <div className="sm:col-span-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!newOta.name && !newOta.logoUrl) {
-                      showToast('Please enter the OTA platform name or upload a logo.');
-                      return;
-                    }
-                    const resolvedName = newOta.name || 'Registered OTA Partner';
-                    const fallbackLogo = `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                      resolvedName
-                    )}&background=ffffff&color=18181b&size=200&bold=true`;
-                    const finalLogo = newOta.logoUrl || fallbackLogo;
-                    const item: OtaPartner = {
-                      id: `ota-${Date.now()}`,
-                      name: resolvedName,
-                      logoUrl: finalLogo,
-                      roleBadge: newOta.roleBadge || 'Official Local Supplier',
-                      description:
-                        newOta.description ||
-                        'Authorized Malaysian DMC & direct inventory supplier.',
-                      rating: newOta.rating || '4.9 / 5.0',
-                      reviewsCount: newOta.reviewsCount || '10,000+ Bookings',
-                      accentColor: newOta.accentColor || '#f59e0b',
-                      verified: true
-                    };
-                    const updatedList = [...(formStateRef.current.otaPartners || []), item];
-                    const syncedMarquee = syncPartnerMarqueeWithOta(resolvedName, finalLogo);
-                    saveToFirebase(
-                      { otaPartners: updatedList, partnerMarqueeLogos: syncedMarquee },
-                      `Added "${resolvedName}" to Stage 2 & saved!`
-                    );
-                    setNewOta({
-                      name: '',
-                      logoUrl: '',
-                      roleBadge: 'Official Malaysia Local Supplier',
-                      description: '',
-                      rating: '4.9 / 5.0',
-                      reviewsCount: '10,000+ Verified Bookings',
-                      accentColor: '#10b981',
-                      verified: true
-                    });
-                  }}
-                  className="w-full bg-zinc-950 hover:bg-zinc-800 text-white p-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" /> Add &amp; Save
-                </button>
-              </div>
-            </div>
-
-            {/* Existing OTA Partners List */}
-            <div className="space-y-3">
-              {(formState.otaPartners || []).map((partner, idx) => (
-                <div
-                  key={partner.id}
-                  className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center p-3.5 bg-zinc-50 rounded-2xl border border-zinc-200"
-                >
-                  <div className="md:col-span-2 flex items-center gap-2.5">
-                    <div className="w-16 h-11 rounded-xl bg-white border border-zinc-200 flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
-                      {partner.logoUrl ? (
-                        <img
-                          src={partner.logoUrl}
-                          alt={partner.name}
-                          className="max-h-full max-w-full object-contain"
-                        />
-                      ) : (
-                        <span className="text-[10px] font-black text-zinc-800">
-                          {partner.name.slice(0, 4)}
-                        </span>
-                      )}
-                    </div>
-                    <label className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[11px] font-bold text-amber-800 cursor-pointer flex items-center gap-1">
-                      <Upload className="w-3 h-3" />
-                      <span>Upload</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) =>
-                          handleFileUpload(e, (dataUrl) => {
-                            const list = (formStateRef.current.otaPartners || []).map((p) =>
-                              p.id === partner.id ? { ...p, logoUrl: dataUrl } : p
-                            );
-                            const syncedMarquee = syncPartnerMarqueeWithOta(partner.name, dataUrl);
-                            saveToFirebase(
-                              { otaPartners: list, partnerMarqueeLogos: syncedMarquee },
-                              `Uploaded & saved new logo for "${partner.name}"!`
-                            );
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-                  <input
-                    type="text"
-                    value={partner.name}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.otaPartners || [])];
-                      list[idx] = { ...list[idx], name: e.target.value };
-                      updateFieldWithAutoSave({ otaPartners: list });
-                    }}
-                    className="md:col-span-2 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-black text-zinc-900"
-                  />
-                  <input
-                    type="text"
-                    value={partner.roleBadge}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.otaPartners || [])];
-                      list[idx] = { ...list[idx], roleBadge: e.target.value };
-                      updateFieldWithAutoSave({ otaPartners: list });
-                    }}
-                    className="md:col-span-2 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-emerald-700"
-                  />
-                  <input
-                    type="text"
-                    value={partner.description}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.otaPartners || [])];
-                      list[idx] = { ...list[idx], description: e.target.value };
-                      updateFieldWithAutoSave({ otaPartners: list });
-                    }}
-                    className="md:col-span-3 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs text-zinc-700"
-                  />
-                  <input
-                    type="text"
-                    value={partner.reviewsCount}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.otaPartners || [])];
-                      list[idx] = { ...list[idx], reviewsCount: e.target.value };
-                      updateFieldWithAutoSave({ otaPartners: list });
-                    }}
-                    className="md:col-span-2 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-zinc-900"
-                  />
-                  <div className="md:col-span-1 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const list = (formStateRef.current.otaPartners || []).filter(
-                          (_, i) => i !== idx
-                        );
-                        saveToFirebase(
-                          { otaPartners: list },
-                          `Removed "${partner.name}" & saved to Firebase!`
-                        );
-                      }}
-                      className="p-2 text-red-600 hover:bg-red-50 rounded-xl cursor-pointer"
-                      title="Delete Supplier Platform"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* 4. STAGE 3 MANAGER: FLIGHT & AIRLINE PARTNERSHIP LOGOS */}
-          <div className="bg-white rounded-3xl p-6 border border-zinc-200 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
-              <div>
-                <span className="text-[10px] font-black uppercase tracking-widest text-sky-700 bg-sky-50 px-2.5 py-1 rounded border border-sky-200">
-                  STAGE 03 OF 03 • PLAYS AFTER SUPPLIER PLATFORMS FINISH
-                </span>
-                <h3 className="text-base font-black text-zinc-950 mt-2">
-                  Airline &amp; Flight Partnership Logos ({(formState.flightPartnerLogos || []).length} Logos)
-                </h3>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  Upload airline logos from your device or paste URLs. Uploading or adding saves immediately to Firebase!
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  saveToFirebase(undefined, 'Stage 3 Flight Partnership Logos saved to Firebase!')
-                }
-                className="bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
-              >
-                <Check className="w-3.5 h-3.5" /> Save Stage 3 to Firebase
-              </button>
-            </div>
-
-            {/* Add New Airline / Flight Partner Logo */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end bg-sky-50/40 p-4 rounded-2xl border border-sky-200/80">
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Airline / Flight Partner Name
-                </label>
-                <input
-                  type="text"
-                  value={newFlightLogo.name || ''}
-                  onChange={(e) =>
-                    setNewFlightLogo({ ...newFlightLogo, name: e.target.value })
-                  }
-                  placeholder="e.g. Etihad Airways"
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Route / Hub Subtitle
-                </label>
-                <input
-                  type="text"
-                  value={newFlightLogo.subtitle || ''}
-                  onChange={(e) =>
-                    setNewFlightLogo({ ...newFlightLogo, subtitle: e.target.value })
-                  }
-                  placeholder="Abu Dhabi–KLIA Inbound Tours"
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs text-zinc-800"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Partnership Badge
-                </label>
-                <input
-                  type="text"
-                  value={newFlightLogo.badgeText || ''}
-                  onChange={(e) =>
-                    setNewFlightLogo({ ...newFlightLogo, badgeText: e.target.value })
-                  }
-                  placeholder="Official Flight Partner"
-                  className="w-full p-2.5 bg-white border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900"
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-bold text-zinc-700 mb-1">
-                  Upload Airline Logo Photo
-                </label>
-                <div className="flex items-center gap-2">
-                  {newFlightLogo.logoUrl && (
-                    <div className="w-10 h-10 rounded-lg bg-zinc-900 p-1 flex items-center justify-center shrink-0">
-                      <img
-                        src={newFlightLogo.logoUrl}
-                        alt="Preview"
-                        className="max-h-full max-w-full object-contain"
-                      />
-                    </div>
-                  )}
-                  <label className="flex-1 flex items-center justify-center gap-1.5 p-2.5 bg-white border border-dashed border-sky-400 hover:border-sky-600 rounded-xl text-xs font-bold text-sky-700 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span className="truncate">
-                      {newFlightLogo.logoUrl ? 'Change Photo' : 'Upload Photo'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) =>
-                        handleFileUpload(e, (dataUrl, cleanFileName) => {
-                          setNewFlightLogo((prev) => ({
-                            ...prev,
-                            name: prev.name || cleanFileName,
-                            logoUrl: dataUrl
-                          }));
-                          showToast('Airline logo loaded! Click "+ Add & Save" to publish.');
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-              </div>
-              <div className="sm:col-span-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!newFlightLogo.name && !newFlightLogo.logoUrl) {
-                      showToast('Please enter the Airline Name or upload a logo photo.');
-                      return;
-                    }
-                    const resolvedName = newFlightLogo.name || 'Official Airline Partner';
-                    const fallbackLogo = `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                      resolvedName
-                    )}&background=172554&color=38bdf8&size=200&bold=true`;
-                    const item: PartnerLogoItem = {
-                      id: `flogo-${Date.now()}`,
-                      category: 'flight',
-                      name: resolvedName,
-                      logoUrl: newFlightLogo.logoUrl || fallbackLogo,
-                      subtitle:
-                        newFlightLogo.subtitle ||
-                        'KLIA Domestic & International Aviation Partner',
-                      badgeText: newFlightLogo.badgeText || 'Official Flight Partner',
-                      accentColor: newFlightLogo.accentColor || '#38bdf8',
-                      verified: true
-                    };
-                    const updatedList = [
-                      ...(formStateRef.current.flightPartnerLogos || []),
-                      item
-                    ];
-                    saveToFirebase(
-                      { flightPartnerLogos: updatedList },
-                      `Added "${resolvedName}" to Stage 3 & saved to Firebase!`
-                    );
-                    setNewFlightLogo({
-                      name: '',
-                      logoUrl: '',
-                      subtitle: 'KLIA Domestic & International Routes',
-                      badgeText: 'Official Aviation Partner',
-                      accentColor: '#38bdf8'
-                    });
-                  }}
-                  className="w-full bg-zinc-950 hover:bg-zinc-800 text-white p-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" /> Add &amp; Save
-                </button>
-              </div>
-            </div>
-
-            {/* Existing Flight Partner Logos List */}
-            <div className="space-y-3">
-              {(formState.flightPartnerLogos || []).map((fItem, idx) => (
-                <div
-                  key={fItem.id}
-                  className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center p-3.5 bg-zinc-50 rounded-2xl border border-zinc-200"
-                >
-                  <div className="md:col-span-2 flex items-center gap-2.5">
-                    <div className="w-16 h-11 rounded-xl bg-zinc-900 border border-zinc-300 flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
-                      <img
-                        src={fItem.logoUrl}
-                        alt={fItem.name}
-                        className="max-h-full max-w-full object-contain"
-                      />
-                    </div>
-                    <label className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[11px] font-bold text-sky-800 cursor-pointer flex items-center gap-1">
-                      <Upload className="w-3 h-3" />
-                      <span>Upload</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) =>
-                          handleFileUpload(e, (dataUrl) => {
-                            const list = [...(formStateRef.current.flightPartnerLogos || [])];
-                            list[idx] = { ...list[idx], logoUrl: dataUrl };
-                            saveToFirebase(
-                              { flightPartnerLogos: list },
-                              `Uploaded new logo for "${fItem.name}" & saved to Firebase!`
-                            );
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-                  <input
-                    type="text"
-                    value={fItem.name}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.flightPartnerLogos || [])];
-                      list[idx] = { ...list[idx], name: e.target.value };
-                      updateFieldWithAutoSave({ flightPartnerLogos: list });
-                    }}
-                    placeholder="Airline Name"
-                    className="md:col-span-3 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-black text-zinc-900"
-                  />
-                  <input
-                    type="text"
-                    value={fItem.subtitle}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.flightPartnerLogos || [])];
-                      list[idx] = { ...list[idx], subtitle: e.target.value };
-                      updateFieldWithAutoSave({ flightPartnerLogos: list });
-                    }}
-                    placeholder="Routes / Hub"
-                    className="md:col-span-3 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs text-zinc-700"
-                  />
-                  <input
-                    type="text"
-                    value={fItem.badgeText}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.flightPartnerLogos || [])];
-                      list[idx] = { ...list[idx], badgeText: e.target.value };
-                      updateFieldWithAutoSave({ flightPartnerLogos: list });
-                    }}
-                    placeholder="Partnership Badge"
-                    className="md:col-span-2 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-sky-700"
-                  />
-                  <input
-                    type="text"
-                    value={fItem.logoUrl}
-                    onChange={(e) => {
-                      const list = [...(formStateRef.current.flightPartnerLogos || [])];
-                      list[idx] = { ...list[idx], logoUrl: e.target.value };
-                      updateFieldWithAutoSave({ flightPartnerLogos: list });
-                    }}
-                    placeholder="Logo URL or DataURI"
-                    className="md:col-span-1 bg-white border border-zinc-200 rounded-xl px-2 py-2 text-[11px] text-zinc-500"
-                  />
-                  <div className="md:col-span-1 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const list = (formStateRef.current.flightPartnerLogos || []).filter(
-                          (_, i) => i !== idx
-                        );
-                        saveToFirebase(
-                          { flightPartnerLogos: list },
-                          `Removed "${fItem.name}" & saved to Firebase!`
-                        );
-                      }}
-                      className="p-2 text-red-600 hover:bg-red-50 rounded-xl cursor-pointer"
-                      title="Delete Airline Logo"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+              );
+            })}
           </div>
         </div>
       )}
-
       {/* =====================================================================
           SUB-TAB 5: SEO & TRENDING MALAYSIA KEYWORDS MANAGER
       ===================================================================== */}
@@ -3955,6 +3655,34 @@ service firebase.storage {
             ))}
           </div>
         </div>
+      )}
+      {editingSpotlightCrop && (
+        <PhotoCropPositionModal
+          photoValue={editingSpotlightCrop.photoValue}
+          resolvedUrl={editingSpotlightCrop.resolvedUrl}
+          scope="cms"
+          label={editingSpotlightCrop.label}
+          defaultAspectId="3:4"
+          initialMode="crop"
+          onClose={() => setEditingSpotlightCrop(null)}
+          onSave={(nextPhotoValue) => {
+            if (editingSpotlightCrop.target === 'new') {
+              setNewSpotlight((prev) => ({ ...prev, imageUrl: nextPhotoValue }));
+              showToast('Destination photo cropped & enhanced!');
+            } else {
+              const targetIdx = editingSpotlightCrop.target;
+              const list = [...(formStateRef.current.destinationSpotlights || [])];
+              if (list[targetIdx]) {
+                list[targetIdx] = { ...list[targetIdx], imageUrl: nextPhotoValue };
+                saveToFirebase(
+                  { destinationSpotlights: list },
+                  `Saved cropped HD photo for "${list[targetIdx].name}"!`
+                );
+              }
+            }
+            setEditingSpotlightCrop(null);
+          }}
+        />
       )}
     </div>
   );

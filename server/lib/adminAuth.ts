@@ -14,6 +14,10 @@ import {
   encryptTotpSecret,
   generateBackupCodes,
   generateTotpSecret,
+  getActiveAutoTotpKeyHex,
+  hasEnvTotpEncryptionKey,
+  hasLocalTotpKeyFile,
+  hydrateAutoTotpKeyHex,
   verifyTotpCode
 } from './totp';
 
@@ -749,7 +753,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
   };
 
   const syncSecurityConfigToFirestore = async (
-    docId: 'admin_users' | 'admin_mfa',
+    docId: 'admin_users' | 'admin_mfa' | 'admin_mfa_key',
     payloadObj: unknown,
     firebaseIdToken?: string
   ): Promise<boolean> => {
@@ -780,7 +784,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
   };
 
   const fetchSecurityConfigFromFirestore = async <T,>(
-    docId: 'admin_users' | 'admin_mfa',
+    docId: 'admin_users' | 'admin_mfa' | 'admin_mfa_key',
     firebaseIdToken?: string
   ): Promise<T | null> => {
     if (!firebaseIdToken || !deps.getFirestoreBaseUrl) return null;
@@ -802,6 +806,25 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       return JSON.parse(rawJson) as T;
     } catch {
       return null;
+    }
+  };
+
+  const ensureTotpKeyHydratedFromCloud = async (firebaseIdToken?: string): Promise<void> => {
+    if (!firebaseIdToken || hasEnvTotpEncryptionKey() || hasLocalTotpKeyFile()) return;
+    const cloudKey = await fetchSecurityConfigFromFirestore<{ keyHex?: string }>(
+      'admin_mfa_key',
+      firebaseIdToken
+    );
+    if (cloudKey?.keyHex) {
+      hydrateAutoTotpKeyHex(cloudKey.keyHex);
+    }
+  };
+
+  const persistAutoTotpKeyToCloud = async (firebaseIdToken?: string): Promise<void> => {
+    if (!firebaseIdToken || hasEnvTotpEncryptionKey()) return;
+    const keyHex = getActiveAutoTotpKeyHex();
+    if (keyHex) {
+      await syncSecurityConfigToFirestore('admin_mfa_key', { keyHex }, firebaseIdToken);
     }
   };
 
@@ -1081,9 +1104,11 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       });
     }
 
-    // Hydrate staff & MFA stores from Firestore security_config if container restarted
+    // Hydrate TOTP wrapping key, staff & MFA stores from Firestore security_config if container restarted
     const primaryOwners = getPrimaryOwnerEmails();
     const isPrimaryOwner = primaryOwners.has(email);
+
+    await ensureTotpKeyHydratedFromCloud(firebaseIdToken);
 
     if (readStaffUsers().length === 0) {
       const cloudStaff = await fetchSecurityConfigFromFirestore<StoredStaffUser[]>(
@@ -1151,8 +1176,13 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
     // Mandatory 2-Step Verification check for ALL accounts (including isveenkaur07@gmail.com)
     const mfaStore = readMfaStore();
     const existingMfa = mfaStore[email];
+    const existingSecretReadable = Boolean(
+      existingMfa?.totpEnabled &&
+        existingMfa?.totpSecretEnc &&
+        decryptTotpSecret(existingMfa.totpSecretEnc)
+    );
 
-    if (existingMfa?.totpEnabled && existingMfa?.totpSecretEnc) {
+    if (existingSecretReadable) {
       const challenge = signMfaChallengeToken(
         {
           stage: 'verify',
@@ -1176,7 +1206,20 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       });
     }
 
-    // First-time sign-in (or post-2FA-reset): require mandatory 2-Step Verification enrollment BEFORE granting portal access
+    const hadUnreadableSecret = Boolean(existingMfa?.totpEnabled && existingMfa?.totpSecretEnc);
+    if (hadUnreadableSecret) {
+      logSecurityEvent({
+        type: 'ADMIN_2FA_KEY_MISMATCH_REENROLL',
+        severity: 'warn',
+        ip: getClientIp(req),
+        actor: email,
+        route: '/api/admin/auth/login',
+        detail:
+          'Stored 2FA secret could not be decrypted with the current server key after restart; prompting verified Google user to re-link Authenticator App.'
+      });
+    }
+
+    // First-time sign-in (or post-2FA-reset / server key rotation): require mandatory 2-Step Verification enrollment BEFORE granting portal access
     const secret = generateTotpSecret();
     const otpauthUri = buildOtpAuthUri(email, secret, 'GFK Holidays Admin');
     const qrCodeDataUrl = await generateLocalQrDataUrl(otpauthUri);
@@ -1209,7 +1252,13 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       secret,
       otpauthUri,
       qrCodeDataUrl,
-      issuer: 'GFK Holidays Admin'
+      issuer: 'GFK Holidays Admin',
+      ...(hadUnreadableSecret
+        ? {
+            mfaReenrollNotice:
+              'Your previous 2-Step Verification key was rotated after a server restart. Scan this fresh QR code in your Authenticator App to re-link your device — future restarts will preserve this key automatically.'
+          }
+        : {})
     });
   });
 
@@ -1285,6 +1334,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       lastLoginAt: nowIso
     };
     writeMfaStore(mfaStore);
+    await persistAutoTotpKeyToCloud(fbToken);
     await syncSecurityConfigToFirestore('admin_mfa', mfaStore, fbToken);
 
     if (!challenge.isPrimaryOwner) {
@@ -1382,6 +1432,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
 
     let verified = false;
     let usedBackupCode = false;
+    await ensureTotpKeyHydratedFromCloud(fbToken);
     const secret = decryptTotpSecret(record.totpSecretEnc);
 
     if (secret && verifyTotpCode(secret, rawCode, `google-mfa:${email}`).valid) {
@@ -1393,6 +1444,16 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
         usedBackupCode = true;
         record.totpBackupCodes = backupCheck.remaining;
       }
+    }
+
+    if (!verified && !secret) {
+      // Server key changed after restart and stored TOTP secret cannot be decrypted — do not lock out the user
+      return res.status(409).json({
+        ok: false,
+        code: 'MFA_REENROLL_REQUIRED',
+        error:
+          'Your 2-Step Verification key was rotated after a server restart. Click "Switch Google Account" and sign in with Google again to scan a fresh QR code.'
+      });
     }
 
     if (!verified) {
@@ -1554,6 +1615,7 @@ export function registerAdminAuthRoutes(app: express.Express, deps: AdminAuthDep
       tokenValidAfter: nowMs
     };
     writeMfaStore(mfaStore);
+    await persistAutoTotpKeyToCloud(fbToken);
     await syncSecurityConfigToFirestore('admin_mfa', mfaStore, fbToken);
 
     const refreshed = signAdminSession({

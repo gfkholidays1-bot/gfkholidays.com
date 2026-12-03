@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -8,6 +9,8 @@ import { registerFxGeoRoutes } from './server/routes/fxGeo';
 import { registerStripeRoutes } from './server/routes/stripe';
 import { registerSupplierRoutes } from './server/routes/suppliers';
 import { registerSeoRoutes } from './server/routes/seo';
+import { registerCustomerAccessAndSupportRoutes } from './server/routes/customerAccessAndSupport';
+import { registerAiConciergeRoutes } from './server/routes/aiConcierge';
 import {
   AdminSessionPayload,
   createRateLimiter,
@@ -235,7 +238,37 @@ async function saveFirestoreDocOnServer(
   }
 }
 
-async function runQueryCollectionOnServer(collectionName: string, limit = 200): Promise<any[] | null> {
+async function deleteFirestoreDocOnServer(
+  collectionName: string,
+  docId: string,
+  firebaseIdToken?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const { baseUrl, apiKey } = getFirestoreBaseUrl();
+  const docUrl = `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+  const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+
+  const headers: Record<string, string> = {};
+  const safeToken = String(firebaseIdToken || '').trim();
+  if (safeToken && safeToken.length < 8192 && !/[\r\n]/.test(safeToken)) {
+    headers.Authorization = `Bearer ${safeToken}`;
+  }
+
+  try {
+    const res = await fetch(`${docUrl}${keyParam}`, {
+      method: 'DELETE',
+      headers
+    });
+    if (!res.ok && res.status !== 404) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false, error: `Firestore DELETE HTTP ${res.status}: ${errText.slice(0, 140)}` };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Network error deleting Firestore document' };
+  }
+}
+
+async function runQueryCollectionOnServer(collectionName: string, limit = 500): Promise<any[] | null> {
   const { baseUrl, apiKey } = getFirestoreBaseUrl();
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
   try {
@@ -280,7 +313,275 @@ function loadStoreFromDisk(): CmsStore {
 
 const PUBLIC_SEED_FILE = path.join(__dirname, 'public', 'cms-seed.json');
 const PUBLIC_UPLOADS_DIR = path.join(__dirname, 'public', 'uploads');
-const PRIVATE_SEED_COLLECTIONS = new Set(['agents', 'bookings', 'flight_inquiries']);
+const PRIVATE_SEED_COLLECTIONS = new Set(['agents', 'bookings', 'flight_inquiries', 'support_tickets', 'visa_applications']);
+const CATALOG_DRAFTABLE_COLLECTIONS = new Set(['packages', 'tickets', 'hotels', 'transport']);
+const PHOTOS_DIR = path.join(DATA_DIR, 'photos');
+const PUBLIC_PHOTOS_DIR = path.join(PUBLIC_UPLOADS_DIR, 'photos');
+
+function isCatalogItemPubliclyVisible(col: string, item: any): boolean {
+  if (!item || typeof item !== 'object') return false;
+  if (!CATALOG_DRAFTABLE_COLLECTIONS.has(col)) return true;
+  if (item.publishStatus === 'draft') return false;
+  if (col === 'tickets' && item.supplierPublished === false) return false;
+  return true;
+}
+
+function splitPosHashServer(rawUrl: string): { base: string; hash: string } {
+  const match = rawUrl.match(/(#pos=\d{1,3}(?:\.\d+)?,\d{1,3}(?:\.\d+)?)$/i);
+  if (!match || match.index === undefined) return { base: rawUrl, hash: '' };
+  return { base: rawUrl.slice(0, match.index), hash: match[1] };
+}
+
+function slimSingleDataUrlToPhotoKeyOnServer(
+  rawUrl: any,
+  scope: string,
+  serviceId: string,
+  slotTag: string,
+  firebaseWrites: Array<{ key: string; dataUrl: string; contentType: string; fileName: string; updatedAt: number }>
+): { url: any; converted: boolean } {
+  if (typeof rawUrl !== 'string') return { url: rawUrl, converted: false };
+  const trimmed = rawUrl.trim();
+  const { base, hash } = splitPosHashServer(trimmed);
+  if (!base.startsWith('data:image/')) return { url: rawUrl, converted: false };
+
+  const match = base.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (!match) return { url: rawUrl, converted: false };
+
+  let buffer: Buffer;
+  try {
+    buffer = Buffer.from(match[2], 'base64');
+  } catch {
+    return { url: rawUrl, converted: false };
+  }
+  if (buffer.length === 0 || buffer.length > 900 * 1024) {
+    return { url: rawUrl, converted: false };
+  }
+
+  const detected = detectImageMagicBytes(buffer);
+  if (!detected.valid || !detected.mime || !detected.ext) {
+    return { url: rawUrl, converted: false };
+  }
+
+  const safeScope = scope.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'cms';
+  const safeId = serviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'svc';
+  const safeSlot = slotTag.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'img';
+  const version = Date.now();
+  const hashSuffix = crypto.createHash('sha1').update(buffer).digest('hex').slice(0, 8);
+  const key = `${safeScope}_${safeId}_slim_${safeSlot}_${hashSuffix}`.slice(0, 78);
+  const fileName = `${key}.${detected.ext}`;
+
+  try {
+    if (!fs.existsSync(PHOTOS_DIR)) fs.mkdirSync(PHOTOS_DIR, { recursive: true });
+    const binPath = resolveConfinedPath(PHOTOS_DIR, `${key}.bin`);
+    const metaPath = resolveConfinedPath(PHOTOS_DIR, `${key}.meta.json`);
+    if (!fs.existsSync(binPath)) {
+      fs.writeFileSync(binPath, buffer);
+    }
+    fs.writeFileSync(
+      metaPath,
+      JSON.stringify({ contentType: detected.mime, fileName, updatedAt: version }),
+      'utf-8'
+    );
+    if (!fs.existsSync(PUBLIC_PHOTOS_DIR)) fs.mkdirSync(PUBLIC_PHOTOS_DIR, { recursive: true });
+    fs.writeFileSync(resolveConfinedPath(PUBLIC_PHOTOS_DIR, fileName), buffer);
+  } catch (err) {
+    console.warn('[CMS Photo Slimmer] Failed disk write:', err);
+    return { url: rawUrl, converted: false };
+  }
+
+  const safeDataUrl = `data:${detected.mime};base64,${buffer.toString('base64')}`;
+  firebaseWrites.push({
+    key,
+    dataUrl: safeDataUrl,
+    contentType: detected.mime,
+    fileName,
+    updatedAt: version
+  });
+
+  return {
+    url: `/api/cms-photo/${key}?v=${version}${hash}`,
+    converted: true
+  };
+}
+
+function slimCatalogItemsInlinePhotosOnServer(
+  col: string,
+  items: any[],
+  firebaseIdToken?: string
+): { items: any[]; convertedCount: number } {
+  if (!CATALOG_DRAFTABLE_COLLECTIONS.has(col) || !Array.isArray(items)) {
+    return { items, convertedCount: 0 };
+  }
+  const scope =
+    col === 'packages' ? 'packages' : col === 'hotels' ? 'hotels' : col === 'transport' ? 'tours' : 'attractions';
+  const firebaseWrites: Array<{
+    key: string;
+    dataUrl: string;
+    contentType: string;
+    fileName: string;
+    updatedAt: number;
+  }> = [];
+  let convertedCount = 0;
+
+  const slimmed = items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const svcId = String(item.id || 'item');
+    let itemChanged = false;
+    const nextItem: any = { ...item };
+
+    const coverRes = slimSingleDataUrlToPhotoKeyOnServer(item.image, scope, svcId, 'cover', firebaseWrites);
+    if (coverRes.converted) {
+      nextItem.image = coverRes.url;
+      itemChanged = true;
+      convertedCount += 1;
+    }
+
+    if (typeof item.imageUrl === 'string') {
+      const legacyRes = slimSingleDataUrlToPhotoKeyOnServer(
+        item.imageUrl,
+        scope,
+        svcId,
+        'cov2',
+        firebaseWrites
+      );
+      if (legacyRes.converted) {
+        nextItem.imageUrl = legacyRes.url;
+        itemChanged = true;
+        convertedCount += 1;
+      }
+    }
+
+    if (Array.isArray(item.mediaUrls) && item.mediaUrls.length > 0) {
+      const nextGallery = item.mediaUrls.map((u: any, gIdx: number) => {
+        const res = slimSingleDataUrlToPhotoKeyOnServer(u, scope, svcId, `g${gIdx}`, firebaseWrites);
+        if (res.converted) {
+          itemChanged = true;
+          convertedCount += 1;
+        }
+        return res.url;
+      });
+      if (itemChanged) {
+        nextItem.mediaUrls = nextGallery;
+      }
+    }
+
+    if (itemChanged) {
+      nextItem._updatedAt = Date.now();
+    }
+    return nextItem;
+  });
+
+  if (firebaseWrites.length > 0) {
+    Promise.allSettled(
+      firebaseWrites.map((fw) =>
+        saveFirestoreDocOnServer(
+          'cms_photos',
+          fw.key,
+          {
+            id: fw.key,
+            dataUrl: fw.dataUrl,
+            contentType: fw.contentType,
+            fileName: fw.fileName,
+            updatedAt: fw.updatedAt
+          },
+          firebaseIdToken
+        )
+      )
+    ).catch(() => {});
+  }
+
+  return { items: slimmed, convertedCount };
+}
+
+function isolateAndRepairCatalogCollection(
+  col: string,
+  items: any[]
+): { items: any[]; repairedCount: number } {
+  if (!CATALOG_DRAFTABLE_COLLECTIONS.has(col) || !Array.isArray(items)) {
+    return { items, repairedCount: 0 };
+  }
+
+  const expectedPrefix =
+    col === 'packages'
+      ? 'pkg'
+      : col === 'hotels'
+      ? 'ht'
+      : col === 'transport'
+      ? 'tr'
+      : 'tk';
+
+  const foreignKeysByCol: Record<string, string[]> = {
+    packages: ['ticketCategories', 'roomCategories', 'transferOptions', 'car', 'mpv', 'van7', 'van13'],
+    tickets: ['packageOptions', 'roomCategories', 'transferOptions', 'car', 'mpv', 'van7', 'van13', 'base_price', 'duration_days', 'days', 'itinerary'],
+    hotels: ['packageOptions', 'ticketCategories', 'transferOptions', 'car', 'mpv', 'van7', 'van13', 'base_price', 'itinerary'],
+    transport: ['packageOptions', 'ticketCategories', 'roomCategories', 'base_price', 'itinerary']
+  };
+  const optionArrayKey =
+    col === 'packages'
+      ? 'packageOptions'
+      : col === 'hotels'
+      ? 'roomCategories'
+      : col === 'transport'
+      ? 'transferOptions'
+      : 'ticketCategories';
+
+  const foreignKeys = foreignKeysByCol[col] || [];
+  let repairedCount = 0;
+  const deduped = new Map<string, any>();
+
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object' || !raw.id) continue;
+    let next = { ...raw };
+    let changed = false;
+
+    const idStr = String(next.id).trim();
+    const prefixMatch = /^(pkg|tk|ht|tr)-(\d+.*)$/.exec(idStr);
+    if (prefixMatch && prefixMatch[1] !== expectedPrefix) {
+      next.id = `${expectedPrefix}-${prefixMatch[2]}`;
+      changed = true;
+    }
+
+    for (const fk of foreignKeys) {
+      if (fk in next) {
+        delete next[fk];
+        changed = true;
+      }
+    }
+
+    if (Array.isArray(next[optionArrayKey])) {
+      const seenOptIds = new Set<string>();
+      next[optionArrayKey] = next[optionArrayKey].map((opt: any, idx: number) => {
+        if (!opt || typeof opt !== 'object') return opt;
+        let optId = String(opt.id || '').trim();
+        if (!optId || seenOptIds.has(optId)) {
+          optId = `opt-${idx + 1}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          changed = true;
+        }
+        seenOptIds.add(optId);
+        return optId === opt.id ? opt : { ...opt, id: optId };
+      });
+    }
+
+    if (changed) {
+      next._updatedAt = Date.now();
+      repairedCount += 1;
+    }
+
+    const existing = deduped.get(next.id);
+    if (!existing) {
+      deduped.set(next.id, next);
+    } else {
+      repairedCount += 1;
+      const existingTs = Number(existing._updatedAt) || 0;
+      const nextTs = Number(next._updatedAt) || 0;
+      if (nextTs >= existingTs) {
+        deduped.set(next.id, next);
+      }
+    }
+  }
+
+  return { items: Array.from(deduped.values()), repairedCount };
+}
 
 configureSecurityAuditDir(DATA_DIR);
 configurePricingLedgerDir(DATA_DIR);
@@ -290,8 +591,15 @@ function buildSanitizedPublicSeed(sourceStore: CmsStore): CmsStore {
   for (const [col, entry] of Object.entries(sourceStore.collections || {})) {
     if (PRIVATE_SEED_COLLECTIONS.has(col)) continue;
     if (!entry || !Array.isArray(entry.data)) continue;
+    let publicData =
+      col === 'settings' ? entry.data.map((item) => sanitizeSettingsForPublic(item)) : entry.data;
+    if (CATALOG_DRAFTABLE_COLLECTIONS.has(col)) {
+      publicData = publicData.filter((item) => isCatalogItemPubliclyVisible(col, item));
+    } else if (col === 'visas') {
+      publicData = publicData.filter((item) => item && item.publishStatus !== 'draft');
+    }
     safeCollections[col] = {
-      data: col === 'settings' ? entry.data.map((item) => sanitizeSettingsForPublic(item)) : entry.data,
+      data: publicData,
       updatedAt: Number(entry.updatedAt) || Date.now()
     };
   }
@@ -316,8 +624,34 @@ function saveStoreToDisk(store: CmsStore) {
 }
 
 const store: CmsStore = loadStoreFromDisk();
-// Ensure public/cms-seed.json is scrubbed on boot even before any mutation occurs
-if (fs.existsSync(path.join(__dirname, 'public'))) {
+// Automatically slim any oversized legacy base64 catalog photos & isolate/repair mismatched catalog entries on boot
+let bootSlimmedCount = 0;
+let bootRepairedCount = 0;
+for (const col of CATALOG_DRAFTABLE_COLLECTIONS) {
+  const entry = store.collections[col];
+  if (entry && Array.isArray(entry.data)) {
+    const isolatedRes = isolateAndRepairCatalogCollection(col, entry.data);
+    const slimRes = slimCatalogItemsInlinePhotosOnServer(col, isolatedRes.items);
+    if (isolatedRes.repairedCount > 0 || slimRes.convertedCount > 0) {
+      store.collections[col] = {
+        data: slimRes.items,
+        updatedAt: Math.max(Number(entry.updatedAt) || 0, Date.now())
+      };
+      bootSlimmedCount += slimRes.convertedCount;
+      bootRepairedCount += isolatedRes.repairedCount;
+    }
+  }
+}
+if (bootSlimmedCount > 0 || bootRepairedCount > 0) {
+  if (bootSlimmedCount > 0) {
+    console.log(`[CMS Photo Slimmer] Auto-converted ${bootSlimmedCount} oversized inline catalog photos to /api/cms-photo URLs on boot.`);
+  }
+  if (bootRepairedCount > 0) {
+    console.log(`[CMS Catalog Isolation] Repaired ${bootRepairedCount} cross-service or mismatched catalog records on boot.`);
+  }
+  saveStoreToDisk(store);
+} else if (fs.existsSync(path.join(__dirname, 'public'))) {
+  // Ensure public/cms-seed.json is scrubbed on boot even before any mutation occurs
   try {
     fs.writeFileSync(PUBLIC_SEED_FILE, JSON.stringify(buildSanitizedPublicSeed(store)), 'utf-8');
   } catch (_e) {}
@@ -423,6 +757,10 @@ async function seedFromFirestoreIfNeeded(onSeeded?: (col: string, entry: Collect
     'allotments',
     'reviews',
     'flight_inquiries',
+    'visas',
+    'visa_applications',
+    'help_articles',
+    'support_tickets',
   ];
 
   let changed = false;
@@ -456,19 +794,19 @@ async function seedFromFirestoreIfNeeded(onSeeded?: (col: string, entry: Collect
     try {
       const [snapDoc, queryDocs] = await Promise.all([
         fetchFirestoreDocOnServer('cms_snapshots', colName),
-        runQueryCollectionOnServer(colName, 200)
+        runQueryCollectionOnServer(colName, 500)
       ]);
 
-      let nextData: any[] | null = null;
-      let nextUpdatedAt = 0;
+      let snapItems: any[] | null = null;
+      let snapTs = 0;
 
       const itemsJson = snapDoc?.fields?.itemsJson?.stringValue;
       if (itemsJson) {
         try {
           const parsedSnap = JSON.parse(itemsJson);
           if (Array.isArray(parsedSnap)) {
-            nextData = parsedSnap;
-            nextUpdatedAt = Number(snapDoc?.fields?.updatedAt?.integerValue || 0);
+            snapItems = parsedSnap.filter((d: any) => d && typeof d.id === 'string' && !d.id.startsWith('_'));
+            snapTs = Number(snapDoc?.fields?.updatedAt?.integerValue || 0);
           }
         } catch (_e) {}
       }
@@ -477,20 +815,56 @@ async function seedFromFirestoreIfNeeded(onSeeded?: (col: string, entry: Collect
         ? queryDocs.reduce((m, d) => Math.max(m, Number(d?._updatedAt) || 0), 0)
         : 0;
 
-      if (Array.isArray(queryDocs) && queryDocs.length > 0 && (!nextData || queryMaxTs > nextUpdatedAt)) {
-        nextData = queryDocs;
-        nextUpdatedAt = queryMaxTs;
+      let nextData: any[] | null = null;
+      let nextUpdatedAt = 0;
+
+      if (snapItems && snapItems.length > 0 && snapTs >= queryMaxTs) {
+        // Snapshot is authoritative for deletions, but merge in any newer individual doc updates from :runQuery
+        const merged = new Map<string, any>();
+        for (const sItem of snapItems) {
+          merged.set(String(sItem.id), sItem);
+        }
+        if (Array.isArray(queryDocs)) {
+          for (const qItem of queryDocs) {
+            if ((Number(qItem?._updatedAt) || 0) > snapTs) {
+              merged.set(String(qItem.id), qItem);
+            }
+          }
+        }
+        nextData = Array.from(merged.values());
+        nextUpdatedAt = Math.max(snapTs, queryMaxTs);
+      } else if (Array.isArray(queryDocs) && queryDocs.length > 0) {
+        // Merge :runQuery docs over older snapshot items so skipped oversized docs are not dropped
+        const merged = new Map<string, any>();
+        if (snapItems) {
+          for (const sItem of snapItems) {
+            merged.set(String(sItem.id), sItem);
+          }
+        }
+        for (const qItem of queryDocs) {
+          const existing = merged.get(String(qItem.id));
+          if (!existing || (Number(qItem?._updatedAt) || 0) >= (Number(existing?._updatedAt) || 0)) {
+            merged.set(String(qItem.id), qItem);
+          }
+        }
+        nextData = Array.from(merged.values());
+        nextUpdatedAt = Math.max(queryMaxTs, snapTs);
+      } else if (snapItems) {
+        nextData = snapItems;
+        nextUpdatedAt = snapTs;
       }
 
       const localUpdatedAt = Number(store.collections[colName]?.updatedAt) || 0;
       if (nextData && (nextData.length > 0 || colName === 'reviews') && nextUpdatedAt >= localUpdatedAt) {
+        const slimRes = slimCatalogItemsInlinePhotosOnServer(colName, nextData);
+        const finalData = slimRes.convertedCount > 0 ? slimRes.items : nextData;
         store.collections[colName] = {
-          data: nextData,
+          data: finalData,
           updatedAt: nextUpdatedAt || Date.now(),
         };
         changed = true;
         onSeeded?.(colName, store.collections[colName]);
-        console.log(`[CMS Store] Synced '${colName}' from Firestore (${nextData.length} docs)`);
+        console.log(`[CMS Store] Synced '${colName}' from Firestore (${finalData.length} docs)`);
       }
     } catch (_e) {}
   }
@@ -545,7 +919,7 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, X-Hold-Token, X-Firebase-Auth, Range, X-Video-Type, X-Video-Name'
+      'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, X-Hold-Token, X-Firebase-Auth, X-Customer-Auth-Type, Range, X-Video-Type, X-Video-Name'
     );
     res.setHeader(
       'Access-Control-Expose-Headers',
@@ -583,13 +957,19 @@ async function startServer() {
   );
 
   const sseClients = new Set<express.Response>();
-  const PRIVATE_CMS_COLLECTIONS = new Set(['agents', 'bookings', 'flight_inquiries']);
-  const PUBLIC_APPEND_COLLECTIONS = new Set(['bookings', 'flight_inquiries', 'reviews']);
+  const PRIVATE_CMS_COLLECTIONS = new Set(['agents', 'bookings', 'flight_inquiries', 'support_tickets', 'visa_applications']);
+  const PUBLIC_APPEND_COLLECTIONS = new Set(['bookings', 'flight_inquiries', 'visa_applications']);
 
   const sanitizeCollectionForPublic = (collection: string, data: any[]): any[] => {
     if (PRIVATE_CMS_COLLECTIONS.has(collection)) return [];
     if (collection === 'settings') {
       return data.map((item) => sanitizeSettingsForPublic(item));
+    }
+    if (CATALOG_DRAFTABLE_COLLECTIONS.has(collection)) {
+      return data.filter((item) => isCatalogItemPubliclyVisible(collection, item));
+    }
+    if (collection === 'visas') {
+      return data.filter((item) => item && item.publishStatus !== 'draft');
     }
     return data;
   };
@@ -662,8 +1042,12 @@ async function startServer() {
     settings: ['settings', 'currency_fx', 'emails'],
     bookings: ['reservations', 'accounts_invoices'],
     flight_inquiries: ['flight_inquiries'],
+    visas: ['packages', 'attractions', 'settings'],
+    visa_applications: ['reservations', 'flight_inquiries'],
     agents: ['agents', 'accounts_invoices'],
-    reviews: ['settings', 'reservations']
+    reviews: ['settings', 'reservations'],
+    help_articles: ['settings', 'reservations'],
+    support_tickets: ['settings', 'reservations']
   };
 
   const canSessionAccessCollection = (session: AdminSessionPayload | null, col: string): boolean => {
@@ -927,6 +1311,32 @@ async function startServer() {
             createdAt: new Date().toISOString()
           });
           addedCount += 1;
+        } else if (col === 'visa_applications') {
+          const applicantEmail = String(rawItem.applicantEmail || '').trim().toLowerCase().slice(0, 160);
+          const applicantName = String(rawItem.applicantName || '').trim().slice(0, 140);
+          const visaTitle = String(rawItem.visaTitle || 'Visa Assistance').trim().slice(0, 180);
+          if (!applicantName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(applicantEmail)) continue;
+          const applicantsCount = Math.max(1, Math.min(30, Number(rawItem.applicantsCount) || 1));
+          const mode = rawItem.mode === 'inquiry' ? 'inquiry' : 'direct_apply';
+          existingById.set(id, {
+            id: id.slice(0, 80),
+            visaId: String(rawItem.visaId || 'visa-custom').slice(0, 80),
+            visaTitle,
+            country: String(rawItem.country || 'Malaysia').slice(0, 80),
+            mode,
+            applicantName,
+            applicantEmail,
+            applicantPhone: String(rawItem.applicantPhone || '').trim().slice(0, 40),
+            nationality: String(rawItem.nationality || '').trim().slice(0, 80),
+            passportNumber: String(rawItem.passportNumber || '').trim().slice(0, 40),
+            travelDate: String(rawItem.travelDate || '').trim().slice(0, 40),
+            applicantsCount,
+            totalFeeMyr: Math.max(0, Number(rawItem.totalFeeMyr) || 0),
+            notes: String(rawItem.notes || '').trim().slice(0, 1500),
+            status: 'NEW',
+            createdAt: new Date().toISOString()
+          });
+          addedCount += 1;
         }
       }
 
@@ -966,8 +1376,11 @@ async function startServer() {
       });
     }
 
+    const firebaseIdToken = String(req.headers['x-firebase-auth'] || '').trim() || undefined;
+    const isolatedRes = isolateAndRepairCatalogCollection(col, incomingData);
+    const slimRes = slimCatalogItemsInlinePhotosOnServer(col, isolatedRes.items, firebaseIdToken);
     const entry: CollectionEntry = {
-      data: incomingData,
+      data: slimRes.items,
       updatedAt: incomingUpdatedAt
     };
 
@@ -986,7 +1399,32 @@ async function startServer() {
       ).catch(() => {});
     }
 
-    return res.json({ ok: true, updatedAt: entry.updatedAt });
+    return res.json({
+      ok: true,
+      updatedAt: entry.updatedAt,
+      convertedPhotos: slimRes.convertedCount
+    });
+  });
+
+  app.post('/api/cms-repair-photos', requireAdminAuth, (req, res) => {
+    const firebaseIdToken = String(req.headers['x-firebase-auth'] || '').trim() || undefined;
+    let totalConverted = 0;
+    const updatedCollections: Record<string, any[]> = {};
+    const now = Date.now();
+    for (const col of CATALOG_DRAFTABLE_COLLECTIONS) {
+      const current = Array.isArray(store.collections[col]?.data) ? store.collections[col].data : [];
+      const slimRes = slimCatalogItemsInlinePhotosOnServer(col, current, firebaseIdToken);
+      if (slimRes.convertedCount > 0) {
+        store.collections[col] = { data: slimRes.items, updatedAt: now };
+        totalConverted += slimRes.convertedCount;
+        updatedCollections[col] = slimRes.items;
+        broadcastUpdate(col, store.collections[col]);
+      }
+    }
+    if (totalConverted > 0) {
+      saveStoreToDisk(store);
+    }
+    return res.json({ ok: true, convertedCount: totalConverted, updatedCollections });
   });
 
   // Guest booking lookup: requires exact Booking Reference ID + matching traveler email
@@ -1406,9 +1844,6 @@ async function startServer() {
   });
 
   // Persistent Catalog Photo Upload & Stream (/api/cms-photo/:key)
-  const PHOTOS_DIR = path.join(DATA_DIR, 'photos');
-  const PUBLIC_PHOTOS_DIR = path.join(PUBLIC_UPLOADS_DIR, 'photos');
-
   app.post('/api/cms-photo/:key', requireAdminAuth, async (req, res) => {
     try {
       const key = String(req.params.key || `photo_${Date.now()}`)
@@ -1469,7 +1904,7 @@ async function startServer() {
 
       // Persist in Firestore cms_photos so image survives container redeploys
       const firebaseIdToken = String(req.headers['x-firebase-auth'] || '').trim() || undefined;
-      await saveFirestoreDocOnServer(
+      const firestoreRes = await saveFirestoreDocOnServer(
         'cms_photos',
         key,
         {
@@ -1480,13 +1915,15 @@ async function startServer() {
           updatedAt: version
         },
         firebaseIdToken
-      ).catch(() => {});
+      ).catch((err: any) => ({ ok: false, error: err?.message || 'Firestore photo save failed' }));
 
       return res.json({
         ok: true,
         photoUrl: `/api/cms-photo/${key}?v=${version}`,
         staticUrl: `/uploads/photos/${key}.${detected.ext}?v=${version}`,
-        key
+        key,
+        sizeBytes: buffer.length,
+        firestoreSaved: Boolean(firestoreRes?.ok)
       });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Failed to save photo') });
@@ -1511,7 +1948,7 @@ async function startServer() {
         res.setHeader('Content-Type', detected.mime);
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
         return res.send(buf);
       }
 
@@ -1541,7 +1978,7 @@ async function startServer() {
           res.setHeader('Content-Type', detected.mime);
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
           return res.send(buf);
         }
       }
@@ -1549,6 +1986,43 @@ async function startServer() {
       return res.status(404).send('Photo not found');
     } catch (_err: any) {
       return res.status(500).send('Failed to load photo');
+    }
+  });
+
+  app.delete('/api/cms-photo/:key', requireAdminAuth, async (req, res) => {
+    try {
+      const key = String(req.params.key || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 80);
+      if (!key) {
+        return res.status(400).json({ ok: false, error: 'Invalid photo key' });
+      }
+
+      // 1. Delete local disk copies (data/photos + public/uploads/photos)
+      try {
+        const binPath = resolveConfinedPath(PHOTOS_DIR, `${key}.bin`);
+        const metaPath = resolveConfinedPath(PHOTOS_DIR, `${key}.meta.json`);
+        if (fs.existsSync(binPath)) fs.unlinkSync(binPath);
+        if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+        for (const ext of ['webp', 'jpg', 'jpeg', 'png', 'gif']) {
+          const pubPath = resolveConfinedPath(PUBLIC_PHOTOS_DIR, `${key}.${ext}`);
+          if (fs.existsSync(pubPath)) fs.unlinkSync(pubPath);
+        }
+      } catch (diskErr) {
+        console.warn('[CMS Photo Delete] Non-fatal disk cleanup warning:', diskErr);
+      }
+
+      // 2. Permanently delete document from Firestore cms_photos collection
+      const firebaseIdToken = String(req.headers['x-firebase-auth'] || '').trim() || undefined;
+      const firestoreRes = await deleteFirestoreDocOnServer('cms_photos', key, firebaseIdToken);
+
+      return res.json({
+        ok: true,
+        key,
+        firestoreDeleted: firestoreRes.ok
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Failed to delete photo') });
     }
   });
 
@@ -1590,17 +2064,31 @@ async function startServer() {
     return {};
   };
 
-  const normalizeSmtpConfig = (saved: Partial<ServerSmtpConfig>): ServerSmtpConfig => ({
-    smtpHost: String(saved.smtpHost || process.env.SMTP_HOST || 'smtp.gmail.com').trim(),
-    smtpPort: String(saved.smtpPort || process.env.SMTP_PORT || '465').trim(),
-    smtpUser: String(saved.smtpUser || process.env.SMTP_USER || '').trim(),
-    smtpPass: String(saved.smtpPass || process.env.SMTP_PASS || '').trim(),
-    fromEmail: String(
-      saved.fromEmail || process.env.SMTP_FROM || saved.smtpUser || process.env.SMTP_USER || 'booking@gfkholidays.com'
-    ).trim(),
-    fromName: String(saved.fromName || process.env.SMTP_FROM_NAME || 'GFK Holidays Malaysia').trim(),
-    updatedAt: saved.updatedAt
-  });
+  const normalizeSmtpConfig = (saved: Partial<ServerSmtpConfig>): ServerSmtpConfig => {
+    const smtpHost = String(saved.smtpHost || process.env.SMTP_HOST || 'smtp.gmail.com').trim();
+    const smtpUser = String(
+      saved.smtpUser || process.env.SMTP_USER || process.env.GMAIL_USER || ''
+    ).trim();
+    const rawPass = String(
+      saved.smtpPass || process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || ''
+    ).trim();
+    // Gmail App Passwords are often copied with 4-char space groups ("abcd efgh ijkl mnop")
+    const smtpPass = /gmail\.com$/i.test(smtpHost) ? rawPass.replace(/\s+/g, '') : rawPass;
+    return {
+      smtpHost,
+      smtpPort: String(saved.smtpPort || process.env.SMTP_PORT || '465').trim(),
+      smtpUser,
+      smtpPass,
+      fromEmail: String(
+        saved.fromEmail ||
+          process.env.SMTP_FROM ||
+          smtpUser ||
+          'booking@gfkholidays.com'
+      ).trim(),
+      fromName: String(saved.fromName || process.env.SMTP_FROM_NAME || 'GFK Holidays Malaysia').trim(),
+      updatedAt: saved.updatedAt
+    };
+  };
 
   const writeLocalSmtpConfig = (next: ServerSmtpConfig) => {
     memorySmtpCache = next;
@@ -1765,16 +2253,22 @@ async function startServer() {
 
       writeLocalSmtpConfig(next);
 
-      const dbSave = await saveFirestoreDocOnServer('email_config', 'smtp', {
-        id: 'smtp',
-        smtpHost: next.smtpHost,
-        smtpPort: next.smtpPort,
-        smtpUser: next.smtpUser,
-        smtpPass: next.smtpPass,
-        fromEmail: next.fromEmail,
-        fromName: next.fromName,
-        updatedAt: next.updatedAt
-      });
+      const firebaseToken = String(req.headers['x-firebase-auth'] || '').trim() || undefined;
+      const dbSave = await saveFirestoreDocOnServer(
+        'email_config',
+        'smtp',
+        {
+          id: 'smtp',
+          smtpHost: next.smtpHost,
+          smtpPort: next.smtpPort,
+          smtpUser: next.smtpUser,
+          smtpPass: next.smtpPass,
+          fromEmail: next.fromEmail,
+          fromName: next.fromName,
+          updatedAt: next.updatedAt
+        },
+        firebaseToken
+      );
 
       if (body.verify) {
         if (!next.smtpUser || !next.smtpPass) {
@@ -2440,6 +2934,7 @@ async function startServer() {
     amountPaidMajor?: number;
     currency?: string;
     paymentPlan?: string;
+    paymentMode?: 'sandbox' | 'live';
     verifiedBy: 'stripe_webhook' | 'stripe_api';
     eventId?: string;
   }) => {
@@ -2450,8 +2945,8 @@ async function startServer() {
     );
     if (idx === -1) return;
     const existing = bookingsEntry.data[idx];
-    const isDeposit =
-      update.paymentPlan === 'DEPOSIT_30' || existing.paymentPlan === 'DEPOSIT_30';
+    const normalizedPlan = String(update.paymentPlan || existing.paymentPlan || '').toLowerCase();
+    const isDeposit = normalizedPlan === 'deposit_30';
     const nextPaymentStatus = isDeposit ? 'PARTIAL_DEPOSIT' : 'PAID';
     bookingsEntry.data[idx] = {
       ...existing,
@@ -2459,7 +2954,9 @@ async function startServer() {
       paymentStatus: nextPaymentStatus,
       paymentVerifiedBy: update.verifiedBy,
       stripeSessionId: update.stripeSessionId || existing.stripeSessionId,
+      stripePaymentIntentId: update.paymentIntent || existing.stripePaymentIntentId,
       stripePaymentIntent: update.paymentIntent || existing.stripePaymentIntent,
+      paymentMode: update.paymentMode || existing.paymentMode,
       paidAt: existing.paidAt || new Date().toISOString(),
       verifiedPaymentCurrency: update.currency || existing.verifiedPaymentCurrency,
       verifiedPaymentAmount: update.amountPaidMajor ?? existing.verifiedPaymentAmount
@@ -2511,6 +3008,187 @@ async function startServer() {
     buildResourceKey
   });
   registerSeoRoutes(app, () => store.collections);
+
+  // Reusable system SMTP / Resend dispatcher for OTP verification & Help Center support emails
+  const sendSystemEmail = async (params: {
+    to: string;
+    subject: string;
+    html: string;
+    text: string;
+    replyTo?: string;
+    categoryKey?: string;
+    categoryLabel?: string;
+    bookingId?: string;
+  }): Promise<{ ok: boolean; provider?: string; error?: string; code?: string }> => {
+    const { config: storedSmtp } = await readServerSmtpConfigAsync(false);
+    const logId = `MAIL-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const nowIso = new Date().toISOString();
+
+    if (storedSmtp.smtpUser && storedSmtp.smtpPass) {
+      try {
+        const transporter = buildSmtpTransporter({
+          host: storedSmtp.smtpHost,
+          port: storedSmtp.smtpPort,
+          user: storedSmtp.smtpUser,
+          pass: storedSmtp.smtpPass
+        });
+        const fromHeader = storedSmtp.fromName
+          ? `"${storedSmtp.fromName.replace(/"/g, '')}" <${storedSmtp.smtpUser}>`
+          : storedSmtp.smtpUser;
+        const info = await transporter.sendMail({
+          from: fromHeader,
+          to: params.to,
+          replyTo: params.replyTo || storedSmtp.fromEmail || storedSmtp.smtpUser,
+          subject: params.subject,
+          html: params.html,
+          text: params.text
+        });
+        appendMailLog({
+          id: logId,
+          timestamp: nowIso,
+          bookingId: params.bookingId,
+          categoryKey: params.categoryKey,
+          categoryLabel: params.categoryLabel,
+          to: params.to,
+          subject: params.subject,
+          status: 'SENT',
+          provider: 'smtp',
+          messageId: info.messageId
+        });
+        return { ok: true, provider: 'smtp' };
+      } catch (err: any) {
+        const errMsg = err?.message || 'SMTP send failed';
+        appendMailLog({
+          id: logId,
+          timestamp: nowIso,
+          bookingId: params.bookingId,
+          categoryKey: params.categoryKey,
+          categoryLabel: params.categoryLabel,
+          to: params.to,
+          subject: params.subject,
+          status: 'FAILED',
+          provider: 'smtp',
+          error: errMsg
+        });
+        return { ok: false, code: 'SMTP_SEND_FAILED', error: errMsg };
+      }
+    }
+
+    if (process.env.RESEND_API_KEY) {
+      try {
+        const rRes = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${process.env.RESEND_API_KEY}`
+          },
+          body: JSON.stringify({
+            from: `${storedSmtp.fromName} <${storedSmtp.fromEmail}>`,
+            to: [params.to],
+            reply_to: params.replyTo || storedSmtp.fromEmail,
+            subject: params.subject,
+            html: params.html,
+            text: params.text
+          })
+        });
+        const rData: any = await rRes.json().catch(() => ({}));
+        if (!rRes.ok) {
+          throw new Error(rData?.message || `Resend HTTP ${rRes.status}`);
+        }
+        appendMailLog({
+          id: logId,
+          timestamp: nowIso,
+          bookingId: params.bookingId,
+          categoryKey: params.categoryKey,
+          categoryLabel: params.categoryLabel,
+          to: params.to,
+          subject: params.subject,
+          status: 'SENT',
+          provider: 'resend',
+          messageId: rData?.id
+        });
+        return { ok: true, provider: 'resend' };
+      } catch (err: any) {
+        return { ok: false, code: 'RESEND_SEND_FAILED', error: err?.message || 'Resend failed' };
+      }
+    }
+
+    return {
+      ok: false,
+      code: 'SMTP_NOT_CONFIGURED',
+      error: 'SMTP credentials are not configured yet.'
+    };
+  };
+
+  registerCustomerAccessAndSupportRoutes(app, {
+    getCollections: () => store.collections,
+    saveStore: () => saveStoreToDisk(store),
+    getFirebaseApiKey: () => getServerFirebaseConfig().apiKey,
+    saveFirestoreDoc: (col, id, payload) => saveFirestoreDocOnServer(col, id, payload),
+    deleteFirestoreDoc: (col, id) => deleteFirestoreDocOnServer(col, id),
+    runFirestoreQuery: (col, lim) => runQueryCollectionOnServer(col, lim),
+    sendSystemEmail
+  });
+
+  registerAiConciergeRoutes(app, {
+    getCollections: () => store.collections,
+    dataDir: DATA_DIR,
+    saveFirestoreDoc: (col, id, payload) => saveFirestoreDocOnServer(col, id, payload),
+    runFirestoreQuery: (col, lim) => runQueryCollectionOnServer(col, lim)
+  });
+
+  // --- APPROVED CUSTOMER REVIEWS FEED ---
+  const stripReviewText = (value: unknown, maxLen: number): string =>
+    String(value ?? '')
+      .replace(/<[^>]*>/g, '')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .trim()
+      .slice(0, maxLen);
+
+  app.get('/api/reviews', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const filterProductId = stripReviewText(req.query?.productId, 128);
+    try {
+      const { baseUrl, apiKey } = getFirestoreBaseUrl();
+      const runQueryUrl = `${baseUrl}:runQuery${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''}`;
+      const queryRes = await fetch(runQueryUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'reviews' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'status' },
+                op: 'EQUAL',
+                value: { stringValue: 'approved' }
+              }
+            },
+            limit: 500
+          }
+        })
+      });
+      if (queryRes.ok) {
+        const rows = (await queryRes.json()) as any[];
+        const reviews = rows
+          .filter((r) => r?.document)
+          .map((r) => parseFirestoreDoc(r.document))
+          .filter((r) => r && r.status === 'approved')
+          .filter((r) => !filterProductId || r.productId === filterProductId)
+          .sort((a, b) => String(b.createdAt || b.date || '').localeCompare(String(a.createdAt || a.date || '')));
+        return res.json({ ok: true, reviews });
+      }
+    } catch (_e) {}
+
+    const fallbackList = Array.isArray(store.collections.reviews?.data)
+      ? store.collections.reviews.data
+      : [];
+    const approved = fallbackList
+      .filter((r: any) => r && r.status === 'approved')
+      .filter((r: any) => !filterProductId || r.productId === filterProductId)
+      .sort((a: any, b: any) => String(b.createdAt || b.date || '').localeCompare(String(a.createdAt || a.date || '')));
+    return res.json({ ok: true, reviews: approved });
+  });
 
   // Global error handler — never leak raw stack traces or internal file paths to clients
   app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {

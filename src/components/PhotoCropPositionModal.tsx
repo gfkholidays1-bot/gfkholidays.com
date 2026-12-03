@@ -10,7 +10,9 @@ import {
   Check,
   Loader2,
   RefreshCw,
-  Crosshair
+  Crosshair,
+  Sparkles,
+  Wand2
 } from 'lucide-react';
 import {
   attachPhotoPosition,
@@ -25,18 +27,23 @@ interface PhotoCropPositionModalProps {
   resolvedUrl: string;
   scope: 'packages' | 'attractions' | 'tours' | 'hotels' | 'cms' | 'ota';
   label?: string;
+  /** Preferred starting aspect ratio preset (e.g. '3:4' for Popular Holiday Destinations, '16:10' for service covers) */
+  defaultAspectId?: '3:4' | '16:10' | '4:3' | '3:2' | '16:9' | '1:1';
+  /** Preferred starting tab ('position' or 'crop') */
+  initialMode?: 'position' | 'crop';
   onClose: () => void;
-  /** Called with updated photo value (either `#pos=X,Y` adjusted URL or newly uploaded cropped WebP URL) */
+  /** Called with updated photo value (either `#pos=X,Y` adjusted URL or newly uploaded cropped HD WebP URL) */
   onSave: (nextPhotoValue: string) => void;
 }
 
 type AspectPreset = {
-  id: string;
+  id: '3:4' | '16:10' | '4:3' | '3:2' | '16:9' | '1:1';
   label: string;
   ratio: number; // width / height
 };
 
 const ASPECT_PRESETS: AspectPreset[] = [
+  { id: '3:4', label: '3:4 Destination', ratio: 3 / 4 },
   { id: '16:10', label: '16:10 Cover', ratio: 16 / 10 },
   { id: '4:3', label: '4:3 Card', ratio: 4 / 3 },
   { id: '3:2', label: '3:2 Travel', ratio: 3 / 2 },
@@ -52,18 +59,77 @@ const QUICK_FOCAL_POINTS: Array<{ label: string; x: number; y: number }> = [
   { label: 'Right', x: 78, y: 50 }
 ];
 
+/**
+ * Applies a crisp 3x3 unsharp-mask convolution kernel on canvas pixel data
+ * so soft/slightly blurry uploads look noticeably sharper and high-definition.
+ */
+function applyCanvasSharpen(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  amount: number
+) {
+  if (amount <= 0) return;
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const src = imgData.data;
+  const out = new Uint8ClampedArray(src);
+  const strength = Math.min(1, Math.max(0, amount)) * 0.75;
+  const centerWeight = 1 + 4 * strength;
+  const sideWeight = -strength;
+
+  for (let y = 1; y < height - 1; y++) {
+    const rowOffset = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const i = (rowOffset + x) * 4;
+      const up = ((y - 1) * width + x) * 4;
+      const down = ((y + 1) * width + x) * 4;
+      const left = i - 4;
+      const right = i + 4;
+
+      out[i] = Math.min(
+        255,
+        Math.max(
+          0,
+          src[i] * centerWeight +
+            (src[up] + src[down] + src[left] + src[right]) * sideWeight
+        )
+      );
+      out[i + 1] = Math.min(
+        255,
+        Math.max(
+          0,
+          src[i + 1] * centerWeight +
+            (src[up + 1] + src[down + 1] + src[left + 1] + src[right + 1]) * sideWeight
+        )
+      );
+      out[i + 2] = Math.min(
+        255,
+        Math.max(
+          0,
+          src[i + 2] * centerWeight +
+            (src[up + 2] + src[down + 2] + src[left + 2] + src[right + 2]) * sideWeight
+        )
+      );
+    }
+  }
+  imgData.data.set(out);
+  ctx.putImageData(imgData, 0, 0);
+}
+
 export default function PhotoCropPositionModal({
   photoValue,
   resolvedUrl,
   scope,
-  label = 'Adjust Photo Crop & Position',
+  label = 'Adjust Photo Crop, Position & HD Quality',
+  defaultAspectId = '16:10',
+  initialMode = 'position',
   onClose,
   onSave
 }: PhotoCropPositionModalProps) {
   const initialParsed = parsePhotoPosition(photoValue || resolvedUrl);
   const cleanDisplayUrl = parsePhotoPosition(resolvedUrl).src;
 
-  const [mode, setMode] = useState<'position' | 'crop'>('position');
+  const [mode, setMode] = useState<'position' | 'crop'>(initialMode);
 
   // Mode 1: Instant Focal Position (non-destructive, works on every URL)
   const [focalX, setFocalX] = useState<number>(initialParsed.x);
@@ -71,13 +137,21 @@ export default function PhotoCropPositionModal({
   const focalStageRef = useRef<HTMLDivElement | null>(null);
   const isDraggingFocal = useRef(false);
 
-  // Mode 2: Real Canvas Crop & Zoom (exports crisp compressed WebP)
-  const [aspectId, setAspectId] = useState<string>('16:10');
+  // Mode 2: Real Canvas Crop, Zoom & HD Enhancement (exports crisp high-res WebP)
+  const [aspectId, setAspectId] = useState<string>(defaultAspectId);
   const [zoom, setZoom] = useState<number>(1);
-  const [offsetX, setOffsetX] = useState<number>(0); // -100 to 100 percentage of slack
+  const [offsetX, setOffsetX] = useState<number>(0);
   const [offsetY, setOffsetY] = useState<number>(0);
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
-  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 1200, h: 800 });
+
+  // HD Photo Enhancement controls
+  const [autoEnhanced, setAutoEnhanced] = useState<boolean>(false);
+  const [brightness, setBrightness] = useState<number>(100);
+  const [contrast, setContrast] = useState<number>(100);
+  const [saturation, setSaturation] = useState<number>(100);
+  const [sharpness, setSharpness] = useState<number>(0);
+
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 1600, h: 1200 });
   const [isSavingCrop, setIsSavingCrop] = useState(false);
   const [cropError, setCropError] = useState<string | null>(null);
   const cropStageRef = useRef<HTMLDivElement | null>(null);
@@ -88,6 +162,10 @@ export default function PhotoCropPositionModal({
   const selectedAspect =
     ASPECT_PRESETS.find((p) => p.id === aspectId) || ASPECT_PRESETS[0];
 
+  const isPortraitPreview = selectedAspect.ratio < 1;
+
+  const previewCssFilter = `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%)`;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -95,6 +173,22 @@ export default function PhotoCropPositionModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
+
+  const toggleAutoEnhance = () => {
+    if (!autoEnhanced) {
+      setAutoEnhanced(true);
+      setBrightness(105);
+      setContrast(112);
+      setSaturation(116);
+      setSharpness(45);
+    } else {
+      setAutoEnhanced(false);
+      setBrightness(100);
+      setContrast(100);
+      setSaturation(100);
+      setSharpness(0);
+    }
+  };
 
   const updateFocalFromPointer = (clientX: number, clientY: number) => {
     const box = focalStageRef.current?.getBoundingClientRect();
@@ -149,10 +243,9 @@ export default function PhotoCropPositionModal({
         img.onerror = () =>
           reject(
             new Error(
-              'This external photo host blocks direct pixel cropping. Switch to the "Frame Position" tab to adjust its focal position instantly!'
+              'This external photo host blocks direct pixel cropping. Switch to the "Frame Position" tab to adjust its focal position instantly, or upload the image directly from your device!'
             )
           );
-        // Append cache-buster for CORS fetch if external http URL
         if (cleanDisplayUrl.startsWith('http://') || cleanDisplayUrl.startsWith('https://')) {
           const sep = cleanDisplayUrl.includes('?') ? '&' : '?';
           img.src = `${cleanDisplayUrl}${sep}crop_cors=1`;
@@ -161,10 +254,14 @@ export default function PhotoCropPositionModal({
         }
       });
 
-      const targetW = 1200;
-      const targetH = Math.round(targetW / selectedAspect.ratio);
+      // High-definition export target (up to 1600px on longest side for crisp cards & covers)
+      const maxEdge = 1600;
+      const targetW =
+        selectedAspect.ratio >= 1 ? maxEdge : Math.round(maxEdge * selectedAspect.ratio);
+      const targetH =
+        selectedAspect.ratio >= 1 ? Math.round(maxEdge / selectedAspect.ratio) : maxEdge;
 
-      // Step 1: Normalize rotated source onto a temporary canvas if rotated
+      // Step 1: Normalize rotated source onto a temporary canvas
       const isQuarterTurn = rotation === 90 || rotation === 270;
       const srcW = isQuarterTurn ? loadedImg.naturalHeight : loadedImg.naturalWidth;
       const srcH = isQuarterTurn ? loadedImg.naturalWidth : loadedImg.naturalHeight;
@@ -174,6 +271,8 @@ export default function PhotoCropPositionModal({
       rotCanvas.height = Math.max(1, srcH);
       const rotCtx = rotCanvas.getContext('2d');
       if (!rotCtx) throw new Error('Canvas unavailable');
+      rotCtx.imageSmoothingEnabled = true;
+      rotCtx.imageSmoothingQuality = 'high';
       rotCtx.translate(rotCanvas.width / 2, rotCanvas.height / 2);
       rotCtx.rotate((rotation * Math.PI) / 180);
       rotCtx.drawImage(
@@ -182,7 +281,7 @@ export default function PhotoCropPositionModal({
         -loadedImg.naturalHeight / 2
       );
 
-      // Step 2: Compute cover-fit scale + user zoom + pan offset
+      // Step 2: Cover-fit scale + user zoom + pan offset + color enhancement
       const outCanvas = document.createElement('canvas');
       outCanvas.width = targetW;
       outCanvas.height = targetH;
@@ -201,17 +300,24 @@ export default function PhotoCropPositionModal({
       ctx.fillRect(0, 0, targetW, targetH);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
+      ctx.filter = previewCssFilter;
       ctx.drawImage(rotCanvas, centerX - drawW / 2, centerY - drawH / 2, drawW, drawH);
+      ctx.filter = 'none';
+
+      // Step 3: Apply real pixel-level unsharp-mask sharpening when requested
+      if (sharpness > 0) {
+        applyCanvasSharpen(ctx, targetW, targetH, sharpness / 100);
+      }
 
       const blob = await new Promise<Blob | null>((resolve) =>
-        outCanvas.toBlob((b) => resolve(b), 'image/webp', 0.82)
+        outCanvas.toBlob((b) => resolve(b), 'image/webp', 0.92)
       );
-      if (!blob) throw new Error('Failed to encode cropped photo.');
+      if (!blob) throw new Error('Failed to encode high-definition cropped photo.');
 
-      const croppedFile = new File([blob], `cropped_${Date.now()}.webp`, {
+      const croppedFile = new File([blob], `cropped_hd_${Date.now()}.webp`, {
         type: 'image/webp'
       });
-      const uploaded = await uploadCatalogPhoto(croppedFile, scope, 1200, false);
+      const uploaded = await uploadCatalogPhoto(croppedFile, scope, 1600, false);
       onSave(uploaded.url);
     } catch (err: any) {
       setCropError(
@@ -235,14 +341,14 @@ export default function PhotoCropPositionModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-3xl bg-white rounded-3xl border border-zinc-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        className="w-full max-w-4xl bg-white rounded-3xl border border-zinc-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-zinc-200 flex items-center justify-between gap-3 bg-zinc-50 shrink-0">
           <div>
             <h3 className="text-base font-extrabold text-zinc-950">{label}</h3>
             <p className="text-xs text-zinc-500 mt-0.5">
-              Adjust focal position instantly or crop &amp; save a fast WebP photo for cards and cover pages.
+              Set the exact focal position or crop, zoom &amp; HD-enhance to fit your card dimensions cleanly.
             </p>
           </div>
           <button
@@ -262,7 +368,7 @@ export default function PhotoCropPositionModal({
             onClick={() => setMode('position')}
             className={`px-4 py-2.5 text-xs font-extrabold border-b-2 inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               mode === 'position'
-                ? 'border-emerald-600 text-emerald-800'
+                ? 'border-[#0066FF] text-[#0066FF]'
                 : 'border-transparent text-zinc-500 hover:text-zinc-800'
             }`}
           >
@@ -277,12 +383,12 @@ export default function PhotoCropPositionModal({
             }}
             className={`px-4 py-2.5 text-xs font-extrabold border-b-2 inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               mode === 'crop'
-                ? 'border-emerald-600 text-emerald-800'
+                ? 'border-[#0066FF] text-[#0066FF]'
                 : 'border-transparent text-zinc-500 hover:text-zinc-800'
             }`}
           >
             <Crop className="w-3.5 h-3.5" />
-            <span>2. Crop &amp; Zoom (Save New Photo)</span>
+            <span>2. Crop, Zoom &amp; HD Enhance</span>
           </button>
         </div>
 
@@ -294,7 +400,7 @@ export default function PhotoCropPositionModal({
               <div className="md:col-span-7 space-y-3">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-zinc-700 inline-flex items-center gap-1.5">
-                    <Crosshair className="w-3.5 h-3.5 text-emerald-600" />
+                    <Crosshair className="w-3.5 h-3.5 text-[#0066FF]" />
                     Click or drag on photo to set focal point
                   </span>
                   <span className="font-mono text-[11px] font-bold text-zinc-500 tabular-nums">
@@ -339,7 +445,7 @@ export default function PhotoCropPositionModal({
                     style={{ left: `${focalX}%`, top: `${focalY}%` }}
                     className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none"
                   >
-                    <div className="w-8 h-8 rounded-full border-2 border-white bg-emerald-500/35 shadow-lg flex items-center justify-center">
+                    <div className="w-8 h-8 rounded-full border-2 border-white bg-[#0066FF]/40 shadow-lg flex items-center justify-center">
                       <div className="w-2.5 h-2.5 rounded-full bg-white shadow" />
                     </div>
                   </div>
@@ -358,7 +464,7 @@ export default function PhotoCropPositionModal({
                       }}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
                         focalX === preset.x && focalY === preset.y
-                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          ? 'bg-[#0066FF] text-white border-[#0066FF]'
                           : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-zinc-100'
                       }`}
                     >
@@ -374,40 +480,59 @@ export default function PhotoCropPositionModal({
                   Live Storefront Previews
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-zinc-500">
-                    16:10 Cover Page &amp; Quick View
+                {defaultAspectId === '3:4' ? (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-zinc-500">
+                      3:4 Popular Holiday Destination Card
+                    </div>
+                    <div className="w-full max-w-[200px] aspect-[3/4] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-200 shadow-sm">
+                      <img
+                        src={cleanDisplayUrl}
+                        alt="Destination card preview"
+                        referrerPolicy="no-referrer"
+                        style={{ objectPosition: `${focalX}% ${focalY}%` }}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
                   </div>
-                  <div className="w-full aspect-[16/10] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-200">
-                    <img
-                      src={cleanDisplayUrl}
-                      alt="Cover preview"
-                      referrerPolicy="no-referrer"
-                      style={{ objectPosition: `${focalX}% ${focalY}%` }}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                </div>
+                ) : (
+                  <>
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-zinc-500">
+                        16:10 Cover Page &amp; Quick View
+                      </div>
+                      <div className="w-full aspect-[16/10] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-200">
+                        <img
+                          src={cleanDisplayUrl}
+                          alt="Cover preview"
+                          referrerPolicy="no-referrer"
+                          style={{ objectPosition: `${focalX}% ${focalY}%` }}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    </div>
 
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-zinc-500">
-                    4:3 Catalog Card Thumbnail
-                  </div>
-                  <div className="w-full aspect-[4/3] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-200 max-w-[220px]">
-                    <img
-                      src={cleanDisplayUrl}
-                      alt="Card preview"
-                      referrerPolicy="no-referrer"
-                      style={{ objectPosition: `${focalX}% ${focalY}%` }}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                </div>
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-zinc-500">
+                        4:3 Catalog Card Thumbnail
+                      </div>
+                      <div className="w-full aspect-[4/3] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-200 max-w-[220px]">
+                        <img
+                          src={cleanDisplayUrl}
+                          alt="Card preview"
+                          referrerPolicy="no-referrer"
+                          style={{ objectPosition: `${focalX}% ${focalY}%` }}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Aspect Ratio Presets */}
+              {/* Aspect Ratio Presets + Action Controls */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {ASPECT_PRESETS.map((preset) => (
@@ -421,7 +546,7 @@ export default function PhotoCropPositionModal({
                       }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
                         aspectId === preset.id
-                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          ? 'bg-[#0066FF] text-white border-[#0066FF]'
                           : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-zinc-100'
                       }`}
                     >
@@ -431,6 +556,18 @@ export default function PhotoCropPositionModal({
                 </div>
 
                 <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleAutoEnhance}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer border transition-colors ${
+                      autoEnhanced
+                        ? 'bg-blue-50 border-[#0066FF] text-[#0066FF]'
+                        : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-900 text-white'
+                    }`}
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    <span>{autoEnhanced ? 'HD Enhanced ✓' : '1-Click HD Enhance'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -448,6 +585,11 @@ export default function PhotoCropPositionModal({
                       setOffsetX(0);
                       setOffsetY(0);
                       setRotation(0);
+                      setAutoEnhanced(false);
+                      setBrightness(100);
+                      setContrast(100);
+                      setSaturation(100);
+                      setSharpness(0);
                     }}
                     className="px-2.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-800 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                   >
@@ -458,14 +600,18 @@ export default function PhotoCropPositionModal({
               </div>
 
               {/* Interactive Drag-to-Pan Crop Frame */}
-              <div className="flex justify-center bg-zinc-950 rounded-2xl p-4 sm:p-6">
+              <div className="flex justify-center bg-zinc-950 rounded-2xl p-4 sm:p-5">
                 <div
                   ref={cropStageRef}
                   onPointerDown={handleCropPointerDown}
                   onPointerMove={handleCropPointerMove}
                   onPointerUp={handleCropPointerUp}
                   style={{ aspectRatio: String(selectedAspect.ratio) }}
-                  className="relative w-full max-w-[540px] max-h-[340px] overflow-hidden rounded-xl border-2 border-emerald-400 bg-zinc-900 cursor-grab active:cursor-grabbing select-none touch-none shadow-2xl"
+                  className={`relative overflow-hidden rounded-xl border-2 border-[#0066FF] bg-zinc-900 cursor-grab active:cursor-grabbing select-none touch-none shadow-2xl ${
+                    isPortraitPreview
+                      ? 'h-[340px] max-w-full'
+                      : 'w-full max-w-[540px] max-h-[340px]'
+                  }`}
                 >
                   <img
                     src={cleanDisplayUrl}
@@ -475,13 +621,14 @@ export default function PhotoCropPositionModal({
                     onLoad={(e) => {
                       const el = e.currentTarget;
                       setNaturalSize({
-                        w: el.naturalWidth || 1200,
-                        h: el.naturalHeight || 800
+                        w: el.naturalWidth || 1600,
+                        h: el.naturalHeight || 1200
                       });
                     }}
                     style={{
                       transform: `translate(${offsetX}%, ${offsetY}%) scale(${zoom}) rotate(${rotation}deg)`,
-                      transformOrigin: 'center center'
+                      transformOrigin: 'center center',
+                      filter: previewCssFilter
                     }}
                     className="w-full h-full object-cover pointer-events-none transition-transform duration-75"
                   />
@@ -500,23 +647,107 @@ export default function PhotoCropPositionModal({
                 </div>
               </div>
 
-              {/* Zoom Slider */}
-              <div className="flex items-center gap-3 px-1">
-                <ZoomOut className="w-4 h-4 text-zinc-500 shrink-0" />
-                <input
-                  type="range"
-                  min={1}
-                  max={2.6}
-                  step={0.05}
-                  value={zoom}
-                  onChange={(e) => setZoom(parseFloat(e.target.value))}
-                  aria-label="Zoom level"
-                  className="flex-1 accent-emerald-700 cursor-pointer"
-                />
-                <ZoomIn className="w-4 h-4 text-zinc-500 shrink-0" />
-                <span className="text-xs font-extrabold text-zinc-700 w-11 text-right tabular-nums">
-                  {zoom.toFixed(2)}x
-                </span>
+              {/* Zoom & HD Quality Sliders */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-zinc-50 border border-zinc-200 rounded-2xl p-4">
+                <div className="space-y-3">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-500">
+                    Zoom &amp; Framing
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <ZoomOut className="w-4 h-4 text-zinc-500 shrink-0" />
+                    <input
+                      type="range"
+                      min={1}
+                      max={2.6}
+                      step={0.05}
+                      value={zoom}
+                      onChange={(e) => setZoom(parseFloat(e.target.value))}
+                      aria-label="Zoom level"
+                      className="flex-1 accent-[#0066FF] cursor-pointer"
+                    />
+                    <ZoomIn className="w-4 h-4 text-zinc-500 shrink-0" />
+                    <span className="text-xs font-extrabold text-zinc-700 w-11 text-right tabular-nums">
+                      {zoom.toFixed(2)}x
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] font-bold text-zinc-600 w-20 shrink-0 inline-flex items-center gap-1">
+                      <Sparkles className="w-3 h-3 text-[#0066FF]" />
+                      Sharpness
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={sharpness}
+                      onChange={(e) => setSharpness(parseInt(e.target.value, 10))}
+                      aria-label="Sharpness"
+                      className="flex-1 accent-[#0066FF] cursor-pointer"
+                    />
+                    <span className="text-xs font-bold text-zinc-700 w-11 text-right tabular-nums">
+                      {sharpness}%
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-500">
+                    HD Clarity &amp; Color
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] font-bold text-zinc-600 w-20 shrink-0">
+                      Brightness
+                    </span>
+                    <input
+                      type="range"
+                      min={85}
+                      max={125}
+                      step={1}
+                      value={brightness}
+                      onChange={(e) => setBrightness(parseInt(e.target.value, 10))}
+                      className="flex-1 accent-[#0066FF] cursor-pointer"
+                    />
+                    <span className="text-xs font-bold text-zinc-700 w-11 text-right tabular-nums">
+                      {brightness}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] font-bold text-zinc-600 w-20 shrink-0">
+                      Contrast
+                    </span>
+                    <input
+                      type="range"
+                      min={85}
+                      max={135}
+                      step={1}
+                      value={contrast}
+                      onChange={(e) => setContrast(parseInt(e.target.value, 10))}
+                      className="flex-1 accent-[#0066FF] cursor-pointer"
+                    />
+                    <span className="text-xs font-bold text-zinc-700 w-11 text-right tabular-nums">
+                      {contrast}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] font-bold text-zinc-600 w-20 shrink-0">
+                      Vibrance
+                    </span>
+                    <input
+                      type="range"
+                      min={85}
+                      max={145}
+                      step={1}
+                      value={saturation}
+                      onChange={(e) => setSaturation(parseInt(e.target.value, 10))}
+                      className="flex-1 accent-[#0066FF] cursor-pointer"
+                    />
+                    <span className="text-xs font-bold text-zinc-700 w-11 text-right tabular-nums">
+                      {saturation}%
+                    </span>
+                  </div>
+                </div>
               </div>
 
               {cropError && (
@@ -541,7 +772,7 @@ export default function PhotoCropPositionModal({
             <button
               type="button"
               onClick={handleSavePosition}
-              className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-[#0066FF] hover:bg-[#0052CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Check className="w-4 h-4" />
               <span>Save Frame Position</span>
@@ -551,17 +782,17 @@ export default function PhotoCropPositionModal({
               type="button"
               disabled={isSavingCrop}
               onClick={handleApplyCrop}
-              className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-[#0066FF] hover:bg-[#0052CC] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
             >
               {isSavingCrop ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Cropping &amp; Optimizing WebP...</span>
+                  <span>Enhancing &amp; Saving HD WebP...</span>
                 </>
               ) : (
                 <>
                   <Crop className="w-4 h-4" />
-                  <span>Apply Crop &amp; Save WebP</span>
+                  <span>Apply Crop &amp; Save HD Photo</span>
                 </>
               )}
             </button>

@@ -17,6 +17,49 @@ export function configureTotpKeyDir(dataDir: string): void {
   cachedEncryptionKey = null;
 }
 
+export function hasEnvTotpEncryptionKey(): boolean {
+  return Boolean(
+    String(process.env.ADMIN_TOTP_ENCRYPTION_KEY || '').trim() ||
+      String(process.env.ADMIN_SESSION_SECRET || '').trim()
+  );
+}
+
+export function getActiveAutoTotpKeyHex(): string | null {
+  if (hasEnvTotpEncryptionKey()) return null;
+  const key = getTotpEncryptionKey();
+  return key.toString('hex');
+}
+
+export function hydrateAutoTotpKeyHex(hex: string): boolean {
+  if (hasEnvTotpEncryptionKey()) return false;
+  const cleaned = String(hex || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleaned)) return false;
+  try {
+    const dir = path.dirname(keyFilePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(keyFilePath, cleaned, {
+      encoding: 'utf-8',
+      mode: 0o600
+    });
+  } catch {
+    // Keep hydrated key in memory even if disk write fails
+  }
+  cachedEncryptionKey = Buffer.from(cleaned, 'hex');
+  return true;
+}
+
+export function hasLocalTotpKeyFile(): boolean {
+  try {
+    if (!fs.existsSync(keyFilePath)) return false;
+    const hex = fs.readFileSync(keyFilePath, 'utf-8').trim();
+    return /^[0-9a-f]{64}$/i.test(hex);
+  } catch {
+    return false;
+  }
+}
+
 function getTotpEncryptionKey(): Buffer {
   if (cachedEncryptionKey) return cachedEncryptionKey;
 
@@ -148,13 +191,13 @@ export function verifyTotpCode(
   rawCode: string,
   replayNamespace?: string
 ): { valid: boolean; step?: number } {
-  const cleanCode = String(rawCode || '').replace(/\s+/g, '');
+  const cleanCode = String(rawCode || '').replace(/[\s-]+/g, '');
   if (!/^\d{6}$/.test(cleanCode)) return { valid: false };
 
   const currentStep = Math.floor(Date.now() / 1000 / TOTP_STEP_SECONDS);
   const codeBuf = Buffer.from(cleanCode, 'utf8');
 
-  for (let delta = -1; delta <= 1; delta++) {
+  for (let delta = -2; delta <= 2; delta++) {
     const step = currentStep + delta;
     const expected = computeTotpCodeForStep(secretBase32, step);
     const expectedBuf = Buffer.from(expected, 'utf8');

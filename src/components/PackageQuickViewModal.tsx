@@ -23,6 +23,7 @@ import {
 } from '../lib/editorialCopy';
 import { getOptimizedImageUrl, parsePhotoPosition } from '../lib/photoStorage';
 import PhotoLightboxModal from './PhotoLightboxModal';
+import ServicePhotoFrame from './ServicePhotoFrame';
 
 interface PackageQuickViewModalProps {
   pkg: Package | null;
@@ -109,20 +110,15 @@ export default function PackageQuickViewModal({
           title="Click to view full uncropped photo"
           className="group relative w-full aspect-[16/10] max-h-[300px] sm:max-h-[340px] bg-zinc-900 shrink-0 overflow-hidden cursor-zoom-in"
         >
-          <img
+          <ServicePhotoFrame
             src={activeHeroSrc}
             alt={pkg.title}
-            decoding="async"
-            referrerPolicy="no-referrer"
-            style={{ objectPosition: activeHeroParsed.objectPosition }}
-            onError={(e) => {
-              if (fallbackImageUrl) {
-                (e.target as HTMLImageElement).src = fallbackImageUrl;
-              }
-            }}
-            className="w-full h-full object-cover"
+            fallbackSrc={fallbackImageUrl}
+            tone="dark"
+            hoverZoom={false}
+            className="w-full h-full"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/25 to-zinc-950/15 pointer-events-none" />
+          <div className="absolute inset-0 z-[2] bg-gradient-to-t from-zinc-950/90 via-zinc-950/20 to-zinc-950/15 pointer-events-none" />
 
           <button
             type="button"
@@ -201,19 +197,13 @@ export default function PackageQuickViewModal({
                       : 'border-zinc-200 opacity-70 hover:opacity-100'
                   }`}
                 >
-                  <img
+                  <ServicePhotoFrame
                     src={thumbSrc}
                     alt={`${pkg.title} photo ${idx + 1}`}
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    style={{ objectPosition: thumbParsed.objectPosition }}
-                    onError={(e) => {
-                      if (fallbackImageUrl) {
-                        (e.target as HTMLImageElement).src = fallbackImageUrl;
-                      }
-                    }}
-                    className="w-full h-full object-cover"
+                    fallbackSrc={fallbackImageUrl}
+                    tone="light"
+                    hoverZoom={false}
+                    className="w-full h-full"
                   />
                 </button>
               );

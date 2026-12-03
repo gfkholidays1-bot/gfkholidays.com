@@ -1,9 +1,10 @@
-@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,500;1,600;1,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-serif: "Playfair Display", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "DM Sans", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -18,19 +19,26 @@ body,
   overflow-x: clip;
   overscroll-behavior-x: none;
   font-family: var(--font-sans);
-  line-height: 1.65;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
 .font-editorial {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
   text-wrap: balance;
 }
 
 .font-accent {
-  font-family: var(--font-serif);
-  font-style: italic;
+  font-family: var(--font-body);
+  font-weight: 600;
 }
 
 .prose-travel {
@@ -114,9 +122,9 @@ body,
   width: 18px;
   height: 18px;
   border-radius: 9999px;
-  background: #059669;
+  background: #0066FF;
   border: 2.5px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
   cursor: pointer;
   transition: transform 0.12s ease;
 }
@@ -131,9 +139,315 @@ body,
   width: 18px;
   height: 18px;
   border-radius: 9999px;
-  background: #059669;
+  background: #0066FF;
   border: 2.5px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
   cursor: pointer;
 }
 
+/* Admin-Controlled GFK Brand Glow Loader Animations */
+@keyframes gfkBreathingGlow {
+  0%, 100% {
+    transform: scale(0.92);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.72;
+  }
+}
+
+@keyframes gfkLogoBreathe {
+  0%, 100% {
+    transform: scale(0.97);
+  }
+  50% {
+    transform: scale(1.05);
+  }
+}
+
+@keyframes gfkAmbientPulse {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.36);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.36);
+    opacity: 0;
+  }
+}
+
+@keyframes gfkOrbitSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes gfkShimmerSweep {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-18deg);
+  }
+}
+
+.gfk-loader-halo {
+  position: absolute;
+  inset: -6px;
+  background: radial-gradient(
+    circle,
+    var(--gfk-glow-color, #0066FF) 0%,
+    color-mix(in srgb, var(--gfk-glow-color, #0066FF) 35%, transparent) 48%,
+    transparent 74%
+  );
+  filter: blur(10px);
+  pointer-events: none;
+}
+
+.gfk-loader-breathing_glow .gfk-loader-halo {
+  animation: gfkBreathingGlow 2.4s ease-in-out infinite;
+}
+
+.gfk-loader-breathing_glow .gfk-loader-logo {
+  animation: gfkLogoBreathe 2.4s ease-in-out infinite;
+}
+
+.gfk-loader-ambient_pulse .gfk-loader-halo {
+  animation: gfkAmbientPulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.gfk-loader-orbit_halo .gfk-loader-halo {
+  opacity: 0.38;
+}
+
+.gfk-loader-orbit-ring {
+  position: absolute;
+  inset: -4px;
+  border: 2.5px solid transparent;
+  border-top-color: var(--gfk-glow-color, #0066FF);
+  border-right-color: color-mix(in srgb, var(--gfk-glow-color, #0066FF) 45%, transparent);
+  animation: gfkOrbitSpin 1.35s linear infinite;
+  pointer-events: none;
+}
+
+.gfk-loader-minimal_shimmer .gfk-loader-halo {
+  opacity: 0.24;
+}
+
+.gfk-loader-shimmer-sweep {
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--gfk-glow-color, #0066FF) 30%, white),
+    transparent
+  );
+  animation: gfkShimmerSweep 1.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gfk-loader-halo,
+  .gfk-loader-logo,
+  .gfk-loader-orbit-ring,
+  .gfk-loader-shimmer-sweep,
+  .gfk-anim-bob,
+  .gfk-anim-wave,
+  .gfk-anim-drive,
+  .gfk-anim-sprint,
+  .gfk-anim-float-z,
+  .gfk-anim-season,
+  .gfk-anim-takeoff,
+  .gfk-motion-bounce,
+  .gfk-motion-float,
+  .gfk-motion-pulse,
+  .gfk-motion-slide,
+  .gfk-motion-swing,
+  .gfk-text-color-animate {
+    animation: none !important;
+  }
+}
+
+/* Living Heading Silhouette & Color Sweep Animations */
+@keyframes gfkSilBob {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes gfkSilWave {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-16deg);
+  }
+  65% {
+    transform: rotate(10deg);
+  }
+}
+
+@keyframes gfkSilDrive {
+  0%, 100% {
+    transform: translateX(-2px) translateY(0px);
+  }
+  50% {
+    transform: translateX(3px) translateY(-1px);
+  }
+}
+
+@keyframes gfkSilSprint {
+  0%, 100% {
+    transform: translateX(-1.5px) skewX(-2deg);
+  }
+  50% {
+    transform: translateX(2.5px) translateY(-1.5px) skewX(-5deg);
+  }
+}
+
+@keyframes gfkSilPulse {
+  0%, 100% {
+    transform: scale(0.95);
+  }
+  50% {
+    transform: scale(1.08);
+  }
+}
+
+@keyframes gfkSilFloat {
+  0%, 100% {
+    transform: translate3d(0, 1px, 0) rotate(-1.5deg);
+  }
+  50% {
+    transform: translate3d(0, -3.5px, 0) rotate(1.5deg);
+  }
+}
+
+@keyframes gfkSilSwing {
+  0%, 100% {
+    transform: rotate(-6deg);
+  }
+  50% {
+    transform: rotate(7deg);
+  }
+}
+
+@keyframes gfkColorSweep {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes gfkFloatZ {
+  0% {
+    transform: translate(0px, 2px) scale(0.8);
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(3px, -7px) scale(1.05);
+    opacity: 0;
+  }
+}
+
+@keyframes gfkSeasonSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes gfkPlaneClimb {
+  0%, 100% {
+    transform: translate(0px, 1px) rotate(-6deg);
+  }
+  50% {
+    transform: translate(2px, -2.5px) rotate(-10deg);
+  }
+}
+
+.gfk-speed-gentle {
+  --gfk-anim-dur: 2.9s;
+}
+.gfk-speed-normal {
+  --gfk-anim-dur: 1.9s;
+}
+.gfk-speed-lively {
+  --gfk-anim-dur: 1.15s;
+}
+
+.gfk-anim-bob,
+.gfk-motion-bounce {
+  animation: gfkSilBob var(--gfk-anim-dur, 1.9s) ease-in-out infinite;
+}
+.gfk-motion-float {
+  animation: gfkSilFloat calc(var(--gfk-anim-dur, 1.9s) * 1.15) ease-in-out infinite;
+}
+.gfk-motion-pulse {
+  animation: gfkSilPulse var(--gfk-anim-dur, 1.9s) ease-in-out infinite;
+}
+.gfk-motion-slide {
+  animation: gfkSilDrive var(--gfk-anim-dur, 1.9s) ease-in-out infinite;
+}
+.gfk-motion-swing {
+  transform-origin: center bottom;
+  animation: gfkSilSwing var(--gfk-anim-dur, 1.9s) ease-in-out infinite;
+}
+.gfk-anim-wave {
+  transform-origin: 18px 18px;
+  animation: gfkSilWave var(--gfk-anim-dur, 1.9s) ease-in-out infinite;
+}
+.gfk-anim-drive {
+  animation: gfkSilDrive var(--gfk-anim-dur, 1.9s) ease-in-out infinite;
+}
+.gfk-anim-sprint {
+  animation: gfkSilSprint var(--gfk-anim-dur, 1.9s) ease-in-out infinite;
+}
+.gfk-text-color-animate {
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: gfkColorSweep calc(var(--gfk-anim-dur, 1.9s) * 2.2) ease-in-out infinite;
+}
+.gfk-text-color-static {
+  background-size: 100% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+.gfk-anim-float-z {
+  animation: gfkFloatZ calc(var(--gfk-anim-dur, 1.9s) * 1.25) ease-out infinite;
+}
+.gfk-anim-season {
+  transform-origin: 18px 17px;
+  animation: gfkSeasonSpin calc(var(--gfk-anim-dur, 1.9s) * 5) linear infinite;
+}
+.gfk-anim-takeoff {
+  animation: gfkPlaneClimb var(--gfk-anim-dur, 1.9s) ease-in-out infinite;
+}

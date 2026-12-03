@@ -30,6 +30,11 @@
         "requiresAvailabilityCheck": { "type": "boolean" },
         "validityDays": { "type": "number" },
         "allowResale": { "type": "boolean" },
+        "subtitle": { "type": "string" },
+        "durationLabel": { "type": "string" },
+        "meetingPoint": { "type": "string" },
+        "cancellationPolicy": { "type": "string" },
+        "highlights": { "type": "array", "items": { "type": "string" } },
         "viatorUrl": { "type": "string" },
         "tripadvisorUrl": { "type": "string" }
       },
@@ -55,6 +60,13 @@
         "instantVoucher": { "type": "boolean" },
         "validityDays": { "type": "number" },
         "allowResale": { "type": "boolean" },
+        "subtitle": { "type": "string" },
+        "durationLabel": { "type": "string" },
+        "meetingPoint": { "type": "string" },
+        "cancellationPolicy": { "type": "string" },
+        "highlights": { "type": "array", "items": { "type": "string" } },
+        "inclusions": { "type": "array", "items": { "type": "string" } },
+        "exclusions": { "type": "array", "items": { "type": "string" } },
         "viatorUrl": { "type": "string" },
         "tripadvisorUrl": { "type": "string" }
       },
@@ -79,6 +91,13 @@
         "roomCategories": { "type": "array" },
         "amenities": { "type": "array", "items": { "type": "string" } },
         "trending": { "type": "boolean" },
+        "subtitle": { "type": "string" },
+        "durationLabel": { "type": "string" },
+        "meetingPoint": { "type": "string" },
+        "cancellationPolicy": { "type": "string" },
+        "highlights": { "type": "array", "items": { "type": "string" } },
+        "inclusions": { "type": "array", "items": { "type": "string" } },
+        "exclusions": { "type": "array", "items": { "type": "string" } },
         "viatorUrl": { "type": "string" },
         "tripadvisorUrl": { "type": "string" }
       },
@@ -108,6 +127,13 @@
         "requiresAvailabilityCheck": { "type": "boolean" },
         "validityDays": { "type": "number" },
         "allowResale": { "type": "boolean" },
+        "subtitle": { "type": "string" },
+        "durationLabel": { "type": "string" },
+        "meetingPoint": { "type": "string" },
+        "cancellationPolicy": { "type": "string" },
+        "highlights": { "type": "array", "items": { "type": "string" } },
+        "inclusions": { "type": "array", "items": { "type": "string" } },
+        "exclusions": { "type": "array", "items": { "type": "string" } },
         "viatorUrl": { "type": "string" },
         "tripadvisorUrl": { "type": "string" }
       },
@@ -222,18 +248,33 @@
     },
     "Review": {
       "title": "Review",
-      "description": "Customer reviews for products",
+      "description": "Verified, admin-moderated customer reviews for packages, tickets, hotels, and transfers",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "productId": { "type": "string" },
-        "userName": { "type": "string" },
-        "rating": { "type": "number" },
-        "comment": { "type": "string" },
-        "date": { "type": "string" },
-        "avatar": { "type": "string" }
+        "id": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productTitle": { "type": "string", "maxLength": 200 },
+        "productType": { "type": "string", "enum": ["package", "ticket", "hotel", "transport", "general"] },
+        "userName": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "rating": { "type": "number", "minimum": 1, "maximum": 5 },
+        "title": { "type": "string", "maxLength": 140 },
+        "comment": { "type": "string", "maxLength": 2000 },
+        "date": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "verifiedBooking": { "type": "boolean" },
+        "bookingRef": { "type": "string", "maxLength": 80 },
+        "verifiedEmail": { "type": "string", "maxLength": 254 },
+        "source": { "type": "string", "enum": ["customer_web", "verified_booking", "admin_import"] },
+        "featured": { "type": "boolean" },
+        "avatar": { "type": "string", "maxLength": 500 },
+        "adminReply": { "type": "string", "maxLength": 1000 },
+        "adminRepliedAt": { "type": "string", "maxLength": 64 },
+        "moderatedBy": { "type": "string", "maxLength": 160 },
+        "moderatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "productId", "userName", "rating", "comment", "date"]
+      "required": ["id", "productId", "userName", "rating", "comment", "date", "createdAt", "status", "verifiedBooking"]
     },
     "Setting": {
       "title": "Setting",
@@ -298,7 +339,14 @@
         "stripeGrossUpEnabled": { "type": "boolean" },
         "stripePayoutWaitDays": { "type": "number" },
         "cancellationPolicyHeadline": { "type": "string" },
-        "invoiceConfig": { "type": "object" }
+        "invoiceConfig": { "type": "object" },
+        "bookingLanguages": { "type": "array" },
+        "loaderConfig": { "type": "object" },
+        "siteCopy": { "type": "object" },
+        "helpCenterConfig": { "type": "object" },
+        "smartSearchConfig": { "type": "object" },
+        "headingAnimations": { "type": "object" },
+        "serviceModules": { "type": "array" }
       },
       "required": ["id"]
     },
@@ -515,6 +563,122 @@
         "steps": { "type": "array" }
       },
       "required": ["id", "mode", "executedAt", "overallStatus", "passedCount", "totalCount", "steps"]
+    },
+    "HelpArticle": {
+      "title": "HelpArticle",
+      "description": "Admin-managed Help Center FAQ knowledge base articles",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Bookings & Vouchers",
+            "Payments & Refunds",
+            "Tickets & Attractions",
+            "Packages & Hotels",
+            "Transfers & Pickups",
+            "Account & Security"
+          ]
+        },
+        "question": { "type": "string", "maxLength": 300 },
+        "answer": { "type": "string", "maxLength": 4000 },
+        "order": { "type": "number" },
+        "published": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["id", "category", "question", "answer", "published", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer Help Center support requests optionally linked to a Booking Reference (Admin-only read/reply)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ticketCode": { "type": "string", "maxLength": 64 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "customerEmail": { "type": "string", "maxLength": 254 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "bookingRef": { "type": "string", "maxLength": 80 },
+        "matchedBookingId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["OPEN", "IN_PROGRESS", "RESOLVED"] },
+        "adminReply": { "type": "string", "maxLength": 4000 },
+        "adminRepliedAt": { "type": "string", "maxLength": 64 },
+        "repliedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ticketCode", "customerName", "customerEmail", "category", "subject", "message", "status", "createdAt"]
+    },
+    "AiSearchSignal": {
+      "title": "AiSearchSignal",
+      "description": "Anonymized self-learning search intents and custom package selections with zero PII",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "query": { "type": "string", "maxLength": 240 },
+        "normalizedKeywords": { "type": "array", "items": { "type": "string" } },
+        "categoryFocus": { "type": "string", "enum": ["all", "packages", "tickets", "hotels", "transfers", "flights"] },
+        "recommendedServiceIds": { "type": "array", "items": { "type": "string" } },
+        "selectedServiceIds": { "type": "array", "items": { "type": "string" } },
+        "action": { "type": "string", "enum": ["search", "customize", "checkout", "quote"] },
+        "travelerCount": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "query", "normalizedKeywords", "categoryFocus", "recommendedServiceIds", "selectedServiceIds", "action", "travelerCount", "createdAt"]
+    },
+    "VisaPackage": {
+      "title": "VisaPackage",
+      "description": "Visa processing and consultation offerings managed in Admin Portal",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "country": { "type": "string", "maxLength": 100 },
+        "visaType": { "type": "string", "enum": ["mdac", "evisa", "sticker", "transit", "outbound"] },
+        "processingDays": { "type": "string", "maxLength": 80 },
+        "validityLabel": { "type": "string", "maxLength": 100 },
+        "feeMyr": { "type": "number" },
+        "originalFeeMyr": { "type": "number" },
+        "subtitle": { "type": "string", "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "requiredDocuments": { "type": "array", "items": { "type": "string" } },
+        "inclusions": { "type": "array", "items": { "type": "string" } },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "instantAssist": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "publishStatus": { "type": "string", "enum": ["published", "draft"] }
+      },
+      "required": ["id", "title", "country", "visaType", "processingDays", "validityLabel", "feeMyr", "description", "requiredDocuments"]
+    },
+    "VisaApplication": {
+      "title": "VisaApplication",
+      "description": "Customer direct visa applications and consultation inquiries (Admin-only read/update)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "visaId": { "type": "string", "maxLength": 128 },
+        "visaTitle": { "type": "string", "maxLength": 200 },
+        "country": { "type": "string", "maxLength": 100 },
+        "mode": { "type": "string", "enum": ["direct_apply", "inquiry"] },
+        "applicantName": { "type": "string", "maxLength": 160 },
+        "applicantEmail": { "type": "string", "maxLength": 254 },
+        "applicantPhone": { "type": "string", "maxLength": 40 },
+        "nationality": { "type": "string", "maxLength": 100 },
+        "passportNumber": { "type": "string", "maxLength": 60 },
+        "travelDate": { "type": "string", "maxLength": 40 },
+        "applicantsCount": { "type": "number" },
+        "totalFeeMyr": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["NEW", "DOCS_REVIEW", "SUBMITTED", "APPROVED", "CLOSED"] },
+        "adminNotes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "visaId", "visaTitle", "country", "mode", "applicantName", "applicantEmail", "applicantPhone", "nationality", "travelDate", "applicantsCount", "totalFeeMyr", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -522,10 +686,14 @@
     "transport": { "schema": "TransportRoute", "description": "Collection of transport routes" },
     "hotels": { "schema": "Hotel", "description": "Collection of hotels" },
     "tickets": { "schema": "Ticket", "description": "Collection of attraction tickets" },
+    "visas": { "schema": "VisaPackage", "description": "Collection of Visa assistance packages and fees" },
+    "visa_applications": { "schema": "VisaApplication", "description": "Collection of customer visa applications and consultation inquiries (Admin-only read)" },
     "agents": { "schema": "Agent", "description": "Collection of B2B agents" },
     "bookings": { "schema": "Booking", "description": "Collection of bookings" },
     "allotments": { "schema": "Allotment", "description": "Collection of inventory allotments" },
-    "reviews": { "schema": "Review", "description": "Collection of product reviews" },
+    "reviews": { "schema": "Review", "description": "Collection of purchase-verified, admin-moderated product reviews" },
+    "help_articles": { "schema": "HelpArticle", "description": "Collection of admin-managed Help Center FAQ articles" },
+    "support_tickets": { "schema": "SupportTicket", "description": "Collection of customer support tickets with optional booking reference linking (Admin-only read)" },
     "flight_inquiries": { "schema": "FlightInquiry", "description": "Collection of flight fare quote/code requests and non-banking flight inquiries" },
     "settings": { "schema": "Setting", "description": "Collection of global settings and homepage CMS" },
     "email_config": { "schema": "EmailConfig", "description": "Persistent SMTP server credentials and sender identity" },
@@ -539,6 +707,7 @@
     "supplier_bookings": { "schema": "SupplierBooking", "description": "Admin-only GlobalTix supplier booking fulfillment, voucher, and cancellation audit ledger" },
     "supplier_sync_logs": { "schema": "SupplierSyncLog", "description": "Admin-only GlobalTix catalog sync execution logs" },
     "supplier_webhooks": { "schema": "SupplierWebhookEvent", "description": "Admin-only GlobalTix asynchronous webhook callback audit logs" },
-    "supplier_cert_runs": { "schema": "SupplierCertRun", "description": "Admin-only GlobalTix 8-step UAT and Live certification run records" }
+    "supplier_cert_runs": { "schema": "SupplierCertRun", "description": "Admin-only GlobalTix 8-step UAT and Live certification run records" },
+    "ai_search_signals": { "schema": "AiSearchSignal", "description": "Anonymized traveler search and custom package demand signals for self-learning AI recommendations" }
   }
 }

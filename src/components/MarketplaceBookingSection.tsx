@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   ExternalLink,
-  Flame,
   Globe,
   MapPin,
   Search,
@@ -17,12 +16,20 @@ import {
   GlobalSettings,
   Hotel,
   OtaPartner,
+  OtaPlatformId,
   Package,
   Ticket,
   TransportRoute
 } from '../types';
 import { DEFAULT_OTA_PARTNERS } from '../data';
 import { useCurrencyRate } from '../lib/currency';
+import { getStartingCatalogPriceMyr, isCatalogItemLive } from '../lib/catalogOptions';
+import {
+  SUPPORTED_OTAS,
+  getServiceListedOtas,
+  getServiceOtaUrl,
+  mapPartnerNameToOtaId
+} from '../lib/ota';
 
 interface MarketplaceBookingSectionProps {
   settings: GlobalSettings;
@@ -36,237 +43,247 @@ interface MarketplaceBookingSectionProps {
   variant?: 'page' | 'desktop' | 'mobile';
 }
 
-interface MarketplaceAttractionItem {
+interface MarketplaceUnifiedService {
   id: string;
+  kindLabel: string;
   title: string;
   location: string;
   category: string;
   priceMyr: number;
   originalPriceMyr?: number;
   rating: number;
-  reviews: number;
-  trending: boolean;
   image: string;
-  viatorUrl: string;
-  tripadvisorUrl: string;
-  getyourguideUrl: string;
-  klookUrl: string;
-}
-
-function getPlatformFocus(partnerName: string): string {
-  const lower = partnerName.toLowerCase();
-  if (lower.includes('getyourguide')) {
-    return 'Trending Attraction Tickets · Skip-the-Line Passes';
-  }
-  if (lower.includes('viator')) {
-    return 'Curated Attraction Tickets · City Pass Experiences';
-  }
-  if (lower.includes('tripadvisor')) {
-    return 'Top-Rated Attraction Tickets · Traveler Choice';
-  }
-  if (lower.includes('klook')) {
-    return 'Theme Park & Observatory QR Tickets';
-  }
-  return 'Attraction Tickets & Experiences';
+  listedOtas: OtaPlatformId[];
+  rawItem: any;
 }
 
 export default function MarketplaceBookingSection({
   settings,
+  packages = [],
   tickets,
+  hotels = [],
+  transport = [],
   imageMap,
   currentAgent,
   onNavigate
 }: MarketplaceBookingSectionProps) {
   const { formatPrice } = useCurrencyRate();
   const [searchQuery, setSearchQuery] = useState('');
-  const [platformFilter, setPlatformFilter] = useState<'all' | 'getyourguide' | 'viator'>('all');
+  const [platformFilter, setPlatformFilter] = useState<'all' | OtaPlatformId>('all');
 
   const partners: OtaPartner[] = useMemo(() => {
     const raw =
       Array.isArray(settings.otaPartners) && settings.otaPartners.length > 0
         ? settings.otaPartners
         : DEFAULT_OTA_PARTNERS;
-    // Focus partner portal cards on attraction ticket marketplaces (GetYourGuide, Viator, TripAdvisor, Klook)
-    const ticketPortals = raw.filter((p) => {
-      const n = p.name.toLowerCase();
-      return (
-        n.includes('getyourguide') ||
-        n.includes('viator') ||
-        n.includes('tripadvisor') ||
-        n.includes('klook') ||
-        n.includes('trip.com')
-      );
-    });
-    return ticketPortals.length > 0 ? ticketPortals : raw;
+    const otaOnly = raw.filter((p) => mapPartnerNameToOtaId(p.name) !== null);
+    return otaOnly.length > 0 ? otaOnly : raw;
   }, [settings.otaPartners]);
 
   const resolveImage = (key: string | undefined, fallbackKey = 'petronas'): string => {
-    if (!key) return imageMap[fallbackKey] || imageMap.kl;
+    if (!key) return imageMap[fallbackKey] || imageMap.kl || '';
     if (key.startsWith('http') || key.startsWith('data:') || key.startsWith('/')) {
       return key;
     }
-    return imageMap[key] || imageMap[fallbackKey] || imageMap.kl;
+    return imageMap[key] || imageMap[fallbackKey] || imageMap.kl || '';
   };
 
-  const buildViatorUrl = (title: string, explicitUrl?: string): string => {
-    if (explicitUrl && explicitUrl.trim()) return explicitUrl.trim();
-    return `https://www.viator.com/searchResults/all?text=${encodeURIComponent(
-      `${title} Malaysia`
-    )}`;
-  };
-
-  const buildTripadvisorUrl = (title: string, explicitUrl?: string): string => {
-    if (explicitUrl && explicitUrl.trim()) return explicitUrl.trim();
-    return `https://www.tripadvisor.com/Search?q=${encodeURIComponent(
-      `${title} Malaysia`
-    )}`;
-  };
-
-  const buildGygUrl = (title: string, explicitUrl?: string): string => {
-    if (explicitUrl && explicitUrl.trim()) return explicitUrl.trim();
-    return `https://www.getyourguide.com/s/?q=${encodeURIComponent(`${title} Malaysia`)}`;
-  };
-
-  const buildKlookUrl = (title: string, explicitUrl?: string): string => {
-    if (explicitUrl && explicitUrl.trim()) return explicitUrl.trim();
-    return `https://www.klook.com/search/result/?query=${encodeURIComponent(`${title} Malaysia`)}`;
-  };
-
-  // Strictly curated & trending ATTRACTION TICKETS promoted for external marketplace booking
-  // Packages, Hotels, Private Transfers & Dining stay exclusively on our own website.
-  const attractionItems: MarketplaceAttractionItem[] = useMemo(() => {
+  // Combine ALL live services across packages, tickets, hotels, and transport that have >= 1 selected OTA
+  const otaListedServices: MarketplaceUnifiedService[] = useMemo(() => {
     const commPct = Number(currentAgent?.commission) || 0;
     const applyComm = (price: number) =>
       currentAgent ? Math.round(price * (1 - commPct / 100)) : price;
 
-    const curated = tickets.filter((tk) => Boolean(tk.marketplaceEnabled || tk.trending));
-    const sourceList =
-      curated.length > 0 ? curated : tickets.filter((tk) => Boolean(tk.featured));
+    const unified: MarketplaceUnifiedService[] = [];
 
-    return sourceList.map((tk) => ({
-      id: tk.id,
-      title: tk.name,
-      location: tk.location || 'Kuala Lumpur, Malaysia',
-      category: tk.category || 'Attraction Ticket',
-      priceMyr: applyComm(Number(tk.price) || 0),
-      originalPriceMyr: tk.originalPrice,
-      rating: tk.rating || 4.9,
-      reviews: tk.reviews || 420,
-      trending: Boolean(tk.trending || tk.marketplaceEnabled),
-      image: resolveImage(tk.image, 'petronas'),
-      viatorUrl: buildViatorUrl(tk.name, tk.viatorUrl),
-      tripadvisorUrl: buildTripadvisorUrl(tk.name, tk.tripadvisorUrl),
-      getyourguideUrl: buildGygUrl(tk.name, tk.getyourguideUrl),
-      klookUrl: buildKlookUrl(tk.name, tk.klookUrl)
-    }));
-  }, [tickets, currentAgent, imageMap]);
+    tickets.filter(isCatalogItemLive).forEach((tk) => {
+      const otas = getServiceListedOtas(tk);
+      if (otas.length === 0) return;
+      unified.push({
+        id: tk.id,
+        kindLabel: 'Attraction Ticket',
+        title: tk.name,
+        location: tk.location || 'Malaysia',
+        category: tk.category || 'Attraction Ticket',
+        priceMyr: applyComm(getStartingCatalogPriceMyr(tk, 'tickets')),
+        originalPriceMyr: tk.originalPrice,
+        rating: tk.rating || 4.9,
+        image: resolveImage(tk.image, 'petronas'),
+        listedOtas: otas,
+        rawItem: tk
+      });
+    });
+
+    packages.filter(isCatalogItemLive).forEach((pkg) => {
+      const otas = getServiceListedOtas(pkg);
+      if (otas.length === 0) return;
+      unified.push({
+        id: pkg.id,
+        kindLabel: 'Holiday Tour',
+        title: pkg.title,
+        location: pkg.destination || 'Malaysia',
+        category: pkg.category || 'Tour Package',
+        priceMyr: applyComm(getStartingCatalogPriceMyr(pkg, 'packages')),
+        originalPriceMyr: pkg.original_price,
+        rating: pkg.rating || 4.9,
+        image: resolveImage(pkg.image, 'langkawi'),
+        listedOtas: otas,
+        rawItem: pkg
+      });
+    });
+
+    hotels.filter(isCatalogItemLive).forEach((ht) => {
+      const otas = getServiceListedOtas(ht);
+      if (otas.length === 0) return;
+      unified.push({
+        id: ht.id,
+        kindLabel: 'Hotel Stay',
+        title: ht.name,
+        location: ht.location || 'Malaysia',
+        category: ht.cat || 'Hotel Contract',
+        priceMyr: applyComm(getStartingCatalogPriceMyr(ht, 'hotels')),
+        originalPriceMyr: ht.originalPrice,
+        rating: ht.rating || 4.9,
+        image: resolveImage(ht.image, 'hotel'),
+        listedOtas: otas,
+        rawItem: ht
+      });
+    });
+
+    transport.filter(isCatalogItemLive).forEach((tr) => {
+      const otas = getServiceListedOtas(tr);
+      if (otas.length === 0) return;
+      unified.push({
+        id: tr.id,
+        kindLabel: 'Private Transfer',
+        title: tr.name,
+        location: tr.location || 'Malaysia',
+        category: 'Private Transfer',
+        priceMyr: applyComm(getStartingCatalogPriceMyr(tr, 'transport')),
+        rating: 4.9,
+        image: resolveImage(tr.image, 'transfer'),
+        listedOtas: otas,
+        rawItem: tr
+      });
+    });
+
+    return unified;
+  }, [packages, tickets, hotels, transport, currentAgent, imageMap]);
+
+  const countsByOta = useMemo(() => {
+    const counts: Record<OtaPlatformId, number> = {
+      getyourguide: 0,
+      viator: 0,
+      tripadvisor: 0,
+      klook: 0,
+      tripcom: 0
+    };
+    otaListedServices.forEach((svc) => {
+      svc.listedOtas.forEach((id) => {
+        counts[id] = (counts[id] || 0) + 1;
+      });
+    });
+    return counts;
+  }, [otaListedServices]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return attractionItems.filter((item) => {
-      if (platformFilter === 'getyourguide' && !item.getyourguideUrl) return false;
-      if (platformFilter === 'viator' && !item.viatorUrl) return false;
+    return otaListedServices.filter((item) => {
+      if (platformFilter !== 'all' && !item.listedOtas.includes(platformFilter)) {
+        return false;
+      }
       if (!q) return true;
-      return `${item.title} ${item.location} ${item.category}`.toLowerCase().includes(q);
+      return `${item.title} ${item.location} ${item.category} ${item.kindLabel}`
+        .toLowerCase()
+        .includes(q);
     });
-  }, [attractionItems, platformFilter, searchQuery]);
+  }, [otaListedServices, platformFilter, searchQuery]);
 
   return (
-    <div className="w-full max-w-full overflow-x-clip bg-zinc-50 min-h-screen pb-24 sm:pb-16 text-zinc-900">
-      {/* Top Navigation & Policy Clarification Bar */}
-      <div className="bg-white border-b border-zinc-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div className="w-full max-w-full overflow-x-clip bg-[#F8FAFC] min-h-screen pb-24 sm:pb-16 text-[#0D1B3E]">
+      {/* Top Bar */}
+      <div className="bg-white border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => onNavigate('/')}
-            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-zinc-700 hover:text-emerald-700 transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-600 hover:text-[#0066FF] transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>Back to Home</span>
           </button>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg whitespace-nowrap">
-              <Flame className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span>{attractionItems.length} Trending Attraction Tickets</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => onNavigate('/search')}
-              className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg cursor-pointer transition-colors whitespace-nowrap"
-            >
-              <span>Website Holiday Packages, Hotels &amp; Transfers</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/search')}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-[#0066FF] hover:bg-[#0052CC] px-4 py-2 rounded-full cursor-pointer transition-colors"
+          >
+            <span>Book Direct on GFK (Save up to 25%)</span>
+          </button>
         </div>
       </div>
 
-      {/* Main Header & Scope Statement */}
-      <section className="bg-white border-b border-zinc-200">
+      {/* Main Editorial Header */}
+      <section className="bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
           <div className="max-w-3xl">
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 mb-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0066FF] mb-2">
               <Globe className="w-4 h-4 shrink-0" />
-              <span>Attraction Tickets Marketplace Hub · GetYourGuide &amp; Viator</span>
+              <span>Verified OTA Supply Network · Per-Activity Listings</span>
             </div>
-            <h1
-              className="text-2xl sm:text-4xl font-extrabold text-zinc-950 tracking-tight leading-tight"
-              style={{ textWrap: 'balance' }}
-            >
+            <h1 className="text-2xl sm:text-4xl font-extrabold text-[#0D1B3E] tracking-tight leading-tight">
               {settings.otaSectionTitle ||
-                'Trending Attraction Tickets on GetYourGuide & Viator'}
+                'Where GFK Holidays Activities Are Verified Worldwide'}
             </h1>
-            <p className="text-xs sm:text-base text-zinc-600 mt-2.5 leading-relaxed">
+            <p className="text-sm sm:text-base text-slate-600 mt-2.5 leading-relaxed">
               {settings.otaSectionSubtitle ||
-                'Browse curated trending Malaysia attraction tickets promoted on GetYourGuide, Viator, TripAdvisor, and Klook. Tap any portal link to complete your attraction ticket reservation directly on that marketplace. Holiday packages, contracted hotels, private transfers, and dining remain exclusive to our direct website booking engine.'}
+                'GFK Holidays is the licensed Malaysian operator supplying top global travel platforms. Each activity below shows the exact OTAs where it is individually listed — or book direct on GFK Holidays for lower local rates and instant e-tickets.'}
             </p>
           </div>
         </div>
       </section>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-10">
-        {/* Official External Marketplace Platforms */}
+        {/* Official External Marketplace Platforms with Live Per-OTA Counts */}
         <section aria-labelledby="platforms-heading" className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
             <div>
               <h2
                 id="platforms-heading"
-                className="text-lg sm:text-2xl font-extrabold text-zinc-950 tracking-tight"
+                className="text-xl sm:text-2xl font-extrabold text-[#0D1B3E] tracking-tight"
               >
-                Official Attraction Ticket Marketplaces
+                Official OTA Partner Platforms
               </h2>
-              <p className="text-xs sm:text-sm text-zinc-500 mt-0.5">
-                Explore global attraction ticket portals below and complete booking directly on their platform.
+              <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                Click any platform to filter only the activities individually listed on that OTA.
               </p>
             </div>
-            <span className="text-xs font-semibold text-emerald-800 inline-flex items-center gap-1">
+            <span className="text-xs font-semibold text-[#0066FF] inline-flex items-center gap-1.5 tabular-nums">
               <ShieldCheck className="w-4 h-4 shrink-0" />
-              Attraction Tickets Only · External Marketplace Checkout
+              {otaListedServices.length} OTA-verified services active
             </span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {partners.map((partner) => {
-              const perks =
-                partner.perks && partner.perks.length > 0
-                  ? partner.perks
-                  : [
-                      'Verified Attraction Ticket Fulfillment',
-                      'Instant Mobile QR Pass',
-                      'Free 24-Hour Cancellation Options'
-                    ];
-              const focusText = getPlatformFocus(partner.name);
+              const otaId = mapPartnerNameToOtaId(partner.name);
+              const assignedCount = otaId ? countsByOta[otaId] || 0 : 0;
+              const isSelected = otaId !== null && platformFilter === otaId;
 
               return (
                 <div
                   key={partner.id}
-                  className="bg-white border border-zinc-200 hover:border-emerald-500/70 rounded-2xl p-4 sm:p-5 flex flex-col justify-between transition-colors shadow-2xs min-w-0"
+                  className={`bg-white border rounded-[22px] p-5 flex flex-col justify-between transition-all shadow-2xs ${
+                    isSelected
+                      ? 'border-[#0066FF] ring-2 ring-[#0066FF]/15'
+                      : 'border-slate-200 hover:border-[#0066FF]/50'
+                  }`}
                 >
                   <div className="space-y-3.5">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         {partner.logoUrl ? (
-                          <div className="w-11 h-11 rounded-xl bg-white border border-zinc-200 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                          <div className="w-11 h-11 rounded-xl bg-white border border-slate-200 p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
                             <img
                               src={partner.logoUrl}
                               alt={partner.name}
@@ -277,66 +294,67 @@ export default function MarketplaceBookingSection({
                         ) : (
                           <div
                             className="w-11 h-11 rounded-xl flex items-center justify-center font-extrabold text-sm text-white shrink-0"
-                            style={{ backgroundColor: partner.accentColor || '#059669' }}
+                            style={{ backgroundColor: partner.accentColor || '#0066FF' }}
                           >
                             {partner.name.slice(0, 2).toUpperCase()}
                           </div>
                         )}
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <h3 className="text-base font-extrabold text-zinc-950 truncate">
+                            <h3 className="text-base font-extrabold text-[#0D1B3E] truncate">
                               {partner.name}
                             </h3>
                             {partner.verified && (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                              <CheckCircle2 className="w-4 h-4 text-[#0066FF] shrink-0" />
                             )}
                           </div>
-                          <p className="text-[11px] font-semibold text-zinc-500 truncate">
+                          <p className="text-xs font-medium text-slate-500 truncate">
                             {partner.roleBadge}
                           </p>
                         </div>
                       </div>
-
                       <div className="text-right shrink-0 tabular-nums">
-                        <div className="text-xs font-extrabold text-amber-600">
+                        <div className="text-xs font-bold text-[#0D1B3E]">
                           ★ {partner.rating}
                         </div>
+                        {otaId && (
+                          <div className="text-[11px] font-bold text-[#0066FF] mt-0.5">
+                            {assignedCount} listed
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    <p className="text-xs text-zinc-600 leading-relaxed">
+                    <p className="text-xs text-slate-600 leading-relaxed">
                       {partner.description}
                     </p>
-
-                    <div className="bg-zinc-50 border border-zinc-200/80 rounded-xl p-3 space-y-1.5">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                        Scope: {focusText}
-                      </div>
-                      <ul className="space-y-1">
-                        {perks.slice(0, 3).map((perk) => (
-                          <li
-                            key={perk}
-                            className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                            <span className="truncate">{perk}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
                   </div>
 
-                  <div className="pt-4 mt-4 border-t border-zinc-100 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-zinc-500 truncate">
-                      Opens external marketplace
-                    </span>
+                  <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between gap-2">
+                    {otaId ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPlatformFilter(isSelected ? 'all' : otaId)
+                        }
+                        className={`px-3.5 py-2 rounded-full text-xs font-bold transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#0066FF] text-white'
+                            : 'bg-slate-100 hover:bg-blue-50 text-[#0D1B3E] hover:text-[#0066FF]'
+                        }`}
+                      >
+                        {isSelected ? 'Showing Listed' : `Filter (${assignedCount})`}
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-500">Verified partner</span>
+                    )}
                     <a
                       href={partner.url || 'https://www.getyourguide.com'}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-950 hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#0D1B3E] hover:bg-[#0066FF] text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
                     >
-                      <span>{partner.ctaLabel || `Explore on ${partner.name}`}</span>
+                      <span>Open {partner.name}</span>
                       <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                     </a>
                   </div>
@@ -346,37 +364,36 @@ export default function MarketplaceBookingSection({
           </div>
         </section>
 
-        {/* Trending Attraction Tickets Only — Direct Marketplace Launch */}
+        {/* Per-Activity OTA Listings Grid */}
         <section aria-labelledby="activities-heading" className="space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
             <div>
-              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 mb-1">
-                <Flame className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>Trending Attractions on GetYourGuide &amp; Viator</span>
-              </div>
               <h2
                 id="activities-heading"
-                className="text-lg sm:text-2xl font-extrabold text-zinc-950 tracking-tight"
+                className="text-xl sm:text-2xl font-extrabold text-[#0D1B3E] tracking-tight"
               >
-                Choose a Trending Attraction Ticket &amp; Book on Marketplace
+                Activities Listed on Selected OTAs
               </h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                Each activity displays only the exact OTAs enabled for it in GFK Admin.
+              </p>
             </div>
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto">
-              <div className="relative flex items-center bg-white border border-zinc-200 rounded-xl px-3 py-2 flex-1 sm:w-72 focus-within:border-emerald-600">
-                <Search className="w-4 h-4 text-zinc-400 mr-2 shrink-0" />
+              <div className="relative flex items-center bg-white border border-slate-200 rounded-full px-3.5 py-2 flex-1 sm:w-72 focus-within:border-[#0066FF]">
+                <Search className="w-4 h-4 text-slate-400 mr-2 shrink-0" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search attraction pass or landmark..."
-                  className="w-full text-xs sm:text-sm font-medium text-zinc-900 bg-transparent outline-none placeholder-zinc-400"
+                  placeholder="Search tour, ticket, or city..."
+                  className="w-full text-xs sm:text-sm font-medium text-[#0D1B3E] bg-transparent outline-none placeholder-slate-400"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
-                    className="text-zinc-400 hover:text-zinc-700 p-0.5 cursor-pointer"
+                    className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
                     aria-label="Clear search"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -384,23 +401,30 @@ export default function MarketplaceBookingSection({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
-                {[
-                  { id: 'all', label: 'All Portals' },
-                  { id: 'getyourguide', label: 'GetYourGuide' },
-                  { id: 'viator', label: 'Viator' }
-                ].map((tab) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPlatformFilter('all')}
+                  className={`px-3.5 py-2 rounded-full text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                    platformFilter === 'all'
+                      ? 'bg-[#0D1B3E] text-white border-[#0D1B3E]'
+                      : 'bg-white text-slate-700 border-slate-200 hover:border-[#0066FF]'
+                  }`}
+                >
+                  All ({otaListedServices.length})
+                </button>
+                {SUPPORTED_OTAS.map((ota) => (
                   <button
-                    key={tab.id}
+                    key={ota.id}
                     type="button"
-                    onClick={() => setPlatformFilter(tab.id as any)}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                      platformFilter === tab.id
-                        ? 'bg-zinc-950 text-white border-zinc-950'
-                        : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-400'
+                    onClick={() => setPlatformFilter(ota.id)}
+                    className={`px-3 py-2 rounded-full text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                      platformFilter === ota.id
+                        ? 'bg-[#0066FF] text-white border-[#0066FF]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-[#0066FF]'
                     }`}
                   >
-                    {tab.label}
+                    {ota.shortName} ({countsByOta[ota.id] || 0})
                   </button>
                 ))}
               </div>
@@ -408,10 +432,10 @@ export default function MarketplaceBookingSection({
           </div>
 
           {filteredItems.length === 0 ? (
-            <div className="bg-white border border-zinc-200 rounded-2xl p-8 text-center space-y-3">
-              <TicketIcon className="w-8 h-8 text-zinc-400 mx-auto" />
-              <p className="text-sm font-medium text-zinc-600">
-                No trending attraction tickets matched your search on external marketplaces.
+            <div className="bg-white border border-slate-200 rounded-[24px] p-10 text-center space-y-3">
+              <TicketIcon className="w-8 h-8 text-slate-400 mx-auto" />
+              <p className="text-sm font-semibold text-slate-600">
+                No activities matched this OTA filter yet.
               </p>
               <div className="flex flex-wrap justify-center gap-2">
                 <button
@@ -420,143 +444,118 @@ export default function MarketplaceBookingSection({
                     setSearchQuery('');
                     setPlatformFilter('all');
                   }}
-                  className="px-4 py-2 bg-zinc-950 text-white text-xs font-bold rounded-xl cursor-pointer"
+                  className="px-4 py-2.5 bg-[#0D1B3E] text-white text-xs font-bold rounded-full cursor-pointer"
                 >
-                  Show All Marketplace Attractions
+                  Show All OTA Listings
                 </button>
                 <button
                   type="button"
                   onClick={() => onNavigate('/search')}
-                  className="px-4 py-2 bg-emerald-700 text-white text-xs font-bold rounded-xl cursor-pointer"
+                  className="px-4 py-2.5 bg-[#0066FF] text-white text-xs font-bold rounded-full cursor-pointer"
                 >
-                  Explore Website Holiday Packages, Hotels &amp; Transfers
+                  Browse Full Direct Catalog
                 </button>
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-              {filteredItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="bg-white border border-zinc-200 hover:border-emerald-500/70 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors shadow-2xs min-w-0"
-                >
-                  <div>
-                    <div className="relative h-44 bg-zinc-900 overflow-hidden group">
-                      <img
-                        src={item.image}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src = imageMap.kl;
-                        }}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent" />
-                      <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 text-zinc-950 text-[11px] font-extrabold">
-                        <Flame className="w-3 h-3 shrink-0" />
-                        Trending Attraction
-                      </span>
-                      <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-xs text-white font-semibold">
-                        <span className="flex items-center gap-1 min-w-0 truncate">
-                          <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          <span className="truncate">{item.location}</span>
-                        </span>
-                        <span className="inline-flex items-center gap-0.5 text-amber-300 shrink-0 ml-2 tabular-nums">
-                          <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                          {item.rating}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="p-4">
-                      <div className="text-[11px] font-bold text-emerald-700 mb-1">
-                        {item.category} · External Marketplace Listing
-                      </div>
-                      <h3 className="text-sm sm:text-base font-extrabold text-zinc-950 leading-snug line-clamp-2">
-                        {item.title}
-                      </h3>
-
-                      <div className="mt-2.5 flex items-baseline gap-2 tabular-nums">
-                        <span className="text-base sm:text-lg font-extrabold text-zinc-950">
-                          From {formatPrice(item.priceMyr)}
-                        </span>
-                        <span className="text-xs text-zinc-500">/ pass</span>
-                        {item.originalPriceMyr && item.originalPriceMyr > item.priceMyr && (
-                          <span className="text-xs text-zinc-400 line-through">
-                            {formatPrice(item.originalPriceMyr)}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {filteredItems.map((item) => {
+                const activeOtaMeta = SUPPORTED_OTAS.filter((o) =>
+                  item.listedOtas.includes(o.id)
+                );
+                return (
+                  <div
+                    key={item.id}
+                    className="bg-white border border-slate-200 hover:border-[#0066FF]/50 rounded-[24px] overflow-hidden flex flex-col justify-between transition-all shadow-2xs"
+                  >
+                    <div>
+                      <div
+                        onClick={() => onNavigate('/package', { id: item.id })}
+                        className="relative h-48 bg-slate-100 overflow-hidden group cursor-pointer"
+                      >
+                        <img
+                          src={item.image}
+                          alt={item.title}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).src = imageMap.kl;
+                          }}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#0D1B3E]/80 via-transparent to-transparent" />
+                        <div className="absolute bottom-3 left-3.5 right-3.5 flex items-center justify-between text-xs text-white font-semibold">
+                          <span className="flex items-center gap-1 min-w-0 truncate">
+                            <MapPin className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+                            <span className="truncate">{item.location}</span>
                           </span>
-                        )}
+                          <span className="inline-flex items-center gap-0.5 text-amber-300 shrink-0 ml-2 tabular-nums">
+                            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                            {item.rating}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="p-4 sm:p-5">
+                        <div className="text-xs font-semibold text-[#0066FF]">
+                          {item.kindLabel} · {item.category}
+                        </div>
+                        <h3
+                          onClick={() => onNavigate('/package', { id: item.id })}
+                          className="text-base font-extrabold text-[#0D1B3E] leading-snug line-clamp-2 mt-1 hover:text-[#0066FF] cursor-pointer"
+                        >
+                          {item.title}
+                        </h3>
+
+                        <div className="mt-2.5 flex items-baseline gap-2 tabular-nums">
+                          <span className="text-base font-extrabold text-[#0D1B3E]">
+                            From {formatPrice(item.priceMyr)}
+                          </span>
+                          {item.originalPriceMyr && item.originalPriceMyr > item.priceMyr && (
+                            <span className="text-xs text-slate-400 line-through">
+                              {formatPrice(item.originalPriceMyr)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Dynamic Per-Service OTA Links + Direct Booking CTA */}
+                    <div className="px-4 sm:px-5 pb-5 pt-3 border-t border-slate-100 space-y-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('/package', { id: item.id })}
+                        className="w-full py-2.5 px-4 rounded-full bg-[#0066FF] hover:bg-[#0052CC] text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        Book Direct on GFK Holidays
+                      </button>
+
+                      <div className="text-[11px] font-semibold text-slate-500">
+                        Also verified on ({activeOtaMeta.length}):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeOtaMeta.map((ota) => (
+                          <a
+                            key={ota.id}
+                            href={getServiceOtaUrl(item.rawItem, ota.id)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-slate-200 hover:border-[#0066FF] bg-slate-50 hover:bg-blue-50 text-[11px] font-bold text-[#0D1B3E] transition-colors"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: ota.accentColor }}
+                            />
+                            <span>{ota.name}</span>
+                            <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
+                          </a>
+                        ))}
                       </div>
                     </div>
                   </div>
-
-                  {/* Strictly External Marketplace Links Only */}
-                  <div className="px-4 pb-4 pt-3 border-t border-zinc-100 space-y-2">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                      Reserve directly on external marketplace:
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <a
-                        href={item.getyourguideUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="py-2 px-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors truncate"
-                      >
-                        <span>GetYourGuide</span>
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                      </a>
-                      <a
-                        href={item.viatorUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="py-2 px-2.5 rounded-xl bg-emerald-900 hover:bg-emerald-800 text-[#34E0A1] text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors truncate"
-                      >
-                        <span>Viator</span>
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                      </a>
-                      <a
-                        href={item.tripadvisorUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="py-1.5 px-2 rounded-lg bg-zinc-50 hover:bg-emerald-50 border border-zinc-200 hover:border-emerald-400 text-[11px] font-bold text-zinc-800 inline-flex items-center justify-center gap-1 transition-colors truncate"
-                      >
-                        <span>TripAdvisor</span>
-                        <ExternalLink className="w-3 h-3 text-emerald-700 shrink-0" />
-                      </a>
-                      <a
-                        href={item.klookUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="py-1.5 px-2 rounded-lg bg-zinc-50 hover:bg-orange-50 border border-zinc-200 hover:border-orange-300 text-[11px] font-bold text-zinc-800 inline-flex items-center justify-center gap-1 transition-colors truncate"
-                      >
-                        <span>Klook</span>
-                        <ExternalLink className="w-3 h-3 text-orange-600 shrink-0" />
-                      </a>
-                    </div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
-
-          {/* Clear Footer Banner Reminding Users Where Direct Website Services Live */}
-          <div className="bg-white border border-zinc-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-extrabold text-zinc-950">
-                Looking for Holiday Packages, Hotels &amp; Resorts, Private Transfers, or Dining?
-              </h3>
-              <p className="text-xs text-zinc-600 mt-0.5">
-                Those core travel services are booked directly on our website with Stripe Checkout. External marketplaces above showcase trending attraction tickets only.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/search')}
-              className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
-            >
-              Browse Direct Website Catalog
-            </button>
-          </div>
         </section>
       </div>
     </div>

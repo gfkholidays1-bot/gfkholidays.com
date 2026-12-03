@@ -54,12 +54,15 @@ import {
   resolveCatalogGallery
 } from '../lib/photoStorage';
 import { evaluateCatalogSearch, scoreCatalogTextMatch } from '../lib/smartSearchEngine';
+import { getServiceModuleState } from '../lib/serviceModules';
 import {
   getMergedSupplierConfig,
   resolveEffectiveTicketPrice,
   resolveEffectiveOptionPrice,
   applyMarkupToLiveNetRate
 } from '../lib/supplierPricing';
+import { getStartingCatalogPriceMyr, isCatalogItemLive } from '../lib/catalogOptions';
+import { SUPPORTED_OTAS, getServiceListedOtas, getServiceOtaUrl } from '../lib/ota';
 import { apiFetch } from '../lib/csrf';
 import {
   extractPackageHighlights,
@@ -67,6 +70,8 @@ import {
   formatItineraryDayDetails,
   getPackageSeasonLabel
 } from '../lib/editorialCopy';
+import { GygCatalogCard, useWishlist } from './GygCatalogCard';
+import { computeProductReviewStats, useApprovedReviews } from '../lib/reviews';
 
 interface CatalogBrowserProps {
   viewType: 'packages' | 'transport' | 'hotels' | 'tickets' | 'restaurants' | 'cruises' | 'flights';
@@ -112,6 +117,8 @@ export default function CatalogBrowser({
   onSubmitFlightInquiry
 }: CatalogBrowserProps) {
   const { currency, baseRates, fxConfig, formatPrice } = useCurrencyRate();
+  const { reviews: approvedReviews } = useApprovedReviews();
+  const { has: isWishlisted, toggle: toggleWishlist } = useWishlist();
 
   // Explicit helper converting base MYR pricing to INR using the admin-configured rate and +1 INR safety buffer
   const convertMyrToInr = useCallback(
@@ -274,6 +281,52 @@ export default function CatalogBrowser({
     fallbackUrl?: string;
   } | null>(null);
 
+  const diningMod = useMemo(() => getServiceModuleState(globalSettings, 'dining'), [globalSettings]);
+  const visaMod = useMemo(() => getServiceModuleState(globalSettings, 'visa'), [globalSettings]);
+  const [diningInquiryTarget, setDiningInquiryTarget] = useState<{
+    kind: 'dining' | 'cruise';
+    title: string;
+    location?: string;
+  } | null>(null);
+  const [diningInqName, setDiningInqName] = useState('');
+  const [diningInqEmail, setDiningInqEmail] = useState('');
+  const [diningInqPhone, setDiningInqPhone] = useState('');
+  const [diningInqPax, setDiningInqPax] = useState(2);
+  const [diningInqDate, setDiningInqDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 5);
+    return d.toISOString().split('T')[0];
+  });
+  const [diningInqNotes, setDiningInqNotes] = useState('');
+  const [diningInqSubmitting, setDiningInqSubmitting] = useState(false);
+  const [diningInqDone, setDiningInqDone] = useState(false);
+
+  const handleDiningInquirySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!diningInquiryTarget || diningInqSubmitting) return;
+    setDiningInqSubmitting(true);
+    try {
+      await apiFetch('/api/mail/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: globalSettings?.bookingEmail || 'booking@gfkholidays.com',
+          subject: `[DINING/CRUISE INQUIRY] ${diningInquiryTarget.title} (${diningInqPax} pax)`,
+          html: `<div style="font-family:sans-serif;font-size:13px;color:#0f172a;">
+            <h3>${diningInquiryTarget.kind === 'cruise' ? 'Cruise & Charter Inquiry' : 'Dining & Table Inquiry'}</h3>
+            <p><strong>Experience:</strong> ${diningInquiryTarget.title}</p>
+            <p><strong>Guest:</strong> ${diningInqName} · ${diningInqEmail} · ${diningInqPhone}</p>
+            <p><strong>Date & Pax:</strong> ${diningInqDate} (${diningInqPax} guests)</p>
+            ${diningInqNotes ? `<p><strong>Notes:</strong> ${diningInqNotes}</p>` : ''}
+          </div>`
+        })
+      }).catch(() => {});
+      setDiningInqDone(true);
+    } finally {
+      setDiningInqSubmitting(false);
+    }
+  };
+
   useEffect(() => {
     setModalPhotoIdx(0);
   }, [activeTicketModal?.id, activeHotelModal?.id, activePackageModal?.id]);
@@ -423,15 +476,27 @@ export default function CatalogBrowser({
   const priceBounds = useMemo(() => {
     let prices: number[] = [];
     if (viewType === 'packages' || viewType === 'cruises') {
-      prices = packages.map((p) => getB2BRate(Number(p.base_price) || 0)).filter((n) => n > 0);
+      prices = packages
+        .filter(isCatalogItemLive)
+        .map((p) => getB2BRate(getStartingCatalogPriceMyr(p, 'packages')))
+        .filter((n) => n > 0);
     } else if (viewType === 'flights') {
       prices = flightsList.map((f) => getB2BRate(Number(f.farePerPax) || 0)).filter((n) => n > 0);
     } else if (viewType === 'hotels') {
-      prices = hotels.map((h) => getB2BRate(Number(h.price) || 0)).filter((n) => n > 0);
+      prices = hotels
+        .filter(isCatalogItemLive)
+        .map((h) => getB2BRate(getStartingCatalogPriceMyr(h, 'hotels')))
+        .filter((n) => n > 0);
     } else if (viewType === 'tickets' || viewType === 'restaurants') {
-      prices = tickets.map((t) => getB2BRate(Number(t.price) || 0)).filter((n) => n > 0);
+      prices = tickets
+        .filter(isCatalogItemLive)
+        .map((t) => resolveEffectiveTicketPrice(t, userRole, agentCommission, supplierCfg))
+        .filter((n) => n > 0);
     } else if (viewType === 'transport') {
-      prices = transport.map((tr) => getB2BRate(Number(tr.car) || 0)).filter((n) => n > 0);
+      prices = transport
+        .filter(isCatalogItemLive)
+        .map((tr) => getB2BRate(getStartingCatalogPriceMyr(tr, 'transport')))
+        .filter((n) => n > 0);
     }
 
     if (prices.length === 0) {
@@ -442,7 +507,7 @@ export default function CatalogBrowser({
     const min = Math.max(0, Math.floor(rawMin / 10) * 10);
     const max = Math.max(min + 50, Math.ceil(rawMax / 10) * 10);
     return { min, max };
-  }, [viewType, packages, flightsList, hotels, tickets, transport, getB2BRate]);
+  }, [viewType, packages, flightsList, hotels, tickets, transport, getB2BRate, userRole, agentCommission, supplierCfg]);
 
   const [priceRangeMin, setPriceRangeMin] = useState<number>(priceBounds.min);
   const [priceRangeMax, setPriceRangeMax] = useState<number>(priceBounds.max);
@@ -457,10 +522,11 @@ export default function CatalogBrowser({
 
   const matchesDynamicPrice = useCallback(
     (baseAmount: number) => {
+      if (!isPriceSliderActive) return true;
       const effectivePrice = getB2BRate(Number(baseAmount) || 0);
       return effectivePrice >= priceRangeMin && effectivePrice <= priceRangeMax;
     },
-    [getB2BRate, priceRangeMin, priceRangeMax]
+    [getB2BRate, isPriceSliderActive, priceRangeMin, priceRangeMax]
   );
 
   const resolveImage = (keyOrUrl?: string, fallbackKey = 'kl') => {
@@ -535,6 +601,8 @@ export default function CatalogBrowser({
     const inferredDays = dayMatch ? Number(dayMatch[1]) : null;
 
     let result = packages.filter((p) => {
+      if (!isCatalogItemLive(p)) return false;
+      const startPrice = getStartingCatalogPriceMyr(p, 'packages');
       const fullText = `${p.description || ''} ${p.category || ''} ${(p.tags || []).join(' ')} ${(p.itinerary || [])
         .map((d) => `${d.title} ${d.activities}`)
         .join(' ')}`;
@@ -549,8 +617,8 @@ export default function CatalogBrowser({
       else if (selectedDuration === '6+') matchDur = p.duration_days >= 6;
       else if (inferredDays) matchDur = Math.abs(p.duration_days - inferredDays) <= 1;
 
-      const matchBud = matchesBudget(p.base_price);
-      const matchSlider = matchesDynamicPrice(p.base_price);
+      const matchBud = matchesBudget(startPrice);
+      const matchSlider = matchesDynamicPrice(startPrice);
       const matchSty = matchesStyle(p);
       const matchTrending = !onlyTrending || Boolean(p.trending);
 
@@ -558,9 +626,9 @@ export default function CatalogBrowser({
     });
 
     if (selectedSort === 'price_asc') {
-      result.sort((a, b) => a.base_price - b.base_price);
+      result.sort((a, b) => getStartingCatalogPriceMyr(a, 'packages') - getStartingCatalogPriceMyr(b, 'packages'));
     } else if (selectedSort === 'price_desc') {
-      result.sort((a, b) => b.base_price - a.base_price);
+      result.sort((a, b) => getStartingCatalogPriceMyr(b, 'packages') - getStartingCatalogPriceMyr(a, 'packages'));
     } else if (selectedSort === 'rating') {
       result.sort((a, b) => (b.rating || 0) - (a.rating || 0));
     }
@@ -573,23 +641,25 @@ export default function CatalogBrowser({
   const filteredHotels = useMemo(() => {
     const qRaw = searchQuery.trim();
     let result = hotels.filter((h) => {
+      if (!isCatalogItemLive(h)) return false;
+      const startPrice = getStartingCatalogPriceMyr(h, 'hotels');
       const matchClass = selectedHotelClass === 'ALL' || h.cat === selectedHotelClass;
       const fullText = `${h.cat || ''} ${h.instructions || ''} ${(h.roomCategories || []).map((r) => r.name).join(' ')}`;
       const matchSearch =
         !qRaw ||
         scoreCatalogTextMatch(searchQuery, h.name, h.location || 'Malaysia', fullText).isDirect;
       const matchLoc = matchesDest(h.location) || matchesDest(h.name);
-      const matchBud = matchesBudget(h.price);
-      const matchSlider = matchesDynamicPrice(h.price);
+      const matchBud = matchesBudget(startPrice);
+      const matchSlider = matchesDynamicPrice(startPrice);
       const matchSty = matchesStyle(h);
       const matchTrending = !onlyTrending || Boolean(h.trending);
       return matchClass && matchSearch && matchLoc && matchBud && matchSlider && matchSty && matchTrending;
     });
 
     if (selectedSort === 'price_asc') {
-      result.sort((a, b) => a.price - b.price);
+      result.sort((a, b) => getStartingCatalogPriceMyr(a, 'hotels') - getStartingCatalogPriceMyr(b, 'hotels'));
     } else if (selectedSort === 'price_desc') {
-      result.sort((a, b) => b.price - a.price);
+      result.sort((a, b) => getStartingCatalogPriceMyr(b, 'hotels') - getStartingCatalogPriceMyr(a, 'hotels'));
     } else if (selectedSort === 'rating') {
       result.sort((a, b) => (b.rating || 0) - (a.rating || 0));
     }
@@ -601,7 +671,7 @@ export default function CatalogBrowser({
   const filteredTickets = useMemo(() => {
     const qRaw = searchQuery.trim();
     let result = tickets.filter((t) => {
-      if (t.supplierPublished === false) return false;
+      if (!isCatalogItemLive(t)) return false;
       const effectivePrice = resolveEffectiveTicketPrice(t, userRole, agentCommission, supplierCfg);
       const fullText = `${t.category || ''} ${t.info || ''} ${t.addInfo || ''} ${t.instructions || ''} ${(t.ticketCategories || [])
         .map((c) => c.name)
@@ -657,12 +727,14 @@ export default function CatalogBrowser({
   const filteredTransport = useMemo(() => {
     const qRaw = searchQuery.trim();
     return transport.filter((t) => {
-      const fullText = `${t.instructions || ''} private transfer car mpv van airport`;
+      if (!isCatalogItemLive(t)) return false;
+      const startPrice = getStartingCatalogPriceMyr(t, 'transport');
+      const fullText = `${t.instructions || ''} ${(t.transferOptions || []).map((o) => o.name).join(' ')} private transfer car mpv van airport`;
       const matchSearch =
         !qRaw ||
         scoreCatalogTextMatch(searchQuery, t.name, 'Malaysia', fullText).isDirect;
       const matchLoc = matchesDest(t.name);
-      const matchSlider = matchesDynamicPrice(t.car);
+      const matchSlider = matchesDynamicPrice(startPrice);
       const matchTrending = !onlyTrending || Boolean(t.trending);
       return matchSearch && matchLoc && matchSlider && matchTrending;
     });
@@ -671,24 +743,28 @@ export default function CatalogBrowser({
   // 5. Restaurants Filter & Sort
   const filteredRestaurants = useMemo(() => {
     return tickets.filter(t => {
+      if (!isCatalogItemLive(t)) return false;
+      const effectivePrice = resolveEffectiveTicketPrice(t, userRole, agentCommission, supplierCfg);
       const combined = `${t.name} ${t.location || ''} ${t.info || ''}`.toLowerCase();
       const matchSearch = combined.includes(searchQuery.toLowerCase());
       const matchLoc = matchesDest(t.location) || matchesDest(t.name);
-      const matchBud = matchesBudget(t.price);
-      const matchSlider = matchesDynamicPrice(t.price);
+      const matchBud = matchesBudget(effectivePrice);
+      const matchSlider = matchesDynamicPrice(effectivePrice);
       const matchTrending = !onlyTrending || Boolean(t.trending);
       return matchSearch && matchLoc && matchBud && matchSlider && matchTrending;
     });
-  }, [tickets, searchQuery, selectedDestination, selectedBudget, onlyTrending, matchesDynamicPrice]);
+  }, [tickets, searchQuery, selectedDestination, selectedBudget, onlyTrending, matchesDynamicPrice, userRole, agentCommission, supplierCfg]);
 
   // 6. Cruises Filter & Sort
   const filteredCruises = useMemo(() => {
     return packages.filter(p => {
+      if (!isCatalogItemLive(p)) return false;
+      const startPrice = getStartingCatalogPriceMyr(p, 'packages');
       const combined = `${p.title} ${p.description} ${p.destination} ${p.tags.join(' ')}`.toLowerCase();
       const matchSearch = combined.includes(searchQuery.toLowerCase());
       const matchLoc = matchesDest(p.destination) || matchesDest(p.title);
-      const matchBud = matchesBudget(p.base_price);
-      const matchSlider = matchesDynamicPrice(p.base_price);
+      const matchBud = matchesBudget(startPrice);
+      const matchSlider = matchesDynamicPrice(startPrice);
       const matchTrending = !onlyTrending || Boolean(p.trending);
       return matchSearch && matchLoc && matchBud && matchSlider && matchTrending;
     });
@@ -886,577 +962,389 @@ export default function CatalogBrowser({
     );
   };
 
+  const activeFilterCount =
+    (selectedDestination !== 'ALL' ? 1 : 0) +
+    (selectedBudget !== 'ALL' ? 1 : 0) +
+    (selectedStyle !== 'ALL' ? 1 : 0) +
+    (selectedHotelClass !== 'ALL' ? 1 : 0) +
+    (selectedDuration !== 'ALL' ? 1 : 0) +
+    (onlyTrending ? 1 : 0) +
+    (isPriceSliderActive ? 1 : 0);
+
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 md:py-16 animate-fade-in w-full font-sans text-zinc-900">
-      
+    <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-8 animate-fade-in w-full font-sans text-slate-900">
+
       {/* =====================================================================
-          1. TOP NAVIGATION SERVICE TABS
+          1. GETYOURGUIDE-STYLE SYSTEMATIC CATEGORY TABS
       ===================================================================== */}
-      <div className="bg-white rounded-2xl p-1.5 border border-zinc-200 mb-3 sm:mb-6 flex items-center justify-between overflow-x-auto no-scrollbar gap-1.5">
-        <div className="flex items-center gap-1 sm:gap-1.5">
-          <button
-            type="button"
-            onClick={() => onNavigate('/search', searchQuery ? { query: searchQuery } : undefined)}
-            className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-              viewType === 'packages'
-                ? 'bg-zinc-950 text-white'
-                : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100'
-            }`}
-          >
-            <Palmtree className="w-3.5 h-3.5 shrink-0" />
-            <span>Holidays · {packages.length}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('/tickets', searchQuery ? { query: searchQuery } : undefined)}
-            className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-              viewType === 'tickets'
-                ? 'bg-zinc-950 text-white'
-                : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100'
-            }`}
-          >
-            <TicketIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Tickets · {tickets.length}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('/hotels', searchQuery ? { query: searchQuery } : undefined)}
-            className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-              viewType === 'hotels'
-                ? 'bg-zinc-950 text-white'
-                : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100'
-            }`}
-          >
-            <Building2 className="w-3.5 h-3.5 shrink-0" />
-            <span>Hotels · {hotels.length}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('/transport', searchQuery ? { query: searchQuery } : undefined)}
-            className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-              viewType === 'transport'
-                ? 'bg-zinc-950 text-white'
-                : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100'
-            }`}
-          >
-            <Car className="w-3.5 h-3.5 shrink-0" />
-            <span>Transfers · {transport.length}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('/restaurants')}
-            className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-              viewType === 'restaurants'
-                ? 'bg-zinc-950 text-white'
-                : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100'
-            }`}
-          >
-            <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
-            <span>Dining</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('/cruises')}
-            className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-              viewType === 'cruises'
-                ? 'bg-zinc-950 text-white'
-                : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100'
-            }`}
-          >
-            <Waves className="w-3.5 h-3.5 shrink-0" />
-            <span>Cruises</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('/flights')}
-            className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-              viewType === 'flights'
-                ? 'bg-zinc-950 text-white'
-                : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100'
-            }`}
-          >
-            <Plane className="w-3.5 h-3.5 shrink-0" />
-            <span>Flights · {(globalSettings?.availableFlights?.length || DEFAULT_AVAILABLE_FLIGHTS.length)}</span>
-          </button>
+      <div className="border-b border-slate-200 mb-4 sm:mb-5 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1 sm:gap-2">
+          {[
+            { id: 'packages', serviceKey: 'packages', route: '/search', icon: Palmtree, label: 'Packages', count: packages.length },
+            { id: 'tickets', serviceKey: 'tickets', route: '/tickets', icon: TicketIcon, label: 'Tickets', count: tickets.length },
+            { id: 'hotels', serviceKey: 'hotels', route: '/hotels', icon: Building2, label: 'Hotels', count: hotels.length },
+            { id: 'transport', serviceKey: 'transport', route: '/transport', icon: Car, label: 'Transfers', count: transport.length },
+            { id: 'restaurants', serviceKey: 'dining', route: '/restaurants', icon: UtensilsCrossed, label: 'Dining', count: null },
+            { id: 'cruises', serviceKey: 'dining', route: '/cruises', icon: Waves, label: 'Cruises', count: null },
+            {
+              id: 'flights',
+              serviceKey: 'flights',
+              route: '/flights',
+              icon: Plane,
+              label: 'Flights',
+              count: globalSettings?.availableFlights?.length || DEFAULT_AVAILABLE_FLIGHTS.length
+            },
+            { id: 'visa', serviceKey: 'visa', route: '/visa', icon: FileText, label: 'Visa Desk', count: null }
+          ]
+            .filter(
+              (tab) =>
+                tab.id === viewType ||
+                getServiceModuleState(globalSettings, tab.serviceKey).visible
+            )
+            .map((tab) => {
+              const IconComp = tab.icon;
+              const isActive = viewType === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() =>
+                    onNavigate(
+                      tab.route,
+                      searchQuery &&
+                        tab.id !== 'restaurants' &&
+                        tab.id !== 'cruises' &&
+                        tab.id !== 'flights' &&
+                        tab.id !== 'visa'
+                        ? { query: searchQuery }
+                        : undefined
+                    )
+                  }
+                  className={`px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-bold whitespace-nowrap transition-colors flex items-center gap-1.5 border-b-2 -mb-px cursor-pointer ${
+                    isActive
+                      ? 'border-[#0066FF] text-[#0D1B3E]'
+                      : 'border-transparent text-slate-500 hover:text-[#0D1B3E] hover:border-slate-300'
+                  }`}
+                >
+                  <IconComp className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#0066FF]' : 'text-slate-400'}`} />
+                  <span>{tab.label}</span>
+                  {tab.count !== null && (
+                    <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
         </div>
 
-      {userRole === 'agent' && (
-          <span className="text-emerald-700 font-bold text-[11px] sm:text-xs px-2.5 py-1 shrink-0 whitespace-nowrap">
-            Agent Net Rates ({agentCommission}% Off)
+        {userRole === 'agent' && (
+          <span className="text-[#0066FF] font-bold text-[11px] sm:text-xs px-2.5 py-1 shrink-0 whitespace-nowrap">
+            Agent Net ({agentCommission}% Off)
           </span>
         )}
       </div>
 
-      {/* =====================================================================
-          1B. DYNAMIC PRICE RANGE SLIDER BAR
-          (Active on Holidays, Available Flights, Hotels, Tickets & Transfers)
-      ===================================================================== */}
-      {renderDynamicPriceRangeBar()}
+      {/* Flights keeps its own dedicated dynamic price range bar */}
+      {viewType === 'flights' && renderDynamicPriceRangeBar()}
 
       {/* =====================================================================
-          2A. PHONE VIEW OPTIMIZED SEARCH & CUSTOM PRIVILEGE CONSOLE (MOBILE ONLY)
-          (Strictly hidden on Flights view — FlightFinderSection provides flight search)
+          2. GETYOURGUIDE-STYLE SYSTEMATIC SEARCH PILL & FILTER STRIP
       ===================================================================== */}
       {viewType !== 'flights' && (
-      <div className="md:hidden bg-white border border-zinc-200/90 rounded-2xl p-3 shadow-xs mb-4">
-        {/* Row 1: Search Input with Instant Clear & Filter Drawer Toggle */}
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={`Search ${viewType} in Malaysia...`}
-              className="w-full bg-zinc-50 border border-zinc-200 rounded-xl pl-9 pr-8 py-2 text-xs font-semibold text-zinc-900 placeholder-zinc-400 outline-none focus:border-emerald-500 focus:bg-white transition-all"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700"
+        <div className="mb-5 space-y-3">
+          {/* Row 1: Clean Rounded Search Input + Title Context on Desktop */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-2xl">
+              <Search className="w-4 h-4 text-slate-500 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  viewType === 'packages'
+                    ? 'Search Malaysia packages, cities, islands...'
+                    : viewType === 'tickets'
+                    ? 'Search Petronas Towers, Sunway Lagoon, Genting...'
+                    : viewType === 'hotels'
+                    ? 'Search Kuala Lumpur, Langkawi, Penang hotels...'
+                    : 'Search KLIA transfers, Genting, Melaka routes...'
+                }
+                className="w-full bg-white border border-slate-300 hover:border-slate-400 focus:border-slate-900 rounded-full pl-11 pr-10 py-2.5 sm:py-3 text-sm font-medium text-slate-900 placeholder-slate-400 shadow-xs outline-none transition-colors"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-800 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {/* Desktop Sort Dropdown */}
+            <div className="hidden md:flex items-center gap-2 shrink-0">
+              <span className="text-xs font-semibold text-slate-500">Sort by</span>
+              <select
+                value={selectedSort}
+                onChange={(e) => setSelectedSort(e.target.value as any)}
+                className="bg-white border border-slate-300 text-slate-900 rounded-full px-3.5 py-2 text-xs font-bold outline-none hover:border-slate-400 cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
+                <option value="recommended">Recommended</option>
+                <option value="price_asc">Price: Low to High</option>
+                <option value="price_desc">Price: High to Low</option>
+                <option value="rating">Highest Rated</option>
+              </select>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setCustomSearchOpen(!customSearchOpen)}
-            className={`p-2 rounded-xl border flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-              customSearchOpen || hasActiveCustomFilters
-                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-zinc-100'
-            }`}
-            title="Custom Search Options"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
-        </div>
+          {/* Row 2: Horizontal Scrollable Filter Controls (Matches GetYourGuide Mobile & Desktop) */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            {/* Filters Drawer Button */}
+            <button
+              type="button"
+              onClick={() => setCustomSearchOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                customSearchOpen || activeFilterCount > 0
+                  ? 'bg-slate-950 text-white border-slate-950'
+                  : 'bg-white text-slate-800 border-slate-300 hover:border-slate-500'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-white text-slate-950 text-[10px] font-extrabold tabular-nums">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
 
-        {/* Row 2: Customer Privilege Fast Actions */}
-        <div className="flex items-center gap-2 mt-2.5">
-          <button
-            type="button"
-            onClick={() => setCustomSearchOpen(!customSearchOpen)}
-            className="w-full py-1.5 px-2.5 bg-zinc-100 hover:bg-zinc-200/80 text-zinc-800 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Calendar className="w-3.5 h-3.5 text-emerald-700" />
-            <span>Search by My Own Criteria</span>
-            <ChevronDown className={`w-3.5 h-3.5 text-zinc-500 transition-transform ${customSearchOpen ? 'rotate-180' : ''}`} />
-          </button>
-        </div>
+            {/* Quick Dates Chip */}
+            <button
+              type="button"
+              onClick={() => setCustomSearchOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold border border-slate-300 bg-white text-slate-800 hover:border-slate-500 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Calendar className="w-3.5 h-3.5 text-slate-500" />
+              <span>{customTravelDate || 'Dates'}</span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            </button>
 
-        {/* Expandable Custom Search & Filter Drawer (Dates, Guests, Budget, Travel Theme) */}
-        {customSearchOpen && (
-          <div className="mt-3 pt-3 border-t border-zinc-100 space-y-3 animate-fade-in text-xs">
-            {/* Custom Dates & Length */}
-            <div className="grid grid-cols-2 gap-2 bg-zinc-50 p-2.5 rounded-xl border border-zinc-200/70">
-              <div>
-                <label className="text-[10px] font-black uppercase text-zinc-500 block mb-1">
-                  Travel Date
-                </label>
-                <input
-                  type="date"
-                  value={customTravelDate}
-                  onChange={(e) => setCustomTravelDate(e.target.value)}
-                  className="w-full bg-white border border-zinc-300 rounded-lg px-2 py-1.5 text-xs font-bold outline-none"
-                />
+            {/* Trending Toggle */}
+            <button
+              type="button"
+              onClick={() => setOnlyTrending((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                onlyTrending
+                  ? 'bg-slate-950 text-white border-slate-950'
+                  : 'bg-white text-slate-800 border-slate-300 hover:border-slate-500'
+              }`}
+            >
+              <Flame className={`w-3.5 h-3.5 ${onlyTrending ? 'text-amber-400' : 'text-[#FF5533]'}`} />
+              <span>Top rated</span>
+            </button>
+
+            {/* Destination Filter Pills */}
+            {destinations.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                onClick={() => setSelectedDestination(d.id)}
+                className={`px-3.5 py-2 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  selectedDestination === d.id
+                    ? 'bg-slate-950 text-white border-slate-950'
+                    : 'bg-white text-slate-700 border-slate-300 hover:border-slate-500'
+                }`}
+              >
+                {d.label}
+              </button>
+            ))}
+
+            {/* Mobile Sort Chip */}
+            <div className="md:hidden shrink-0">
+              <select
+                value={selectedSort}
+                onChange={(e) => setSelectedSort(e.target.value as any)}
+                className="bg-white border border-slate-300 text-slate-800 rounded-full px-3 py-2 text-xs font-bold outline-none"
+              >
+                <option value="recommended">Sort: Recommended</option>
+                <option value="price_asc">Price: Low–High</option>
+                <option value="price_desc">Price: High–Low</option>
+                <option value="rating">Top Rated</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Expandable Unified Filter Panel (Price Range + Dates + Guests + Category Filters) */}
+          {customSearchOpen && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-md space-y-4 animate-fade-in">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <div className="text-sm font-extrabold text-slate-950">Filter &amp; Personalize</div>
+                <button
+                  type="button"
+                  onClick={() => setCustomSearchOpen(false)}
+                  className="p-1.5 rounded-full text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <div>
-                <label className="text-[10px] font-black uppercase text-zinc-500 block mb-1">
-                  Stay Duration
-                </label>
-                <div className="flex items-center gap-1">
-                  {[1, 2, 3, 5].map((n) => (
+
+              {/* Dynamic Price Range Slider */}
+              {renderDynamicPriceRangeBar()}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
+                  <label className="text-[11px] font-bold text-slate-500 block mb-1.5">
+                    Preferred Travel Date
+                  </label>
+                  <input
+                    type="date"
+                    value={customTravelDate}
+                    onChange={(e) => setCustomTravelDate(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold outline-none"
+                  />
+                </div>
+
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80 flex items-center justify-between">
+                  <div>
+                    <span className="text-[11px] font-bold text-slate-500 block">Travelers</span>
+                    <span className="font-extrabold text-slate-900 text-xs">
+                      {customAdults} Adults{customKids > 0 ? `, ${customKids} Kids` : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
                     <button
-                      key={n}
                       type="button"
-                      onClick={() => setCustomNights(n)}
-                      className={`flex-1 py-1.5 rounded-md text-[11px] font-bold border transition-all ${
-                        customNights === n
-                          ? 'bg-emerald-600 text-white border-emerald-600'
-                          : 'bg-white border-zinc-200 text-zinc-700'
+                      onClick={() => setCustomAdults(Math.max(1, customAdults - 1))}
+                      className="w-7 h-7 rounded-full bg-white border border-slate-300 font-bold text-xs flex items-center justify-center text-slate-700 cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <span className="font-bold text-xs w-5 text-center tabular-nums">{customAdults}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCustomAdults(customAdults + 1)}
+                      className="w-7 h-7 rounded-full bg-slate-950 text-white font-bold text-xs flex items-center justify-center cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
+                  <span className="text-[11px] font-bold text-slate-500 block mb-1.5">
+                    Quick Budget Tier
+                  </span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[
+                      { id: 'ALL', label: 'Any' },
+                      { id: 'budget', label: 'Value' },
+                      { id: 'mid', label: 'Mid' },
+                      { id: 'luxury', label: 'Luxury' }
+                    ].map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => setSelectedBudget(b.id as any)}
+                        className={`py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          selectedBudget === b.id
+                            ? 'bg-slate-950 text-white border-slate-950'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400'
+                        }`}
+                      >
+                        {b.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* View-Specific Sub-Filters */}
+              {viewType === 'packages' && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-slate-500 font-bold mr-1">Duration:</span>
+                  {[
+                    { id: 'ALL', label: 'Any Duration' },
+                    { id: '1-3', label: '1–3 Days' },
+                    { id: '4-5', label: '4–5 Days' },
+                    { id: '6+', label: '6+ Days' }
+                  ].map((dur) => (
+                    <button
+                      key={dur.id}
+                      type="button"
+                      onClick={() => setSelectedDuration(dur.id)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer ${
+                        selectedDuration === dur.id
+                          ? 'bg-slate-950 text-white border-slate-950'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
                       }`}
                     >
-                      {n}N
+                      {dur.label}
                     </button>
                   ))}
                 </div>
-              </div>
-            </div>
+              )}
 
-            {/* Travelers Stepper */}
-            <div className="bg-zinc-50 p-2.5 rounded-xl border border-zinc-200/70 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] font-black uppercase text-zinc-500 block">Travelers</span>
-                <span className="font-extrabold text-zinc-900 text-xs">
-                  {customAdults} Adults{customKids > 0 ? `, ${customKids} Kids` : ''}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] text-zinc-500 font-bold mr-1">Adults:</span>
-                <button
-                  type="button"
-                  onClick={() => setCustomAdults(Math.max(1, customAdults - 1))}
-                  className="w-6 h-6 rounded-md bg-white border border-zinc-300 font-bold text-xs flex items-center justify-center text-zinc-700"
-                >
-                  -
-                </button>
-                <span className="font-bold text-xs w-4 text-center">{customAdults}</span>
-                <button
-                  type="button"
-                  onClick={() => setCustomAdults(customAdults + 1)}
-                  className="w-6 h-6 rounded-md bg-emerald-600 text-white font-bold text-xs flex items-center justify-center"
-                >
-                  +
-                </button>
-              </div>
-            </div>
+              {viewType === 'hotels' && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-slate-500 font-bold mr-1">Hotel Class:</span>
+                  {hotelClasses.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setSelectedHotelClass(c)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer ${
+                        selectedHotelClass === c
+                          ? 'bg-slate-950 text-white border-slate-950'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                      }`}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              )}
 
-            {/* Budget Filters */}
-            <div>
-              <span className="text-[10px] font-black uppercase text-zinc-500 block mb-1.5">
-                Budget / Price Filter
-              </span>
-              <div className="grid grid-cols-4 gap-1.5">
-                {[
-                  { id: 'ALL', label: 'Any' },
-                  { id: 'budget', label: `< ${formatCatalogPrice(200)}` },
-                  { id: 'mid', label: `${formatCatalogPrice(200)}-${formatCatalogPrice(500)}` },
-                  { id: 'luxury', label: `${formatCatalogPrice(500)}+` }
-                ].map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => setSelectedBudget(b.id as any)}
-                    className={`py-1 rounded-lg text-[10px] font-bold border transition-all text-center ${
-                      selectedBudget === b.id
-                        ? 'bg-zinc-900 text-white border-zinc-900'
-                        : 'bg-zinc-50 border-zinc-200 text-zinc-700'
-                    }`}
-                  >
-                    {b.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Travel Themes */}
-            <div>
-              <span className="text-[10px] font-black uppercase text-zinc-500 block mb-1.5">
-                Travel Style &amp; Preference
-              </span>
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+              {/* Travel Styles */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <span className="text-xs font-bold text-slate-500 shrink-0 mr-1">Style:</span>
                 {travelStyles.map((s) => (
                   <button
                     key={s.id}
                     type="button"
                     onClick={() => setSelectedStyle(s.id)}
-                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold whitespace-nowrap border shrink-0 transition-all ${
+                    className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border shrink-0 cursor-pointer ${
                       selectedStyle === s.id
-                        ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'bg-zinc-50 border-zinc-200 text-zinc-700'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400'
                     }`}
                   >
                     {s.label}
                   </button>
                 ))}
               </div>
-            </div>
 
-            {/* Reset Actions */}
-            <div className="flex items-center justify-between pt-2 border-t border-zinc-100">
-              <button
-                type="button"
-                onClick={resetAllCustomFilters}
-                className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
-              >
-                Reset All Filters
-              </button>
-              <button
-                type="button"
-                onClick={() => setCustomSearchOpen(false)}
-                className="px-3 py-1 bg-zinc-900 text-white rounded-lg text-[11px] font-bold cursor-pointer"
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Row 3: Horizontal Destination Chips (Compact & Thumb Scrollable) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2.5 border-t border-zinc-100 mt-2.5">
-          {destinations.map(d => (
-            <button
-              key={d.id}
-              onClick={() => setSelectedDestination(d.id)}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                selectedDestination === d.id
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'bg-zinc-100 text-zinc-700 border border-zinc-200/80 hover:bg-zinc-200'
-              }`}
-            >
-              {d.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Row 4: Category Specific Filters & Sorter */}
-        <div className="flex items-center justify-between gap-2 pt-2 mt-2 border-t border-zinc-100 text-xs">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-            <button
-              type="button"
-              onClick={() => setOnlyTrending((prev) => !prev)}
-              className={`px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap inline-flex items-center gap-1 transition-all cursor-pointer ${
-                onlyTrending
-                  ? 'bg-amber-400 text-zinc-950'
-                  : 'bg-zinc-100 text-zinc-700'
-              }`}
-            >
-              <Flame className="w-3 h-3 shrink-0" />
-              <span>Trending</span>
-            </button>
-
-            {viewType === 'hotels' && (
-              hotelClasses.slice(0, 4).map(c => (
+              <div className="flex items-center justify-between pt-3 border-t border-slate-100">
                 <button
-                  key={c}
-                  onClick={() => setSelectedHotelClass(c)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap transition-all ${
-                    selectedHotelClass === c
-                      ? 'bg-zinc-900 text-white'
-                      : 'bg-zinc-100 text-zinc-600'
-                  }`}
+                  type="button"
+                  onClick={resetAllCustomFilters}
+                  className="text-xs font-bold text-rose-600 hover:underline cursor-pointer"
                 >
-                  {c}
+                  Clear all filters
                 </button>
-              ))
-            )}
-
-            {viewType === 'packages' && (
-              [
-                { id: 'ALL', label: 'All Days' },
-                { id: '1-3', label: '1-3D' },
-                { id: '4-5', label: '4-5D' },
-                { id: '6+', label: '6D+' }
-              ].map(dur => (
                 <button
-                  key={dur.id}
-                  onClick={() => setSelectedDuration(dur.id)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap transition-all ${
-                    selectedDuration === dur.id
-                      ? 'bg-zinc-900 text-white'
-                      : 'bg-zinc-100 text-zinc-600'
-                  }`}
+                  type="button"
+                  onClick={() => setCustomSearchOpen(false)}
+                  className="px-5 py-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
                 >
-                  {dur.label}
+                  Show results
                 </button>
-              ))
-            )}
-          </div>
-
-          <select
-            value={selectedSort}
-            onChange={(e) => setSelectedSort(e.target.value as any)}
-            className="bg-zinc-50 border border-zinc-200 text-zinc-800 rounded-lg px-2 py-1 text-[10px] font-bold outline-none shrink-0"
-          >
-            <option value="recommended">Recommended</option>
-            <option value="price_asc">Price: Low-High</option>
-            <option value="price_desc">Price: High-Low</option>
-            <option value="rating">Top Rated</option>
-          </select>
-        </div>
-
-        {/* Row 5: Results Feedback Bar with 1-click Clear */}
-        <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-zinc-100 text-[10px] text-zinc-500 font-semibold">
-          <span>
-            Showing{' '}
-            <strong className="text-zinc-900 font-extrabold">
-              {viewType === 'packages' ? filteredPackages.length : viewType === 'tickets' ? filteredTickets.length : viewType === 'hotels' ? filteredHotels.length : filteredTransport.length}
-            </strong>{' '}
-            results {selectedDestination !== 'ALL' ? `in ${selectedDestination}` : 'across Malaysia'}
-          </span>
-          {hasActiveCustomFilters && (
-            <button
-              type="button"
-              onClick={resetAllCustomFilters}
-              className="text-emerald-700 font-bold hover:underline"
-            >
-              Clear filters
-            </button>
+              </div>
+            </div>
           )}
         </div>
-      </div>
-      )}
-
-      {/* =====================================================================
-          2B. DESKTOP VIEW CONTROL BAR (Strictly hidden on Flights view)
-      ===================================================================== */}
-      {viewType !== 'flights' && (
-      <div className="hidden md:block bg-zinc-950 text-white rounded-3xl p-6 mb-8 border border-zinc-800 shadow-xl">
-        <div className="flex items-center justify-between gap-4 mb-5">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="text-xs font-black uppercase tracking-wider text-emerald-400">
-                100% Direct Malaysia Tourism Supplier
-              </span>
-            </div>
-            <h1 className="font-editorial text-2xl lg:text-3xl font-bold tracking-tight">
-              {viewType === 'packages' && 'Malaysia Tour Packages & Holidays'}
-              {viewType === 'tickets' && 'Attraction Gate Passes & Instant QR E-Tickets'}
-              {viewType === 'hotels' && 'Direct Contracted Hotels & Luxury Resorts'}
-              {viewType === 'transport' && 'Airport Transfers & Private Chauffeur Fleet'}
-            </h1>
-            <p className="text-xs sm:text-sm text-zinc-400 font-medium mt-1">
-              Instant confirmation, transparent local pricing, child policies, and official terms
-            </p>
-          </div>
-
-          <div className="flex items-center gap-3">
-            {/* Quick Search Field */}
-            <div className="relative w-72">
-              <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search city, attraction, hotel..."
-                className="w-full bg-zinc-900 border border-zinc-700 rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Destination Filter Chips */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-2 no-scrollbar border-t border-zinc-800/80 pt-3">
-          <span className="text-xs font-bold text-zinc-400 shrink-0 mr-1 flex items-center gap-1">
-            <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-            City:
-          </span>
-          {destinations.map(d => (
-            <button
-              key={d.id}
-              onClick={() => setSelectedDestination(d.id)}
-              className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                selectedDestination === d.id
-                  ? 'bg-emerald-500 text-white shadow-xs'
-                  : 'bg-zinc-900 text-zinc-300 border border-zinc-800 hover:border-zinc-600'
-              }`}
-            >
-              {d.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Secondary Filters & Sorter Ribbon */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 mt-3 border-t border-zinc-800/80 text-xs">
-          <div className="flex items-center gap-3 flex-wrap">
-            {/* View Specific Sub-filter */}
-            {viewType === 'hotels' && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-zinc-400 font-bold">Class:</span>
-                {hotelClasses.map(c => (
-                  <button
-                    key={c}
-                    onClick={() => setSelectedHotelClass(c)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      selectedHotelClass === c
-                        ? 'bg-white text-zinc-950'
-                        : 'bg-zinc-900 text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    {c}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {viewType === 'packages' && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-zinc-400 font-bold">Duration:</span>
-                {[
-                  { id: 'ALL', label: 'Any Days' },
-                  { id: '1-3', label: '1 - 3 Days' },
-                  { id: '4-5', label: '4 - 5 Days' },
-                  { id: '6+', label: '6+ Days' }
-                ].map(dur => (
-                  <button
-                    key={dur.id}
-                    onClick={() => setSelectedDuration(dur.id)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      selectedDuration === dur.id
-                        ? 'bg-white text-zinc-950'
-                        : 'bg-zinc-900 text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    {dur.label}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Trending Only Toggle */}
-            <button
-              type="button"
-              onClick={() => setOnlyTrending((prev) => !prev)}
-              className={`px-3 py-1 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
-                onlyTrending
-                  ? 'bg-amber-400 text-zinc-950'
-                  : 'bg-zinc-900 text-amber-300 border border-zinc-800 hover:border-amber-400/60'
-              }`}
-            >
-              <Flame className="w-3.5 h-3.5 shrink-0" />
-              <span>Trending Only</span>
-            </button>
-
-            {/* Budget filter */}
-            <div className="flex items-center gap-1.5">
-              <span className="text-zinc-400 font-bold">Budget:</span>
-              {[
-                { id: 'ALL', label: 'Any' },
-                { id: 'budget', label: `< ${formatCatalogPrice(200)}` },
-                { id: 'mid', label: `${formatCatalogPrice(200)} - ${formatCatalogPrice(500)}` },
-                { id: 'luxury', label: `${formatCatalogPrice(500)}+` }
-              ].map(b => (
-                <button
-                  key={b.id}
-                  onClick={() => setSelectedBudget(b.id as any)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    selectedBudget === b.id
-                      ? 'bg-emerald-500 text-white'
-                      : 'bg-zinc-900 text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  {b.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Sort Selector */}
-          <div className="flex items-center gap-2">
-            <span className="text-zinc-400 font-bold">Sort By:</span>
-            <select
-              value={selectedSort}
-              onChange={(e) => setSelectedSort(e.target.value as any)}
-              className="bg-zinc-900 border border-zinc-700 text-white rounded-xl px-2.5 py-1 text-xs font-bold outline-none cursor-pointer"
-            >
-              <option value="recommended">Recommended</option>
-              <option value="price_asc">Price: Low to High</option>
-              <option value="price_desc">Price: High to Low</option>
-              <option value="rating">Highest Rated</option>
-            </select>
-          </div>
-        </div>
-      </div>
       )}
 
       {/* =====================================================================
@@ -1611,338 +1499,117 @@ export default function CatalogBrowser({
       )}
 
       {/* =====================================================================
-          3. HOLIDAYS & TOUR PACKAGES PAGE (Systematic Mobile Cards + Full Desktop View)
+          3. HOLIDAYS & TOUR PACKAGES PAGE (GetYourGuide Systematic Cards)
       ===================================================================== */}
       {viewType === 'packages' && (
-        <div className="space-y-3 sm:space-y-4">
-          {(presetLabel || selectedOriginCountry || selectedDuration !== 'ALL') && (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-emerald-950 font-semibold">
-                <span className="font-extrabold">{presetLabel || 'Malaysia Holiday Search'}:</span>{' '}
-                Travelling from <strong>{selectedOriginCountry}</strong>
-                {selectedDuration !== 'ALL' ? ` · ${selectedDuration} Days` : ''}
-                {` · ${customAdults} Adult(s)`}
-                <span className="text-emerald-800 ml-1.5">
-                  — Compare inclusions below or open any package to customise hotels, tickets &amp; private transfers.
-                </span>
-              </div>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs sm:text-sm font-bold text-slate-600 tabular-nums">
+              <span className="text-slate-950 font-extrabold">{filteredPackages.length}</span>{' '}
+              {filteredPackages.length === 1 ? 'result' : 'results'}
+              {selectedDestination !== 'ALL' ? ` in ${selectedDestination}` : ' across Malaysia'}
+            </div>
+            <div className="flex items-center gap-2">
               {compareIds.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setCompareModalOpen(true)}
-                  className="px-3 py-1.5 rounded-lg bg-zinc-950 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  className="px-3.5 py-1.5 rounded-full bg-slate-950 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <GitCompare className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Compare Selected ({compareIds.length}/3)</span>
+                  <span>Compare ({compareIds.length}/3)</span>
+                </button>
+              )}
+              {hasActiveCustomFilters && (
+                <button
+                  type="button"
+                  onClick={resetAllCustomFilters}
+                  className="text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                >
+                  Reset filters
                 </button>
               )}
             </div>
-          )}
-
-          <div className="flex items-center justify-between gap-2 mb-1">
-            <span className="text-xs font-bold text-zinc-600 tabular-nums">
-              {filteredPackages.length} Malaysia Holiday Packages
-            </span>
-            <span className="text-[11px] font-semibold text-emerald-700">
-              Select up to 3 packages to compare side-by-side
-            </span>
           </div>
 
           {filteredPackages.length === 0 ? (
-            <div className="text-center py-16 bg-white rounded-2xl border border-zinc-200 p-6">
-              <Compass className="w-10 h-10 text-zinc-300 mx-auto mb-2.5" />
-              <h3 className="text-base font-extrabold text-zinc-900">No holiday packages match your filters</h3>
-              <p className="text-zinc-500 text-xs mt-1">Try resetting destination or duration filters</p>
+            <div className="text-center py-16 bg-white rounded-2xl border border-slate-200 p-6">
+              <Compass className="w-10 h-10 text-slate-300 mx-auto mb-2.5" />
+              <h3 className="text-base font-extrabold text-slate-900">No holiday packages match your filters</h3>
+              <p className="text-slate-500 text-xs mt-1">Try resetting destination or duration filters</p>
               <button
                 type="button"
                 onClick={resetAllCustomFilters}
-                className="mt-4 px-4 py-2 bg-zinc-950 text-white rounded-xl text-xs font-bold cursor-pointer"
+                className="mt-4 px-5 py-2.5 bg-slate-950 text-white rounded-full text-xs font-bold cursor-pointer"
               >
                 Reset All Filters
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-3 sm:gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5">
               {filteredPackages.map((pkg) => {
-                const img = resolveImage(pkg.image, 'langkawi');
-                const displayPrice = getB2BRate(pkg.base_price);
-                const origPrice = pkg.original_price || Math.round(pkg.base_price * 1.25);
-                const isExpanded = expandedItineraryId === pkg.id;
+                const startBase = getStartingCatalogPriceMyr(pkg, 'packages');
+                const displayPrice = getB2BRate(startBase);
+                const origPrice = pkg.original_price || Math.round(startBase * 1.22);
+                const revStats = computeProductReviewStats(approvedReviews, pkg.id);
+                const durationLabel = `${pkg.duration_days}D/${Math.max(1, pkg.duration_days - 1)}N`;
 
                 return (
-                  <div
+                  <GygCatalogCard
                     key={pkg.id}
-                    className="bg-white rounded-2xl border border-zinc-200 hover:border-emerald-600/60 transition-colors overflow-hidden flex flex-col lg:flex-row"
-                  >
-                    {/* Media Column (Compact on Mobile, Full Column on Desktop) */}
-                    <div
-                      onClick={() =>
-                        onNavigate('/package', {
-                          id: pkg.id,
-                          originCountry: selectedOriginCountry,
-                          pax: customAdults,
-                          date: customTravelDate
-                        })
-                      }
-                      className="w-full lg:w-72 shrink-0 cursor-pointer group"
-                    >
-                      <CardPhotoCarousel
-                        primaryImage={pkg.image}
-                        mediaUrls={pkg.mediaUrls}
-                        imageMap={imageMap}
-                        fallbackKey="langkawi"
-                        alt={pkg.title}
-                        className="aspect-[16/10] lg:aspect-auto lg:h-full lg:min-h-[210px] bg-zinc-950"
-                        accentColorClass="text-emerald-300"
-                        counterPositionClass="bottom-8 right-2.5"
-                      >
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent pointer-events-none" />
-                        {pkg.trending && (
-                          <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 text-zinc-950 text-[10px] font-extrabold">
-                            <Flame className="w-3 h-3 shrink-0" />
-                            Trending
-                          </span>
-                        )}
-                        <div className="absolute top-2.5 right-2.5 bg-zinc-950/85 text-white font-bold text-[10px] px-2 py-0.5 rounded-md tabular-nums">
-                          {pkg.duration_days}D/{pkg.duration_days - 1}N
-                        </div>
-                        <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] text-white font-semibold pointer-events-none">
-                          <span className="flex items-center gap-1 truncate">
-                            <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
-                            <span className="truncate">{pkg.destination}</span>
-                          </span>
-                          <span className="flex items-center gap-1 shrink-0 ml-2 tabular-nums">
-                            <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
-                            <span>{pkg.rating || 4.9}</span>
-                          </span>
-                        </div>
-                      </CardPhotoCarousel>
-                    </div>
-
-                    {/* Middle Info Column */}
-                    <div className="p-3.5 sm:p-5 flex-1 flex flex-col justify-between">
-                      <div>
-                        {/* Quiet Unboxed Metadata: Tag · Duration · Season */}
-                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-semibold text-zinc-500 mb-1.5 tabular-nums">
-                          <span className="font-bold text-amber-700">
-                            {pkg.trending ? 'Best Seller' : 'Curated Package'}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-bold text-emerald-700">
-                            {formatDaysNights(pkg.duration_days)}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate">{getPackageSeasonLabel(pkg)}</span>
-                        </div>
-
-                        <h2
-                          onClick={() =>
-                            onNavigate('/package', {
-                              id: pkg.id,
-                              originCountry: selectedOriginCountry,
-                              pax: customAdults,
-                              date: customTravelDate
-                            })
-                          }
-                          className="font-editorial text-base sm:text-xl font-bold text-zinc-950 leading-snug line-clamp-2 cursor-pointer hover:text-emerald-800 transition-colors"
-                        >
-                          {pkg.title}
-                        </h2>
-
-                        <p className="text-xs sm:text-[13px] text-zinc-600 leading-[1.65] mt-1.5 line-clamp-2">
-                          {pkg.description}
-                        </p>
-
-                        {/* Upfront Scannable Bulleted Highlights */}
-                        <ul className="hidden sm:grid sm:grid-cols-1 gap-1.5 mt-3 text-xs text-zinc-700 leading-relaxed">
-                          {extractPackageHighlights(pkg, 3).map((hl, hlIdx) => (
-                            <li key={hlIdx} className="flex items-start gap-2">
-                              <span
-                                aria-hidden="true"
-                                className="w-1.5 h-1.5 rounded-full bg-emerald-600 mt-1.5 shrink-0"
-                              />
-                              <span>{hl}</span>
-                            </li>
-                          ))}
-                        </ul>
-
-                        {/* Desktop Day-by-Day Accordion (Mobile uses systematic bottom sheet) */}
-                        {pkg.itinerary && pkg.itinerary.length > 0 && (
-                          <div className="hidden sm:block mt-3.5">
-                            <button
-                              type="button"
-                              onClick={() => setExpandedItineraryId(isExpanded ? null : pkg.id)}
-                              className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1 cursor-pointer"
-                            >
-                              <span>{isExpanded ? 'Hide Day-by-Day Itinerary' : `Preview ${formatDaysNights(pkg.itinerary.length)} Itinerary`}</span>
-                              {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                            </button>
-
-                            {isExpanded && (
-                              <div className="mt-2.5 p-4 bg-zinc-50 border border-zinc-200 rounded-xl divide-y divide-zinc-200 animate-fade-in text-xs">
-                                {pkg.itinerary.map((day, idx) => {
-                                  const formatted = formatItineraryDayDetails(
-                                    day,
-                                    idx,
-                                    pkg.itinerary?.length || 1,
-                                    pkg
-                                  );
-                                  return (
-                                    <div key={idx} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
-                                      <h4 className="font-editorial text-sm font-bold text-zinc-950">
-                                        Day {formatted.day}: {formatted.title}
-                                      </h4>
-                                      <ul className="space-y-1 text-zinc-600 leading-[1.6]">
-                                        {formatted.bullets.map((b, bIdx) => (
-                                          <li key={bIdx} className="flex items-start gap-2">
-                                            <span
-                                              aria-hidden="true"
-                                              className="w-1.5 h-1.5 rounded-full bg-emerald-600 mt-1.5 shrink-0"
-                                            />
-                                            <span>{b}</span>
-                                          </li>
-                                        ))}
-                                      </ul>
-                                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11px] text-zinc-500">
-                                        <span className="inline-flex items-center gap-1">
-                                          <UtensilsCrossed className="w-3 h-3 text-amber-600 shrink-0" />
-                                          <strong className="text-zinc-700">Meals:</strong> {formatted.meals}
-                                        </span>
-                                        <span className="inline-flex items-center gap-1">
-                                          <Car className="w-3 h-3 text-emerald-700 shrink-0" />
-                                          <strong className="text-zinc-700">Transport:</strong> {formatted.transport}
-                                        </span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Mobile Compact Price & Action Stack */}
-                      <div className="lg:hidden mt-3 pt-2.5 border-t border-zinc-100 flex flex-col gap-2.5">
-                        <div className="tabular-nums flex items-baseline justify-between gap-2">
-                          <div className="text-base font-extrabold text-zinc-950 leading-tight">
-                            {formatCatalogPrice(Number(displayPrice) || 0)}
-                            <span className="text-[10px] font-normal text-zinc-500"> /pax</span>
-                          </div>
-                          <span className="text-[10px] text-zinc-400 line-through leading-none shrink-0">
-                            {formatCatalogPrice(Number(origPrice) || 0)}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => toggleComparePkg(pkg.id)}
-                            className={`px-2 py-2 rounded-xl border text-[11px] font-bold cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap ${
-                              compareIds.includes(pkg.id)
-                                ? 'bg-zinc-950 text-white border-zinc-950'
-                                : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
-                            }`}
-                          >
-                            <GitCompare className="w-3.5 h-3.5 shrink-0" />
-                            <span>{compareIds.includes(pkg.id) ? 'Added' : 'Compare'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setQuickViewPackage(pkg)}
-                            className="px-2 py-2 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 text-[11px] font-bold cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
-                          >
-                            <Eye className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                            <span>View</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onNavigate('/package', {
-                                id: pkg.id,
-                                originCountry: selectedOriginCountry,
-                                pax: customAdults,
-                                date: customTravelDate
-                              })
-                            }
-                            className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] py-2 px-2.5 rounded-xl cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
-                          >
-                            <span>Customise</span>
-                            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Desktop Right Pricing & Quick Book Column */}
-                    <div className="hidden lg:flex p-6 bg-zinc-50 border-l border-zinc-200/80 w-64 shrink-0 flex-col justify-between">
-                      <div className="text-right tabular-nums">
-                        <span className="text-xs text-zinc-400 line-through font-semibold block">
-                          {formatCatalogPrice(Number(origPrice) || 0)}
-                        </span>
-                        <div className="text-2xl font-black text-zinc-950 tracking-tight leading-none mt-0.5">
-                          {formatCatalogPrice(Number(displayPrice) || 0)}
-                        </div>
-                        <span className="text-[11px] text-zinc-500 font-medium block">
-                          per person
-                        </span>
-                        <div className="mt-2 text-[11px] font-semibold text-emerald-700">
-                          Sightseeing, Hotel &amp; Cabs
-                        </div>
-                      </div>
-
-                      <div className="mt-4 space-y-2">
+                    id={pkg.id}
+                    title={pkg.title}
+                    kicker={`${(pkg.destination || 'Malaysia').toUpperCase()} · ${durationLabel}`}
+                    highlightText="Hotels, Sightseeing & Private Transfers"
+                    secondaryLine={getPackageSeasonLabel(pkg)}
+                    badgeText={pkg.trending ? 'Top rated' : 'Certified'}
+                    badgeVariant={pkg.trending ? 'amber' : 'dark'}
+                    primaryImage={pkg.image}
+                    mediaUrls={pkg.mediaUrls}
+                    imageMap={imageMap}
+                    fallbackKey="langkawi"
+                    priceFormatted={formatCatalogPrice(Number(displayPrice) || 0)}
+                    originalPriceFormatted={
+                      origPrice > displayPrice ? formatCatalogPrice(Number(origPrice)) : undefined
+                    }
+                    priceUnit="per person"
+                    reviewAverage={revStats.average}
+                    reviewCount={revStats.count}
+                    isSaved={isWishlisted(pkg.id)}
+                    onToggleSave={toggleWishlist}
+                    onOpen={() =>
+                      onNavigate('/package', {
+                        id: pkg.id,
+                        originCountry: selectedOriginCountry,
+                        pax: customAdults,
+                        date: customTravelDate
+                      })
+                    }
+                    footerActions={
+                      <>
                         <button
                           type="button"
-                          onClick={() =>
-                            onNavigate('/package', {
-                              id: pkg.id,
-                              originCountry: selectedOriginCountry,
-                              pax: customAdults,
-                              date: customTravelDate
-                            })
-                          }
-                          className="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs py-2.5 px-4 rounded-xl shadow-sm transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                          onClick={() => setQuickViewPackage(pkg)}
+                          className="inline-flex items-center gap-1 text-xs font-bold text-slate-700 hover:text-blue-600 cursor-pointer"
                         >
-                          <span>Customise &amp; Calculate</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Quick view</span>
                         </button>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setQuickViewPackage(pkg)}
-                            className="bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-bold text-[11px] py-2 px-2 rounded-xl transition-colors flex items-center justify-center gap-1 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                            <span>Quick View</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => toggleComparePkg(pkg.id)}
-                            className={`border font-bold text-[11px] py-2 px-2 rounded-xl transition-colors flex items-center justify-center gap-1 cursor-pointer ${
-                              compareIds.includes(pkg.id)
-                                ? 'bg-zinc-950 border-zinc-950 text-white'
-                                : 'bg-white hover:bg-zinc-100 border-zinc-300 text-zinc-800'
-                            }`}
-                          >
-                            <GitCompare className="w-3.5 h-3.5 shrink-0" />
-                            <span>{compareIds.includes(pkg.id) ? 'Selected' : 'Compare'}</span>
-                          </button>
-                        </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            setActivePackageModal(pkg);
-                            setModalTab('options');
-                          }}
-                          className="w-full bg-white hover:bg-zinc-100 border border-zinc-200 text-zinc-700 font-bold text-[11px] py-1.5 px-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1"
+                          onClick={() => toggleComparePkg(pkg.id)}
+                          className={`inline-flex items-center gap-1 text-xs font-bold cursor-pointer ${
+                            compareIds.includes(pkg.id)
+                              ? 'text-blue-600'
+                              : 'text-slate-500 hover:text-slate-900'
+                          }`}
                         >
-                          <Calendar className="w-3 h-3 text-emerald-700" />
-                          <span>Instant Express Checkout</span>
+                          <GitCompare className="w-3.5 h-3.5" />
+                          <span>{compareIds.includes(pkg.id) ? 'Comparing ✓' : 'Compare'}</span>
                         </button>
-                      </div>
-                    </div>
-                  </div>
+                      </>
+                    }
+                  />
                 );
               })}
             </div>
@@ -1951,28 +1618,30 @@ export default function CatalogBrowser({
       )}
 
       {/* =====================================================================
-          4. ATTRACTION TICKETS PAGE (Systematic Mobile + Desktop Cards)
+          4. ATTRACTION TICKETS PAGE (GetYourGuide Systematic Cards)
       ===================================================================== */}
       {viewType === 'tickets' && (
-        <div className="space-y-3 sm:space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-            <span className="text-xs font-bold text-zinc-600 tabular-nums">
-              {filteredTickets.length} Attraction Tickets &amp; E-Passes
-            </span>
-            <div className="inline-flex items-center bg-zinc-100 p-0.5 rounded-lg border border-zinc-200">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs sm:text-sm font-bold text-slate-600 tabular-nums">
+              <span className="text-slate-950 font-extrabold">{filteredTickets.length}</span>{' '}
+              {filteredTickets.length === 1 ? 'result' : 'results'}
+              {selectedDestination !== 'ALL' ? ` in ${selectedDestination}` : ''}
+            </div>
+            <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-full border border-slate-200">
               {([
                 { id: 'all', label: 'All Tickets' },
                 { id: 'instant', label: 'Instant E-Ticket' },
-                { id: 'live_supplier', label: 'Live Supplier Feed' }
+                { id: 'live_supplier', label: 'Live Feed' }
               ] as const).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setTicketFeedFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                  className={`px-3 py-1 rounded-full text-[11px] font-bold transition-colors cursor-pointer ${
                     ticketFeedFilter === tab.id
-                      ? 'bg-zinc-950 text-white'
-                      : 'text-zinc-600 hover:text-zinc-950'
+                      ? 'bg-slate-950 text-white'
+                      : 'text-slate-600 hover:text-slate-950'
                   }`}
                 >
                   {tab.label}
@@ -1982,13 +1651,13 @@ export default function CatalogBrowser({
           </div>
 
           {filteredTickets.length === 0 ? (
-            <div className="text-center py-12 bg-white rounded-2xl border border-zinc-200 p-6">
-              <TicketIcon className="w-9 h-9 text-zinc-300 mx-auto mb-2" />
-              <h3 className="text-sm font-extrabold text-zinc-900">
+            <div className="text-center py-12 bg-white rounded-2xl border border-slate-200 p-6">
+              <TicketIcon className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+              <h3 className="text-sm font-extrabold text-slate-900">
                 No direct attraction tickets match "{searchQuery || selectedDestination}"
               </h3>
-              <p className="text-zinc-500 text-xs mt-1">
-                See suggested GFK alternatives &amp; partner options above, or browse all tickets.
+              <p className="text-slate-500 text-xs mt-1">
+                See suggested GFK alternatives above, or browse all tickets.
               </p>
               <button
                 type="button"
@@ -1996,215 +1665,123 @@ export default function CatalogBrowser({
                   setTicketFeedFilter('all');
                   resetAllCustomFilters();
                 }}
-                className="mt-3 px-4 py-2 bg-zinc-950 text-white rounded-xl text-xs font-bold cursor-pointer"
+                className="mt-3 px-5 py-2.5 bg-slate-950 text-white rounded-full text-xs font-bold cursor-pointer"
               >
                 Show All {tickets.length} Tickets
               </button>
             </div>
           ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-5">
-            {filteredTickets.map((tk) => {
-              const img = resolveImage(tk.image, 'petronas');
-              const displayPrice = resolveEffectiveTicketPrice(tk, userRole, agentCommission, supplierCfg);
-              const origPrice = Math.max(tk.originalPrice || 0, Math.round(displayPrice * 1.22));
-              const hasVariants = tk.ticketCategories && tk.ticketCategories.length > 0;
-              const isSupplierLive = Boolean(tk.supplierProvider);
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5">
+              {filteredTickets.map((tk) => {
+                const displayPrice = resolveEffectiveTicketPrice(tk, userRole, agentCommission, supplierCfg);
+                const origPrice = Math.max(tk.originalPrice || 0, Math.round(displayPrice * 1.18));
+                const isSupplierLive = Boolean(tk.supplierProvider);
+                const revStats = computeProductReviewStats(approvedReviews, tk.id);
 
-              return (
-                <div
-                  key={tk.id}
-                  className="bg-white rounded-2xl border border-zinc-200 hover:border-purple-500/60 transition-colors overflow-hidden flex flex-col justify-between"
-                >
-                  <div>
-                    <div
-                      onClick={() =>
-                        onNavigate('/package', {
-                          id: tk.id,
-                          originCountry: selectedOriginCountry,
-                          pax: customAdults,
-                          date: customTravelDate
-                        })
-                      }
-                      className="cursor-pointer group"
-                    >
-                      <CardPhotoCarousel
-                        primaryImage={tk.image}
-                        mediaUrls={tk.mediaUrls}
-                        imageMap={imageMap}
-                        fallbackKey="petronas"
-                        alt={tk.name}
-                        className="aspect-[4/3] bg-zinc-950"
-                        accentColorClass="text-purple-300"
-                        counterPositionClass="bottom-8 right-2.5"
-                      >
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent pointer-events-none" />
-                        {tk.trending && (
-                          <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 text-zinc-950 text-[10px] font-extrabold">
-                            <Flame className="w-3 h-3 shrink-0" />
-                            Trending
-                          </span>
-                        )}
-                        <div className="absolute top-2.5 right-2.5 bg-zinc-950/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md tabular-nums flex items-center gap-1">
-                          <QrCode className="w-3 h-3 text-purple-300" />
-                          <span>Gate QR</span>
-                        </div>
-                        <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] text-white font-semibold pointer-events-none">
-                          <span className="flex items-center gap-1 truncate">
-                            <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
-                            <span className="truncate">{tk.location || 'Malaysia'}</span>
-                          </span>
-                          <span className="flex items-center gap-1 shrink-0 ml-2 tabular-nums">
-                            <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
-                            <span>{tk.rating || 4.8}</span>
-                          </span>
-                        </div>
-                      </CardPhotoCarousel>
-                    </div>
-
-                    <div className="p-3.5 sm:p-4">
-                      <div className="text-[11px] font-semibold text-emerald-700 mb-1 truncate">
-                        {isSupplierLive
-                          ? `${tk.location || 'Malaysia'} · Live Inventory · Instant E-Ticket`
-                          : `Instant Turnstile Entry · ${tk.info || 'Valid 90 Days'}`}
-                      </div>
-                      <h3
-                        onClick={() =>
-                          onNavigate('/package', {
-                            id: tk.id,
-                            originCountry: selectedOriginCountry,
-                            pax: customAdults,
-                            date: customTravelDate
-                          })
-                        }
-                        className="font-extrabold text-sm sm:text-base text-zinc-950 leading-snug line-clamp-2 cursor-pointer hover:text-purple-700"
-                      >
-                        {tk.name}
-                      </h3>
-
-                      <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-zinc-500">
-                        <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                        <span className="truncate">{tk.timings || tk.addInfo || 'Daily 09:00 AM - 09:00 PM'}</span>
-                      </div>
-
-                      {/* Desktop Option Preview Table (Hidden on Mobile to prevent congestion) */}
-                      <div className="hidden sm:block mt-3 p-2.5 bg-zinc-50 border border-zinc-200/70 rounded-xl space-y-1">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
-                          Available Ticket Tiers
-                        </span>
-                        {(hasVariants ? tk.ticketCategories! : [
-                          { name: 'Standard Gate Pass', price: tk.price, description: 'Direct turnstile entry' }
-                        ]).slice(0, 2).map((cat, idx) => (
-                          <div key={idx} className="flex items-center justify-between text-xs py-0.5">
-                            <span className="font-semibold text-zinc-800 truncate pr-2">{cat.name}</span>
-                            <span className="font-bold text-purple-700 shrink-0 tabular-nums">
-                              {formatCatalogPrice(
-                                Number(resolveEffectiveOptionPrice(cat, tk, userRole, agentCommission, supplierCfg)) || 0
-                              )}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 sm:p-4 pt-2.5 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2">
-                    <div className="tabular-nums min-w-0">
-                      <span className="text-[10px] text-zinc-400 line-through block leading-none">
-                        {formatCatalogPrice(Number(origPrice) || 0)}
-                      </span>
-                      <div className="text-base sm:text-lg font-extrabold text-zinc-950 leading-tight mt-0.5">
-                        {formatCatalogPrice(Number(displayPrice) || 0)}
-                        <span className="text-[10px] font-normal text-zinc-500"> /pass</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onNavigate('/package', {
-                            id: tk.id,
-                            originCountry: selectedOriginCountry,
-                            pax: customAdults,
-                            date: customTravelDate,
-                            tab: 'policies'
-                          })
-                        }
-                        className="bg-zinc-50 hover:bg-zinc-100 border border-zinc-200 text-zinc-700 font-bold text-[11px] py-2 px-2.5 rounded-xl cursor-pointer whitespace-nowrap"
-                      >
-                        T&amp;Cs
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onNavigate('/package', {
-                            id: tk.id,
-                            originCountry: selectedOriginCountry,
-                            pax: customAdults,
-                            date: customTravelDate
-                          })
-                        }
-                        className="bg-purple-700 hover:bg-purple-800 text-white font-bold text-[11px] sm:text-xs py-2 px-3 rounded-xl transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <span>Select Pass</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                return (
+                  <GygCatalogCard
+                    key={tk.id}
+                    id={tk.id}
+                    title={tk.name}
+                    kicker={`${(tk.location || 'Malaysia').toUpperCase()} · ${isSupplierLive ? 'LIVE E-TICKET' : 'INSTANT GATE QR'}`}
+                    highlightText="Skip the line · Instant mobile voucher"
+                    secondaryLine={tk.timings || tk.info || 'Daily 09:00 AM – 09:00 PM'}
+                    badgeText={tk.trending ? 'Top rated' : isSupplierLive ? 'Live Pass' : 'Certified'}
+                    badgeVariant={tk.trending ? 'amber' : 'dark'}
+                    primaryImage={tk.image}
+                    mediaUrls={tk.mediaUrls}
+                    imageMap={imageMap}
+                    fallbackKey="petronas"
+                    priceFormatted={formatCatalogPrice(Number(displayPrice) || 0)}
+                    originalPriceFormatted={
+                      origPrice > displayPrice ? formatCatalogPrice(Number(origPrice)) : undefined
+                    }
+                    priceUnit="per person"
+                    reviewAverage={revStats.average}
+                    reviewCount={revStats.count}
+                    isSaved={isWishlisted(tk.id)}
+                    onToggleSave={toggleWishlist}
+                    onOpen={() =>
+                      onNavigate('/package', {
+                        id: tk.id,
+                        originCountry: selectedOriginCountry,
+                        pax: customAdults,
+                        date: customTravelDate
+                      })
+                    }
+                  />
+                );
+              })}
+            </div>
           )}
         </div>
       )}
 
       {/* =====================================================================
-          5. HOTELS & STAYS PAGE (Systematic Mobile + Desktop Cards)
+          5. HOTELS & STAYS PAGE (GetYourGuide Systematic Cards)
       ===================================================================== */}
       {viewType === 'hotels' && (
-        <div className="space-y-3 sm:space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-            <span className="text-xs font-bold text-zinc-600 tabular-nums">
-              {filteredHotels.length} Contracted Hotels &amp; Resorts
-            </span>
-            <span className="text-[11px] font-semibold text-emerald-700">
-              Availability Checked First · Pay After Confirmation
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs sm:text-sm font-bold text-slate-600 tabular-nums">
+              <span className="text-slate-950 font-extrabold">{filteredHotels.length}</span>{' '}
+              {filteredHotels.length === 1 ? 'result' : 'results'}
+              {selectedDestination !== 'ALL' ? ` in ${selectedDestination}` : ''}
+            </div>
+            <span className="text-xs font-semibold text-emerald-700">
+              Direct Contracted Rates · Confirm Availability First
             </span>
           </div>
 
           {filteredHotels.length === 0 ? (
-            <div className="text-center py-12 bg-white rounded-2xl border border-zinc-200 p-6">
-              <Building2 className="w-9 h-9 text-zinc-300 mx-auto mb-2" />
-              <h3 className="text-sm font-extrabold text-zinc-900">
+            <div className="text-center py-12 bg-white rounded-2xl border border-slate-200 p-6">
+              <Building2 className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+              <h3 className="text-sm font-extrabold text-slate-900">
                 No contracted hotels match "{searchQuery || selectedDestination}"
               </h3>
-              <p className="text-zinc-500 text-xs mt-1">
-                See suggested alternatives &amp; partner search links above, or reset filters.
+              <p className="text-slate-500 text-xs mt-1">
+                Try clearing filters to explore all Malaysia partner hotels.
               </p>
               <button
                 type="button"
                 onClick={resetAllCustomFilters}
-                className="mt-3 px-4 py-2 bg-zinc-950 text-white rounded-xl text-xs font-bold cursor-pointer"
+                className="mt-3 px-5 py-2.5 bg-slate-950 text-white rounded-full text-xs font-bold cursor-pointer"
               >
                 Show All {hotels.length} Hotels
               </button>
             </div>
           ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-3 sm:gap-4">
-            {filteredHotels.map((ht) => {
-              const img = resolveImage(ht.image, 'hotel');
-              const displayPrice = getB2BRate(ht.price);
-              const origPrice = ht.originalPrice || Math.round(ht.price * 1.3);
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5">
+              {filteredHotels.map((ht) => {
+                const startHotel = getStartingCatalogPriceMyr(ht, 'hotels');
+                const displayPrice = getB2BRate(startHotel);
+                const origPrice = ht.originalPrice || Math.round(startHotel * 1.25);
+                const revStats = computeProductReviewStats(approvedReviews, ht.id);
 
-              return (
-                <div
-                  key={ht.id}
-                  className="bg-white rounded-2xl border border-zinc-200 hover:border-emerald-600/60 transition-colors overflow-hidden flex flex-col lg:flex-row"
-                >
-                  {/* Hotel Photo */}
-                  <div
-                    onClick={() =>
+                return (
+                  <GygCatalogCard
+                    key={ht.id}
+                    id={ht.id}
+                    title={ht.name}
+                    kicker={`${(ht.location || 'Malaysia').toUpperCase()} · ${(ht.cat || 'DIRECT CONTRACT').toUpperCase()}`}
+                    highlightText="Free WiFi · Pool · Breakfast Options"
+                    secondaryLine={ht.timings || 'Check-in 3:00 PM · Verified DMC Allotment'}
+                    badgeText={ht.trending ? 'Top rated' : 'Certified Stay'}
+                    badgeVariant={ht.trending ? 'amber' : 'dark'}
+                    primaryImage={ht.image}
+                    mediaUrls={ht.mediaUrls}
+                    imageMap={imageMap}
+                    fallbackKey="hotel"
+                    priceFormatted={formatCatalogPrice(Number(displayPrice) || 0)}
+                    originalPriceFormatted={
+                      origPrice > displayPrice ? formatCatalogPrice(Number(origPrice)) : undefined
+                    }
+                    priceUnit="per room / night"
+                    reviewAverage={revStats.average}
+                    reviewCount={revStats.count}
+                    isSaved={isWishlisted(ht.id)}
+                    onToggleSave={toggleWishlist}
+                    onOpen={() =>
                       onNavigate('/package', {
                         id: ht.id,
                         originCountry: selectedOriginCountry,
@@ -2212,239 +1789,80 @@ export default function CatalogBrowser({
                         date: customTravelDate
                       })
                     }
-                    className="w-full lg:w-72 shrink-0 cursor-pointer group"
-                  >
-                    <CardPhotoCarousel
-                      primaryImage={ht.image}
-                      mediaUrls={ht.mediaUrls}
-                      imageMap={imageMap}
-                      fallbackKey="hotel"
-                      alt={ht.name}
-                      className="aspect-[16/10] lg:aspect-auto lg:h-full lg:min-h-[210px] bg-zinc-950"
-                      accentColorClass="text-emerald-300"
-                      counterPositionClass="bottom-8 right-2.5"
-                    >
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent pointer-events-none" />
-                      {ht.trending && (
-                        <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 text-zinc-950 text-[10px] font-extrabold">
-                          <Flame className="w-3 h-3 shrink-0" />
-                          Trending
-                        </span>
-                      )}
-                      <div className="absolute top-2.5 right-2.5 bg-zinc-950/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md">
-                        {ht.cat || 'Direct Contract'}
-                      </div>
-                      <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] text-white font-semibold pointer-events-none">
-                        <span className="flex items-center gap-1 truncate">
-                          <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
-                          <span className="truncate">{ht.location || 'Malaysia'}</span>
-                        </span>
-                        <span className="flex items-center gap-1 shrink-0 ml-2 tabular-nums">
-                          <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
-                          <span>{ht.rating || 4.7}</span>
-                        </span>
-                      </div>
-                    </CardPhotoCarousel>
-                  </div>
-
-                  {/* Hotel Details & Room Options */}
-                  <div className="p-3.5 sm:p-5 flex-1 flex flex-col justify-between">
-                    <div>
-                      <div className="text-[11px] font-semibold text-emerald-700 mb-1 truncate">
-                        {ht.contractBadge || 'Direct DMC Allotment'} · {ht.timings || 'Check-in 3:00 PM'}
-                      </div>
-
-                      <h2
-                        onClick={() =>
-                          onNavigate('/package', {
-                            id: ht.id,
-                            originCountry: selectedOriginCountry,
-                            pax: customAdults,
-                            date: customTravelDate
-                          })
-                        }
-                        className="text-sm sm:text-lg font-extrabold text-zinc-950 leading-snug line-clamp-2 cursor-pointer hover:text-emerald-700"
-                      >
-                        {ht.name}
-                      </h2>
-
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[11px] font-medium text-zinc-600">
-                        <span className="flex items-center gap-1">
-                          <Wifi className="w-3 h-3 text-emerald-600" /> Free WiFi
-                        </span>
-                        <span className="flex items-center gap-1">
-                          <Waves className="w-3 h-3 text-blue-600" /> Pool
-                        </span>
-                        <span className="flex items-center gap-1">
-                          <Coffee className="w-3 h-3 text-amber-600" /> Breakfast Option
-                        </span>
-                      </div>
-
-                      {/* Room Categories preview (Desktop only — mobile uses quick modal selector) */}
-                      <div className="hidden sm:block mt-3 p-2.5 bg-zinc-50 border border-zinc-200/70 rounded-xl space-y-1">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
-                          Contracted Room Categories
-                        </span>
-                        {(ht.roomCategories && ht.roomCategories.length > 0 ? ht.roomCategories : [
-                          { name: 'Standard Room', price: ht.price, pax: 2 }
-                        ]).slice(0, 2).map((room, idx) => (
-                          <div key={idx} className="flex items-center justify-between text-xs py-0.5">
-                            <div>
-                              <span className="font-semibold text-zinc-800">{room.name}</span>
-                              <span className="text-[10px] text-zinc-400 ml-2">Max {room.pax || 2} Pax</span>
-                            </div>
-                            <span className="font-bold text-emerald-700 tabular-nums">
-                              {formatCatalogPrice(Number(getB2BRate(room.price)) || 0)} /night
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Mobile Compact Price & Action Row */}
-                    <div className="lg:hidden mt-3 pt-2.5 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2">
-                      <div className="tabular-nums min-w-0">
-                        <span className="text-[10px] text-zinc-400 line-through block leading-none">
-                          {formatCatalogPrice(Number(origPrice) || 0)}
-                        </span>
-                        <div className="text-base font-extrabold text-zinc-950 leading-tight mt-0.5">
-                          {formatCatalogPrice(Number(displayPrice) || 0)}
-                          <span className="text-[10px] font-normal text-zinc-500"> /night</span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onNavigate('/package', {
-                              id: ht.id,
-                              originCountry: selectedOriginCountry,
-                              pax: customAdults,
-                              date: customTravelDate,
-                              tab: 'policies'
-                            })
-                          }
-                          className="px-2.5 py-2 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-zinc-700 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                        >
-                          Policies
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onNavigate('/package', {
-                              id: ht.id,
-                              originCountry: selectedOriginCountry,
-                              pax: customAdults,
-                              date: customTravelDate
-                            })
-                          }
-                          className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] py-2 px-3 rounded-xl flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        >
-                          <span>Availability</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Desktop Pricing & Booking Column */}
-                  <div className="hidden lg:flex p-6 bg-zinc-50 border-l border-zinc-200/80 w-60 shrink-0 flex-col justify-between">
-                    <div className="text-right tabular-nums">
-                      <span className="text-xs text-zinc-400 line-through font-semibold block">
-                        {formatCatalogPrice(Number(origPrice) || 0)}
-                      </span>
-                      <div className="text-2xl font-black text-zinc-950 leading-none mt-0.5">
-                        {formatCatalogPrice(Number(displayPrice) || 0)}
-                      </div>
-                      <span className="text-[11px] text-zinc-500 font-medium block">
-                        per room / night
-                      </span>
-                    </div>
-
-                    <div className="mt-4 space-y-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onNavigate('/package', {
-                            id: ht.id,
-                            originCountry: selectedOriginCountry,
-                            pax: customAdults,
-                            date: customTravelDate
-                          })
-                        }
-                        className="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs py-2.5 px-4 rounded-xl shadow-sm transition-colors flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        <span>Check Room Availability</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onNavigate('/package', {
-                            id: ht.id,
-                            originCountry: selectedOriginCountry,
-                            pax: customAdults,
-                            date: customTravelDate,
-                            tab: 'policies'
-                          })
-                        }
-                        className="w-full bg-white hover:bg-zinc-100 border border-zinc-200 text-zinc-700 font-bold text-xs py-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>Stay Policies &amp; T&amp;C</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                  />
+                );
+              })}
+            </div>
           )}
         </div>
       )}
 
       {/* =====================================================================
-          6. TRANSPORT FLEET VIEW
+          6. TRANSPORT & TRANSFERS VIEW (GetYourGuide Systematic Cards)
       ===================================================================== */}
       {viewType === 'transport' && (
-        <div className="space-y-3 sm:space-y-4">
-          <div className="flex items-center justify-between gap-2 mb-1">
-            <span className="text-xs font-bold text-zinc-600 tabular-nums">
-              {filteredTransport.length} Private Transfers &amp; Chauffeur Routes
-            </span>
-            <span className="text-[11px] font-semibold text-blue-700">
-              Fixed Fares · Flight Tracking
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs sm:text-sm font-bold text-slate-600 tabular-nums">
+              <span className="text-slate-950 font-extrabold">{filteredTransport.length}</span>{' '}
+              {filteredTransport.length === 1 ? 'result' : 'results'}
+            </div>
+            <span className="text-xs font-semibold text-blue-700">
+              Private Chauffeur · Fixed Tolls &amp; Fuel Included
             </span>
           </div>
 
           {filteredTransport.length === 0 ? (
-            <div className="text-center py-12 bg-white rounded-2xl border border-zinc-200 p-6">
-              <Car className="w-9 h-9 text-zinc-300 mx-auto mb-2" />
-              <h3 className="text-sm font-extrabold text-zinc-900">
+            <div className="text-center py-12 bg-white rounded-2xl border border-slate-200 p-6">
+              <Car className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+              <h3 className="text-sm font-extrabold text-slate-900">
                 No transfer routes match "{searchQuery || selectedDestination}"
               </h3>
-              <p className="text-zinc-500 text-xs mt-1">
-                See alternative options above or reset your filters to browse all transfers.
+              <p className="text-slate-500 text-xs mt-1">
+                Reset filters to view all airport and intercity transfer routes.
               </p>
               <button
                 type="button"
                 onClick={resetAllCustomFilters}
-                className="mt-3 px-4 py-2 bg-zinc-950 text-white rounded-xl text-xs font-bold cursor-pointer"
+                className="mt-3 px-5 py-2.5 bg-slate-950 text-white rounded-full text-xs font-bold cursor-pointer"
               >
                 Show All {transport.length} Routes
               </button>
             </div>
           ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-5">
-            {filteredTransport.map(tr => {
-              const img = resolveImage(tr.image, 'transfer');
-              return (
-                <div
-                  key={tr.id}
-                  className="bg-white rounded-2xl border border-zinc-200 hover:border-blue-500/60 transition-colors overflow-hidden flex flex-col justify-between"
-                >
-                  <div
-                    onClick={() =>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5">
+              {filteredTransport.map((tr) => {
+                const startRate = getB2BRate(getStartingCatalogPriceMyr(tr, 'transport'));
+                const revStats = computeProductReviewStats(approvedReviews, tr.id);
+                const trSecondary =
+                  Array.isArray(tr.transferOptions) && tr.transferOptions.length > 0
+                    ? tr.transferOptions
+                        .slice(0, 3)
+                        .map((o) => `${o.name.split('(')[0].trim()} ${formatCatalogPrice(getB2BRate(o.price))}`)
+                        .join(' · ')
+                    : `Sedan ${formatCatalogPrice(getB2BRate(tr.car))} · MPV ${formatCatalogPrice(getB2BRate(tr.mpv))} · Van ${formatCatalogPrice(getB2BRate(tr.van7))}`;
+
+                return (
+                  <GygCatalogCard
+                    key={tr.id}
+                    id={tr.id}
+                    title={tr.name}
+                    kicker="MALAYSIA · PRIVATE CHAUFFEUR TRANSFER"
+                    highlightText="Door-to-door pickup · Flight tracking included"
+                    secondaryLine={trSecondary}
+                    badgeText={tr.trending ? 'Popular Route' : 'Private Vehicle'}
+                    badgeVariant={tr.trending ? 'amber' : 'dark'}
+                    primaryImage={tr.image}
+                    mediaUrls={tr.mediaUrls}
+                    imageMap={imageMap}
+                    fallbackKey="transfer"
+                    priceFormatted={formatCatalogPrice(Number(startRate) || 0)}
+                    priceUnit="per vehicle"
+                    reviewAverage={revStats.average}
+                    reviewCount={revStats.count}
+                    isSaved={isWishlisted(tr.id)}
+                    onToggleSave={toggleWishlist}
+                    onOpen={() =>
                       onNavigate('/package', {
                         id: tr.id,
                         originCountry: selectedOriginCountry,
@@ -2452,76 +1870,10 @@ export default function CatalogBrowser({
                         date: customTravelDate
                       })
                     }
-                    className="group cursor-pointer"
-                  >
-                    <CardPhotoCarousel
-                      primaryImage={tr.image}
-                      mediaUrls={tr.mediaUrls}
-                      imageMap={imageMap}
-                      fallbackKey="transfer"
-                      alt={tr.name}
-                      className="aspect-[16/10] bg-zinc-950"
-                      accentColorClass="text-blue-300"
-                      counterPositionClass="top-2.5 right-2.5"
-                    >
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent p-3.5 flex items-end pointer-events-none">
-                        {tr.trending && (
-                          <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 text-zinc-950 text-[10px] font-extrabold">
-                            <Flame className="w-3 h-3 shrink-0" />
-                            Trending
-                          </span>
-                        )}
-                        <h3 className="font-extrabold text-white text-sm leading-snug">{tr.name}</h3>
-                      </div>
-                    </CardPhotoCarousel>
-
-                    <div className="p-3.5">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-2">
-                        Vehicle Tariffs (Tolls &amp; Fuel Included)
-                      </span>
-                      <div className="grid grid-cols-2 gap-1.5 text-xs tabular-nums">
-                        <div className="bg-zinc-50 p-2 rounded-xl border border-zinc-200/70 flex items-center justify-between">
-                          <span className="text-[10px] font-semibold text-zinc-500">Car 1-3p</span>
-                          <span className="font-extrabold text-zinc-950">{formatCatalogPrice(getB2BRate(tr.car))}</span>
-                        </div>
-                        <div className="bg-zinc-50 p-2 rounded-xl border border-zinc-200/70 flex items-center justify-between">
-                          <span className="text-[10px] font-semibold text-zinc-500">MPV 4-5p</span>
-                          <span className="font-extrabold text-zinc-950">{formatCatalogPrice(getB2BRate(tr.mpv))}</span>
-                        </div>
-                        <div className="bg-zinc-50 p-2 rounded-xl border border-zinc-200/70 flex items-center justify-between">
-                          <span className="text-[10px] font-semibold text-zinc-500">Van 7p</span>
-                          <span className="font-extrabold text-zinc-950">{formatCatalogPrice(getB2BRate(tr.van7))}</span>
-                        </div>
-                        <div className="bg-zinc-50 p-2 rounded-xl border border-zinc-200/70 flex items-center justify-between">
-                          <span className="text-[10px] font-semibold text-zinc-500">Van 13p</span>
-                          <span className="font-extrabold text-zinc-950">{formatCatalogPrice(getB2BRate(tr.van13))}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 pt-2.5 border-t border-zinc-100 flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-emerald-700">Door-to-Door Pickup</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onNavigate('/package', {
-                          id: tr.id,
-                          originCountry: selectedOriginCountry,
-                          pax: customAdults,
-                          date: customTravelDate
-                        })
-                      }
-                      className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2 px-3.5 rounded-xl cursor-pointer flex items-center gap-1 whitespace-nowrap"
-                    >
-                      <span>Book Transfer</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                  />
+                );
+              })}
+            </div>
           )}
         </div>
       )}
@@ -2531,12 +1883,32 @@ export default function CatalogBrowser({
       ===================================================================== */}
       {viewType === 'restaurants' && (
         <div className="space-y-3 sm:space-y-4">
+          {!diningMod.bookable && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-amber-950">
+                <strong>Dining Reservations Desk (Opening Soon for Direct Booking):</strong>{' '}
+                {diningMod.config.comingSoonNote ||
+                  'Select any venue below to submit a priority table or group dining inquiry.'}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDiningInqDone(false);
+                  setDiningInquiryTarget({ kind: 'dining', title: 'Custom Dining & High-Tea Table Request' });
+                }}
+                className="px-4 py-2 rounded-full bg-zinc-950 text-white text-xs font-bold whitespace-nowrap cursor-pointer self-start sm:self-auto"
+              >
+                Request Table Inquiry
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2 mb-1">
             <span className="text-xs font-bold text-zinc-600 tabular-nums">
               {filteredRestaurants.length} Dining &amp; High-Tea Passes
             </span>
             <span className="text-[11px] font-semibold text-rose-700">
-              Instant Table Voucher
+              {diningMod.bookable ? 'Instant Table Voucher' : 'Priority Inquiry Desk'}
             </span>
           </div>
 
@@ -2546,14 +1918,19 @@ export default function CatalogBrowser({
               return (
                 <div
                   key={tk.id}
-                  onClick={() =>
+                  onClick={() => {
+                    if (!diningMod.bookable) {
+                      setDiningInqDone(false);
+                      setDiningInquiryTarget({ kind: 'dining', title: tk.name, location: tk.location });
+                      return;
+                    }
                     onNavigate('/package', {
                       id: tk.id,
                       originCountry: selectedOriginCountry,
                       pax: customAdults,
                       date: customTravelDate
-                    })
-                  }
+                    });
+                  }}
                   className="bg-white rounded-2xl border border-zinc-200 hover:border-rose-500/60 transition-colors overflow-hidden flex flex-col justify-between cursor-pointer group"
                 >
                   <div>
@@ -2594,7 +1971,7 @@ export default function CatalogBrowser({
                       </span>
                     </div>
                     <span className="bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs py-2 px-3.5 rounded-xl inline-flex items-center gap-1 whitespace-nowrap">
-                      <span>Reserve Table</span>
+                      <span>{diningMod.bookable ? 'Reserve Table' : 'Send Inquiry'}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </span>
                   </div>
@@ -2610,12 +1987,32 @@ export default function CatalogBrowser({
       ===================================================================== */}
       {viewType === 'cruises' && (
         <div className="space-y-3 sm:space-y-4">
+          {!diningMod.bookable && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-amber-950">
+                <strong>Cruises &amp; Charters Desk (Opening Soon for Direct Checkout):</strong>{' '}
+                {diningMod.config.comingSoonNote ||
+                  'Request private yacht slots, sunset dinner cruises & seasonal charters below.'}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDiningInqDone(false);
+                  setDiningInquiryTarget({ kind: 'cruise', title: 'Custom Cruise & Yacht Charter Inquiry' });
+                }}
+                className="px-4 py-2 rounded-full bg-zinc-950 text-white text-xs font-bold whitespace-nowrap cursor-pointer self-start sm:self-auto"
+              >
+                Request Charter Quote
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2 mb-1">
             <span className="text-xs font-bold text-zinc-600 tabular-nums">
               {filteredCruises.length} Sunset Cruises &amp; Yacht Charters
             </span>
             <span className="text-[11px] font-semibold text-cyan-700">
-              Langkawi &amp; Marina Charters
+              {diningMod.bookable ? 'Langkawi & Marina Charters' : 'Priority Charter Inquiry'}
             </span>
           </div>
 
@@ -2625,7 +2022,14 @@ export default function CatalogBrowser({
               return (
                 <div
                   key={pkg.id}
-                  onClick={() => onNavigate('/package', { id: pkg.id })}
+                  onClick={() => {
+                    if (!diningMod.bookable) {
+                      setDiningInqDone(false);
+                      setDiningInquiryTarget({ kind: 'cruise', title: pkg.title, location: pkg.destination });
+                      return;
+                    }
+                    onNavigate('/package', { id: pkg.id });
+                  }}
                   className="bg-white rounded-2xl border border-zinc-200 hover:border-cyan-500/60 transition-colors overflow-hidden flex flex-col justify-between cursor-pointer group"
                 >
                   <div>
@@ -2678,7 +2082,7 @@ export default function CatalogBrowser({
                         <span>Quick View</span>
                       </button>
                       <span className="bg-cyan-700 hover:bg-cyan-800 text-white font-bold text-xs py-2 px-3 rounded-xl inline-flex items-center gap-1 whitespace-nowrap">
-                        <span>Book Cruise</span>
+                        <span>{diningMod.bookable ? 'Book Cruise' : 'Inquire'}</span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </span>
                     </div>
@@ -3269,49 +2673,29 @@ export default function CatalogBrowser({
                 </div>
               )}
 
-              {Boolean(activeTicketModal.marketplaceEnabled || activeTicketModal.trending) && (
-                <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-xl flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-zinc-600">Trending on Marketplace:</span>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <a
-                      href={
-                        activeTicketModal.getyourguideUrl ||
-                        `https://www.getyourguide.com/s/?q=${encodeURIComponent(`${activeTicketModal.name} Malaysia`)}`
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1.5 rounded-lg bg-orange-600 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
-                    >
-                      <span>GetYourGuide</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
-                    <a
-                      href={
-                        activeTicketModal.viatorUrl ||
-                        `https://www.viator.com/searchResults/all?text=${encodeURIComponent(`${activeTicketModal.name} Malaysia`)}`
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1.5 rounded-lg bg-emerald-950 text-[#34E0A1] text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
-                    >
-                      <span>Viator</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
-                    <a
-                      href={
-                        activeTicketModal.tripadvisorUrl ||
-                        `https://www.tripadvisor.com/Search?q=${encodeURIComponent(`${activeTicketModal.name} Malaysia`)}`
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 text-[#34E0A1] text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
-                    >
-                      <span>TripAdvisor</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
+              {(() => {
+                const modalOtas = getServiceListedOtas(activeTicketModal);
+                if (modalOtas.length === 0) return null;
+                return (
+                  <div className="p-3 bg-[#F8FAFC] border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#0D1B3E]">Also verified on:</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {SUPPORTED_OTAS.filter((o) => modalOtas.includes(o.id)).map((ota) => (
+                        <a
+                          key={ota.id}
+                          href={getServiceOtaUrl(activeTicketModal, ota.id)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`px-2.5 py-1.5 rounded-lg ${ota.badgeBg} ${ota.badgeText} text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap hover:opacity-90`}
+                        >
+                          <span>{ota.name}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Sticky Safe-Area Footer (Never Clipped by Bottom Bar) */}
@@ -3807,6 +3191,111 @@ export default function CatalogBrowser({
           fallbackUrl={lightboxState.fallbackUrl}
           onClose={() => setLightboxState(null)}
         />
+      )}
+
+      {diningInquiryTarget && (
+        <div
+          className="fixed inset-0 z-[110] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setDiningInquiryTarget(null)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-rose-600">
+                  {diningInquiryTarget.kind === 'cruise'
+                    ? 'Cruise & Yacht Charter Desk'
+                    : 'Dining & High-Tea Inquiry Desk'}
+                </div>
+                <h3 className="text-lg font-extrabold text-[#0D1B3E] mt-0.5">
+                  {diningInquiryTarget.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiningInquiryTarget(null)}
+                className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {diningInqDone ? (
+              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 space-y-2">
+                <div className="font-extrabold text-sm">Inquiry Sent Successfully!</div>
+                <p>
+                  Our Kuala Lumpur hospitality desk will confirm table/charter slot availability and share direct booking rates via email &amp; WhatsApp.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setDiningInquiryTarget(null)}
+                  className="px-4 py-2 rounded-full bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleDiningInquirySubmit} className="space-y-3">
+                <input
+                  required
+                  value={diningInqName}
+                  onChange={(e) => setDiningInqName(e.target.value)}
+                  placeholder="Full Name"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-[#0066FF]"
+                />
+                <input
+                  required
+                  type="email"
+                  value={diningInqEmail}
+                  onChange={(e) => setDiningInqEmail(e.target.value)}
+                  placeholder="Email Address"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-[#0066FF]"
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <input
+                    required
+                    value={diningInqPhone}
+                    onChange={(e) => setDiningInqPhone(e.target.value)}
+                    placeholder="WhatsApp / Mobile"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-[#0066FF]"
+                  />
+                  <input
+                    required
+                    type="date"
+                    value={diningInqDate}
+                    onChange={(e) => setDiningInqDate(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-[#0066FF]"
+                  />
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={diningInqPax}
+                  onChange={(e) => setDiningInqPax(Math.max(1, Number(e.target.value) || 1))}
+                  placeholder="Guests"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums outline-none focus:border-[#0066FF]"
+                />
+                <textarea
+                  rows={2}
+                  value={diningInqNotes}
+                  onChange={(e) => setDiningInqNotes(e.target.value)}
+                  placeholder="Preferred time slot, dietary notes, or celebration setup..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-[#0066FF]"
+                />
+                <button
+                  type="submit"
+                  disabled={diningInqSubmitting}
+                  className="w-full py-3 rounded-full bg-[#0066FF] hover:bg-[#0052CC] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {diningInqSubmitting ? 'Sending Inquiry...' : 'Submit Priority Inquiry'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

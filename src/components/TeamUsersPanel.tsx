@@ -83,6 +83,9 @@ const PORTAL_TAB_OPTIONS: Array<{ id: string; label: string }> = [
   { id: 'hotels', label: 'Hotel Contracts' },
   { id: 'transport', label: 'Transport Routes' },
   { id: 'allotments', label: 'Allotment Slots' },
+  { id: 'reviews', label: 'Customer Reviews' },
+  { id: 'help_center', label: 'Help Center & Support' },
+  { id: 'site_control', label: 'Site Copy, Languages & Loader' },
   ...(FEATURES.B2B_AGENTS_ENABLED ? [{ id: 'agents', label: 'B2B Agents' }] : []),
   { id: 'currency_fx', label: 'Currency & FX Buffer' },
   { id: 'accounts_invoices', label: 'Accounts & Invoices' },
@@ -99,12 +102,14 @@ const ROLE_PRESETS: Record<
   operations: {
     label: 'Operations & Reservations',
     description: FEATURES.B2B_AGENTS_ENABLED
-      ? 'Manage bookings, flight inquiries, allotments, B2B agents, and GlobalTix fulfillment.'
-      : 'Manage bookings, flight inquiries, allotments, and GlobalTix ticket fulfillment.',
+      ? 'Manage bookings, flight inquiries, allotments, support tickets, B2B agents, and GlobalTix fulfillment.'
+      : 'Manage bookings, flight inquiries, allotments, support tickets, and GlobalTix ticket fulfillment.',
     tabs: [
       'reservations',
       'flight_inquiries',
       'allotments',
+      'help_center',
+      'reviews',
       'supplier_api',
       'globaltix_sync_status',
       ...(FEATURES.B2B_AGENTS_ENABLED ? ['agents'] : [])

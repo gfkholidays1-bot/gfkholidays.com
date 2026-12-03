@@ -16,6 +16,7 @@ import {
 } from '../lib/videoStorage';
 import { HOME_SECTIONS, HOME_SECTION_EVENT, scrollToHomeSection } from '../lib/homeSections';
 import { evaluateCatalogSearch } from '../lib/smartSearchEngine';
+import { getStartingCatalogPriceMyr, isCatalogItemLive } from '../lib/catalogOptions';
 import {
   Search,
   MapPin,
@@ -534,29 +535,42 @@ export default function MobileB2CHome({
     return activeCat.keywords.some((kw) => lower.includes(kw));
   };
 
+  const sortNewlyPublishedFirst = <T extends { id?: string; _updatedAt?: any; createdAt?: any; trending?: boolean }>(
+    list: T[]
+  ): T[] =>
+    [...list].sort((a, b) => {
+      const aId = Number(String(a?.id || '').replace(/\D+/g, '')) || 0;
+      const bId = Number(String(b?.id || '').replace(/\D+/g, '')) || 0;
+      const aNew = aId > 1_600_000_000_000 || Boolean(a?._updatedAt || a?.createdAt) ? 1 : 0;
+      const bNew = bId > 1_600_000_000_000 || Boolean(b?._updatedAt || b?.createdAt) ? 1 : 0;
+      if (bNew !== aNew) return bNew - aNew;
+      if (bNew === 1 && aNew === 1 && bId !== aId) return bId - aId;
+      return Number(Boolean(b?.trending)) - Number(Boolean(a?.trending));
+    });
+
   const locPackages = packages.filter(
-    (p) => matchesLocation(p.destination) || matchesLocation(p.title)
+    (p) => isCatalogItemLive(p) && (matchesLocation(p.destination) || matchesLocation(p.title))
   );
   const catPackages = locPackages.filter((p) =>
     matchesQuickCategory(`${p.title} ${p.description} ${p.category} ${(p.tags || []).join(' ')} ${p.destination}`)
   );
-  const filteredPackages = catPackages.length > 0 ? catPackages : locPackages;
+  const filteredPackages = sortNewlyPublishedFirst(catPackages.length > 0 ? catPackages : locPackages);
 
   const locTickets = tickets.filter(
-    (t) => matchesLocation(t.location) || matchesLocation(t.name)
+    (t) => isCatalogItemLive(t) && (matchesLocation(t.location) || matchesLocation(t.name))
   );
   const catTickets = locTickets.filter((t) =>
     matchesQuickCategory(`${t.name} ${t.category || ''} ${t.location || ''} ${t.info || ''}`)
   );
-  const filteredTickets = catTickets.length > 0 ? catTickets : locTickets;
+  const filteredTickets = sortNewlyPublishedFirst(catTickets.length > 0 ? catTickets : locTickets);
 
   const locHotels = hotels.filter(
-    (h) => matchesLocation(h.location) || matchesLocation(h.name)
+    (h) => isCatalogItemLive(h) && (matchesLocation(h.location) || matchesLocation(h.name))
   );
   const catHotels = locHotels.filter((h) =>
     matchesQuickCategory(`${h.name} ${h.cat} ${h.location || ''} ${h.instructions || ''}`)
   );
-  const filteredHotels = catHotels.length > 0 ? catHotels : locHotels;
+  const filteredHotels = sortNewlyPublishedFirst(catHotels.length > 0 ? catHotels : locHotels);
 
   // Fast 1-Click Ticket Booking Dispatcher
   const handleInstantBookTicket = () => {
@@ -1155,7 +1169,7 @@ export default function MobileB2CHome({
                   <div className="tabular-nums min-w-0">
                     <span className="text-[9px] text-zinc-400 block leading-none">From</span>
                     <span className="text-xs font-extrabold text-zinc-950 truncate block">
-                      {formatPrice(Number(ticket.ticketCategories?.[0]?.price ?? ticket.price) || 0)}
+                      {formatPrice(getStartingCatalogPriceMyr(ticket, 'tickets'))}
                     </span>
                   </div>
                   <button
@@ -1243,7 +1257,7 @@ export default function MobileB2CHome({
 
                 <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2 pt-1.5 border-t border-zinc-100">
                   <span className="text-xs font-extrabold text-zinc-950 tabular-nums min-w-0 truncate">
-                    {formatPrice(Number(hotel.roomCategories?.[0]?.price ?? hotel.price) || 0)}
+                    {formatPrice(getStartingCatalogPriceMyr(hotel, 'hotels'))}
                     <span className="text-[10px] font-normal text-zinc-500"> /night</span>
                   </span>
                   <button
@@ -1392,11 +1406,11 @@ export default function MobileB2CHome({
                 <div className="pt-2.5 mt-2.5 border-t border-zinc-100 flex flex-col gap-2">
                   <div className="tabular-nums min-w-0 flex items-baseline justify-between gap-2">
                     <div className="text-sm font-extrabold text-zinc-950 leading-tight truncate">
-                      {formatPrice(Number(pkg.base_price) || 0)}
+                      {formatPrice(getStartingCatalogPriceMyr(pkg, 'packages'))}
                       <span className="text-[10px] font-normal text-zinc-500"> /pax</span>
                     </div>
                     <span className="text-[10px] text-zinc-400 line-through leading-none shrink-0">
-                      {formatPrice(Number(pkg.original_price) || Math.round((Number(pkg.base_price) || 0) * 1.25))}
+                      {formatPrice(Number(pkg.original_price) || Math.round(getStartingCatalogPriceMyr(pkg, 'packages') * 1.25))}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">

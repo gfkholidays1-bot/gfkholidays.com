@@ -8,7 +8,9 @@ import {
   Hotel,
   Package,
   Ticket,
-  TransportRoute
+  TransportRoute,
+  VisaApplication,
+  VisaPackage
 } from '../types';
 import {
   DEFAULT_GLOBAL_SETTINGS,
@@ -20,6 +22,7 @@ import {
   INITIAL_TICKETS,
   INITIAL_TRANSPORT
 } from '../data';
+import { INITIAL_VISAS } from '../lib/serviceModules';
 import { useFirestoreCollection } from './useFirestore';
 
 /**
@@ -31,6 +34,11 @@ export function useStorefrontData() {
   const [transport, setTransport] = useFirestoreCollection<TransportRoute>('transport', INITIAL_TRANSPORT);
   const [hotels, setHotels] = useFirestoreCollection<Hotel>('hotels', INITIAL_HOTELS);
   const [tickets, setTickets] = useFirestoreCollection<Ticket>('tickets', INITIAL_TICKETS);
+  const [visas, setVisas] = useFirestoreCollection<VisaPackage>('visas', INITIAL_VISAS);
+  const [visaApplications, setVisaApplications] = useFirestoreCollection<VisaApplication>(
+    'visa_applications',
+    []
+  );
   const [agents, setAgents] = useFirestoreCollection<Agent>('agents', INITIAL_AGENTS);
   const [bookings, setBookings] = useFirestoreCollection<Booking>('bookings', INITIAL_BOOKINGS);
   const [allotments, setAllotments] = useFirestoreCollection<Allotment>('allotments', INITIAL_ALLOTMENTS);
@@ -54,6 +62,10 @@ export function useStorefrontData() {
     setHotels,
     tickets,
     setTickets,
+    visas,
+    setVisas,
+    visaApplications,
+    setVisaApplications,
     agents,
     setAgents,
     bookings,

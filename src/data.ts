@@ -12,6 +12,7 @@ import {
   PartnerLogoItem,
   AvailableFlight,
   PackagePoster,
+  DestinationSpotlight,
   GlobalSettings
 } from './types';
 import { DEFAULT_EMAIL_HIERARCHY_MAP, DEFAULT_EMAIL_TEMPLATES } from './lib/mailRouting';
@@ -1583,6 +1584,63 @@ export const DEFAULT_PACKAGE_POSTERS: PackagePoster[] = [
   }
 ];
 
+export const DEFAULT_DESTINATION_SPOTLIGHTS: DestinationSpotlight[] = [
+  {
+    id: 'dest-kl',
+    name: 'Kuala Lumpur',
+    region: 'MALAYSIA · CITY & SKYLINE',
+    imageUrl: 'https://images.unsplash.com/photo-1596422846543-75c6fc1f4767?auto=format&fit=crop&w=900&q=80',
+    startingPriceRm: 195,
+    filterDestination: 'Kuala Lumpur',
+    enabled: true
+  },
+  {
+    id: 'dest-lgk',
+    name: 'Langkawi',
+    region: 'KEDAH · TROPICAL ISLAND',
+    imageUrl: 'https://images.unsplash.com/photo-1544735716-392fe2489ffa?auto=format&fit=crop&w=900&q=80',
+    startingPriceRm: 590,
+    filterDestination: 'Langkawi',
+    enabled: true
+  },
+  {
+    id: 'dest-pen',
+    name: 'Penang',
+    region: 'GEORGE TOWN · HERITAGE',
+    imageUrl: 'https://images.unsplash.com/photo-1565967511849-76a60a516170?auto=format&fit=crop&w=900&q=80',
+    startingPriceRm: 340,
+    filterDestination: 'Penang',
+    enabled: true
+  },
+  {
+    id: 'dest-sbh',
+    name: 'Sabah Borneo',
+    region: 'KOTA KINABALU · WILDLIFE',
+    imageUrl: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=900&q=80',
+    startingPriceRm: 890,
+    filterDestination: 'Sabah',
+    enabled: true
+  },
+  {
+    id: 'dest-gtg',
+    name: 'Genting Highlands',
+    region: 'PAHANG · COOL HIGHLANDS',
+    imageUrl: 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=900&q=80',
+    startingPriceRm: 260,
+    filterDestination: 'Genting',
+    enabled: true
+  },
+  {
+    id: 'dest-mlk',
+    name: 'Melaka',
+    region: 'UNESCO · RIVERFRONT',
+    imageUrl: 'https://images.unsplash.com/photo-1528181304800-259b08848526?auto=format&fit=crop&w=900&q=80',
+    startingPriceRm: 220,
+    filterDestination: 'Melaka',
+    enabled: true
+  }
+];
+
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   id: 'global',
   logoUrl: '/gfk-custom-logo.webp',
@@ -1728,6 +1786,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
     showBankDetails: true,
     showPaymentLink: true,
     showPaidStamp: true
-  }
+  },
+  destinationSpotlights: DEFAULT_DESTINATION_SPOTLIGHTS
 };
 

@@ -29,6 +29,8 @@ const CHECKOUT_EXACT_OR_PREFIX_PATHS = [
   '/create-stripe-checkout',
   '/verify-stripe-session',
   '/stripe-cancel-release',
+  '/payments/create-intent',
+  '/payments/confirm-intent',
   '/holds/acquire',
   '/holds/verify',
   '/holds/complete',

@@ -351,46 +351,111 @@ export function computeAuthoritativeTripPricing(
   if (category === 'tickets') {
     const categories = Array.isArray(item.ticketCategories) ? item.ticketCategories : [];
     const matchedOpt = cleanOption
-      ? categories.find((c: any) => String(c?.name || '').trim().toLowerCase() === cleanOption)
+      ? categories.find((c: any) => String(c?.name || '').trim().toLowerCase() === cleanOption) ||
+        categories.find((c: any) => cleanOption.includes(String(c?.name || '').trim().toLowerCase()))
       : categories[0];
-    const adultUnit = Math.max(1, Number(matchedOpt?.price ?? item.price) || 1);
+    const positiveCatPrices = categories.map((c: any) => Number(c?.price) || 0).filter((n: number) => n > 0);
+    const fallbackAdult =
+      Number(item.price) > 0
+        ? Number(item.price)
+        : positiveCatPrices.length > 0
+        ? Math.min(...positiveCatPrices)
+        : 1;
+    const adultUnit = Math.max(1, Number(matchedOpt?.price ?? fallbackAdult) || 1);
     const childUnit =
-      matchedOpt?.childPrice !== undefined && Number(matchedOpt.childPrice) > 0
+      matchedOpt?.childPrice !== undefined && Number(matchedOpt.childPrice) >= 0
         ? Number(matchedOpt.childPrice)
+        : item.childPrice !== undefined && Number(item.childPrice) >= 0
+        ? Number(item.childPrice)
         : Math.round(adultUnit * 0.75);
     baseAmountMyr = Math.round(adults * adultUnit + children * childUnit);
   } else if (category === 'hotels') {
     const roomsList = Array.isArray(item.roomCategories) ? item.roomCategories : [];
     const matchedRoom = cleanOption
-      ? roomsList.find((r: any) => String(r?.name || '').trim().toLowerCase() === cleanOption)
+      ? roomsList.find((r: any) => String(r?.name || '').trim().toLowerCase() === cleanOption) ||
+        roomsList.find((r: any) => cleanOption.startsWith(String(r?.name || '').trim().toLowerCase()))
       : roomsList[0];
-    const nightlyRate = Math.max(1, Number(matchedRoom?.price ?? item.price) || 1);
-    baseAmountMyr = Math.round(nightlyRate * Math.max(1, nights) * rooms);
+    const positiveRoomPrices = roomsList.map((r: any) => Number(r?.price) || 0).filter((n: number) => n > 0);
+    const fallbackRate =
+      Number(item.price) > 0
+        ? Number(item.price)
+        : positiveRoomPrices.length > 0
+        ? Math.min(...positiveRoomPrices)
+        : 1;
+    const nightlyRate = Math.max(1, Number(matchedRoom?.price ?? fallbackRate) || 1);
+    const childSupp =
+      matchedRoom?.childPrice !== undefined && Number(matchedRoom.childPrice) > 0
+        ? Number(matchedRoom.childPrice)
+        : 0;
+    baseAmountMyr = Math.round(
+      nightlyRate * Math.max(1, nights) * rooms +
+        (childSupp > 0 ? childSupp * children * Math.max(1, nights) : 0)
+    );
   } else if (category === 'transport') {
-    const vehiclePrices: Record<string, number> = {
-      car: Number(item.car) || 0,
-      sedan: Number(item.car) || 0,
-      mpv: Number(item.mpv) || 0,
-      van: Number(item.van) || 0,
-      bus: Number(item.bus) || 0,
-      coach: Number(item.bus) || 0
-    };
-    let unitVehicle = Number(item.car) || Number(item.mpv) || Number(item.van) || 100;
-    for (const [key, price] of Object.entries(vehiclePrices)) {
-      if (price > 0 && cleanOption.includes(key)) {
-        unitVehicle = price;
-        break;
+    const trOptions = Array.isArray(item.transferOptions) ? item.transferOptions : [];
+    const matchedTrOpt =
+      trOptions.length > 0
+        ? (cleanOption
+            ? trOptions.find((o: any) => String(o?.name || '').trim().toLowerCase() === cleanOption) ||
+              trOptions.find((o: any) => cleanOption.includes(String(o?.name || '').trim().toLowerCase()))
+            : undefined) || trOptions[0]
+        : undefined;
+    if (matchedTrOpt && Number(matchedTrOpt.price) > 0) {
+      const adultUnit = Math.max(1, Number(matchedTrOpt.price) || 1);
+      const childUnit =
+        matchedTrOpt.childPrice !== undefined && Number(matchedTrOpt.childPrice) > 0
+          ? Number(matchedTrOpt.childPrice)
+          : 0;
+      baseAmountMyr =
+        childUnit > 0
+          ? Math.round(adults * adultUnit + children * childUnit)
+          : Math.round(adultUnit);
+    } else {
+      const vehiclePrices: Record<string, number> = {
+        car: Number(item.car) || 0,
+        sedan: Number(item.car) || 0,
+        mpv: Number(item.mpv) || 0,
+        van7: Number(item.van7) || 0,
+        van13: Number(item.van13) || 0,
+        van: Number(item.van7) || Number(item.van13) || Number(item.van) || 0,
+        bus: Number(item.bus) || 0,
+        coach: Number(item.bus) || 0
+      };
+      let unitVehicle =
+        Number(item.car) || Number(item.mpv) || Number(item.van7) || Number(item.van13) || Number(item.van) || 100;
+      for (const [key, price] of Object.entries(vehiclePrices)) {
+        if (price > 0 && cleanOption.includes(key)) {
+          unitVehicle = price;
+          break;
+        }
       }
+      baseAmountMyr = Math.round(unitVehicle);
     }
-    baseAmountMyr = Math.round(unitVehicle);
   } else {
     // Packages
-    const options = Array.isArray(item.options) ? item.options : [];
+    const options = Array.isArray(item.packageOptions) && item.packageOptions.length > 0
+      ? item.packageOptions
+      : Array.isArray(item.options)
+      ? item.options
+      : [];
     const matchedOpt = cleanOption
-      ? options.find((o: any) => String(o?.name || '').trim().toLowerCase() === cleanOption)
-      : undefined;
-    const adultUnit = Math.max(1, Number(matchedOpt?.price ?? item.base_price ?? item.price) || 1);
-    const childUnit = Math.round(adultUnit * 0.75);
+      ? options.find((o: any) => String(o?.name || '').trim().toLowerCase() === cleanOption) ||
+        options.find((o: any) => cleanOption.includes(String(o?.name || '').trim().toLowerCase()))
+      : options[0];
+    const positivePkgPrices = options.map((o: any) => Number(o?.price) || 0).filter((n: number) => n > 0);
+    const fallbackAdult =
+      Number(item.base_price ?? item.price) > 0
+        ? Number(item.base_price ?? item.price)
+        : positivePkgPrices.length > 0
+        ? Math.min(...positivePkgPrices)
+        : 1;
+    const adultUnit = Math.max(1, Number(matchedOpt?.price ?? fallbackAdult) || 1);
+    const childUnit =
+      matchedOpt?.childPrice !== undefined && Number(matchedOpt.childPrice) >= 0
+        ? Number(matchedOpt.childPrice)
+        : item.childPrice !== undefined && Number(item.childPrice) >= 0
+        ? Number(item.childPrice)
+        : Math.round(adultUnit * 0.75);
     baseAmountMyr = Math.round(adults * adultUnit + children * childUnit);
   }
 

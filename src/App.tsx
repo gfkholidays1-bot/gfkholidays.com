@@ -1,31 +1,58 @@
-import { useState, useEffect, FormEvent, lazy, Suspense } from 'react';
-import { Agent, Booking, FlightInquiry } from './types';
+import { useState, useEffect, useMemo, FormEvent, lazy, Suspense, type ComponentType } from 'react';
+import { Agent, Booking, FlightInquiry, VisaApplication } from './types';
 import { IMAGE_MAP } from './data';
 import { useBrowserGeolocationCurrency } from './hooks/useBrowserGeolocationCurrency';
 import { useStorefrontData } from './hooks/useStorefrontData';
 import Header from './components/Header';
 import Footer from './components/Footer';
 import MalaysiaHome from './components/MalaysiaHome';
+import VisaHubSection from './components/VisaHubSection';
 import type { StripeCheckoutMeta } from './components/CheckoutAndSuccess';
+import { CheckoutForm, BookingSuccess } from './components/CheckoutAndSuccess';
 import { FEATURES } from './config/features';
 import MobileBottomNav from './components/MobileBottomNav';
 import type { UnlockedBookingPaymentPayload } from './components/TripVoucherCenter';
 
-const AuthModal = lazy(() => import('./components/AuthModal'));
-const CatalogBrowser = lazy(() => import('./components/CatalogBrowser'));
-const ProductDetail = lazy(() => import('./components/ProductDetail'));
-const CheckoutForm = lazy(() =>
-  import('./components/CheckoutAndSuccess').then((m) => ({ default: m.CheckoutForm }))
+function lazyWithRetry<T extends ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastError = err;
+        await new Promise((resolve) => setTimeout(resolve, 350 * (attempt + 1)));
+      }
+    }
+    if (typeof window !== 'undefined') {
+      const key = 'gfk_chunk_reload_at';
+      const lastReload = Number(window.sessionStorage.getItem(key) || '0');
+      if (Date.now() - lastReload > 15_000) {
+        window.sessionStorage.setItem(key, String(Date.now()));
+        window.location.reload();
+        return new Promise<{ default: T }>(() => {});
+      }
+    }
+    throw lastError;
+  });
+}
+
+const AuthModal = lazyWithRetry(() => import('./components/AuthModal'));
+const CatalogBrowser = lazyWithRetry(() => import('./components/CatalogBrowser'));
+const ProductDetail = lazyWithRetry(() => import('./components/ProductDetail'));
+const AgentPortal = lazyWithRetry(() => import('./components/AgentPortal'));
+const AdminPortal = lazyWithRetry(() => import('./components/AdminPortal'));
+const AdminAuthGate = lazyWithRetry(() => import('./components/AdminAuthGate'));
+const MarketplaceBookingSection = lazyWithRetry(
+  () => import('./components/MarketplaceBookingSection')
 );
-const BookingSuccess = lazy(() =>
-  import('./components/CheckoutAndSuccess').then((m) => ({ default: m.BookingSuccess }))
-);
-const AgentPortal = lazy(() => import('./components/AgentPortal'));
-const AdminPortal = lazy(() => import('./components/AdminPortal'));
-const AdminAuthGate = lazy(() => import('./components/AdminAuthGate'));
-const MarketplaceBookingSection = lazy(() => import('./components/MarketplaceBookingSection'));
-const TripVoucherCenter = lazy(() => import('./components/TripVoucherCenter'));
-const TermsAndPoliciesPage = lazy(() => import('./components/TermsAndPoliciesPage'));
+const TripVoucherCenter = lazyWithRetry(() => import('./components/TripVoucherCenter'));
+const TermsAndPoliciesPage = lazyWithRetry(() => import('./components/TermsAndPoliciesPage'));
+const HelpCenterPage = lazyWithRetry(() => import('./components/HelpCenterPage'));
+import GfkBrandLoader from './components/GfkBrandLoader';
+import { clearCustomerSession, useCustomerSession } from './lib/customerSession';
 import {
   syncFxConfig,
   formatCurrencyValue,
@@ -52,6 +79,7 @@ import {
 } from './lib/mailRouting';
 import { formatMyr, generateInvoicePdfBase64, resolveInvoiceModel } from './lib/invoicePdf';
 import { getMergedSupplierConfig } from './lib/supplierPricing';
+import { isCatalogItemLive } from './lib/catalogOptions';
 import { clearAdminToken, getAdminAuthHeaders, hasActiveAdminToken } from './lib/adminSession';
 import { apiFetch, clearCsrfToken, ensureCsrfToken, getCsrfHeaders } from './lib/csrf';
 import {
@@ -72,8 +100,10 @@ const PUBLIC_SEO_PATHS = new Set([
   '/flights',
   '/cruises',
   '/restaurants',
+  '/visa',
   '/marketplaces',
   '/terms',
+  '/help',
   '/package',
   '/my-bookings'
 ]);
@@ -92,6 +122,10 @@ export default function App() {
     setHotels,
     tickets,
     setTickets,
+    visas,
+    setVisas,
+    visaApplications,
+    setVisaApplications,
     agents,
     setAgents,
     bookings,
@@ -104,6 +138,11 @@ export default function App() {
     setSettings,
     globalSettings
   } = useStorefrontData();
+
+  const livePackages = useMemo(() => packages.filter(isCatalogItemLive), [packages]);
+  const liveTickets = useMemo(() => tickets.filter(isCatalogItemLive), [tickets]);
+  const liveHotels = useMemo(() => hotels.filter(isCatalogItemLive), [hotels]);
+  const liveTransport = useMemo(() => transport.filter(isCatalogItemLive), [transport]);
 
   // Track current region/currency for localized SEO & JSON-LD
   const { currency, geoInfo } = useCurrencyRate();
@@ -146,6 +185,10 @@ export default function App() {
       const bookingId = search.get('booking_id');
       if (bookingId) return { bookingId };
     }
+    if (window.location.pathname === '/help') {
+      const bookingRef = search.get('ref') || search.get('bookingRef') || search.get('booking_id');
+      if (bookingRef) return { bookingRef };
+    }
     return {};
   });
   const [navHistory, setNavHistory] = useState<Array<{ path: string; params?: any }>>([]);
@@ -154,6 +197,13 @@ export default function App() {
   const [userRole, setUserRole] = useState<'guest' | 'customer' | 'agent' | 'admin'>('guest');
   const [adminAuthenticated, setAdminAuthenticated] = useState<boolean>(() => hasActiveAdminToken());
   const [currentAgent, setCurrentAgent] = useState<Agent | null>(null);
+  const customerSession = useCustomerSession();
+
+  useEffect(() => {
+    if (customerSession && userRole === 'guest') {
+      setUserRole('customer');
+    }
+  }, [customerSession, userRole]);
 
   // 4. Custom Inline Toast Alert
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -243,6 +293,10 @@ export default function App() {
           const bookingId = searchParams.get('booking_id');
           const autoOpenStripe = searchParams.get('pay_stripe') === '1';
           setRouteParams(bookingId ? { bookingId, autoOpenStripe } : { autoOpenStripe });
+        } else if (pathname === '/help') {
+          const bookingRef =
+            searchParams.get('ref') || searchParams.get('bookingRef') || searchParams.get('booking_id');
+          setRouteParams(bookingRef ? { bookingRef } : {});
         }
       }
     };
@@ -638,10 +692,14 @@ export default function App() {
         return 'Back to Dining & Cruises';
       case '/cruises':
         return 'Back to Cruises';
+      case '/visa':
+        return 'Back to Visa Services';
       case '/marketplaces':
         return 'Back to Marketplace Bookings';
       case '/terms':
         return 'Back to Terms & Policies';
+      case '/help':
+        return 'Back to Help Center';
       case '/package':
         return 'Back to Package Details';
       case '/my-bookings':
@@ -681,6 +739,9 @@ export default function App() {
       setUserRole('guest');
       setCurrentAgent(null);
       return;
+    }
+    if (role === 'guest') {
+      void clearCustomerSession();
     }
     setUserRole(role);
     if (role === 'guest' || role === 'customer') {
@@ -779,14 +840,19 @@ export default function App() {
   };
 
   const getNormalizedItem = (id: string, category?: string) => {
-    if (category) {
-      switch (category) {
-        case 'packages': return packages.find(p => p.id === id);
-        case 'transport': return transport.find(t => t.id === id);
-        case 'hotels': return hotels.find(h => h.id === id);
-        case 'tickets': return tickets.find(t => t.id === id);
-        default: return null;
-      }
+    const norm = String(category || '').trim().toLowerCase();
+    if (norm === 'package' || norm === 'packages') {
+      const m = packages.find((p) => p.id === id);
+      if (m) return m;
+    } else if (norm === 'transport' || norm === 'transfer' || norm === 'transfers') {
+      const m = transport.find((t) => t.id === id);
+      if (m) return m;
+    } else if (norm === 'hotel' || norm === 'hotels') {
+      const m = hotels.find((h) => h.id === id);
+      if (m) return m;
+    } else if (norm === 'ticket' || norm === 'tickets' || norm === 'attraction' || norm === 'attractions') {
+      const m = tickets.find((t) => t.id === id);
+      if (m) return m;
     }
     return (
       packages.find(p => p.id === id) ||
@@ -794,6 +860,52 @@ export default function App() {
       hotels.find(h => h.id === id) ||
       tickets.find(t => t.id === id)
     );
+  };
+
+  const handleSubmitVisaApplication = async (
+    payload: Omit<VisaApplication, 'id' | 'status' | 'createdAt'>
+  ): Promise<VisaApplication | null> => {
+    const newApp: VisaApplication = {
+      ...payload,
+      id: `VISA-${Math.floor(100000 + Math.random() * 900000)}`,
+      status: 'NEW',
+      createdAt: new Date().toISOString().split('T')[0]
+    };
+
+    try {
+      await setVisaApplications([...visaApplications, newApp]);
+    } catch (err) {
+      console.error('Failed to persist visa application:', err);
+    }
+
+    try {
+      const bookingDeskEmail = globalSettings?.bookingEmail || 'booking@gfkholidays.com';
+      const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
+      await dispatchTransactionalEmail(
+        {
+          to: bookingDeskEmail,
+          replyTo: payload.applicantEmail,
+          categoryKey: 'packages',
+          categoryLabel: 'Visa Services Desk',
+          bookingId: newApp.id,
+          subject: `[VISA ${payload.mode === 'direct_apply' ? 'APPLICATION' : 'INQUIRY'} ${newApp.id}] ${payload.visaTitle}`,
+          html: `<div style="font-family:sans-serif;max-width:580px;padding:20px;border:1px solid #e2e8f0;border-radius:12px;font-size:13px;color:#0f172a;">
+            <h2 style="margin-top:0;color:#0f766e;">New Visa ${payload.mode === 'direct_apply' ? 'Application' : 'Inquiry'} (${newApp.id})</h2>
+            <p><strong>Service:</strong> ${payload.visaTitle}</p>
+            <p><strong>Applicant:</strong> ${payload.applicantName} (${payload.nationality})</p>
+            <p><strong>Contact:</strong> ${payload.applicantEmail} · ${payload.applicantPhone}</p>
+            <p><strong>Destination:</strong> ${payload.country} · <strong>Travel Date:</strong> ${payload.travelDate} · <strong>Applicants:</strong> ${payload.applicantsCount}</p>
+            ${payload.notes ? `<p><strong>Notes:</strong> ${payload.notes}</p>` : ''}
+          </div>`
+        },
+        token
+      );
+    } catch {
+      // Non-fatal mail failure
+    }
+
+    showToast(`Visa request ${newApp.id} submitted to our Kuala Lumpur Visa Desk.`);
+    return newApp;
   };
 
   const handleCreateFlightInquiry = async (
@@ -955,7 +1067,8 @@ export default function App() {
       }
     }
 
-    const voucherCode = 'GFK' + Math.floor(100000 + Math.random() * 900000);
+    const voucherCode =
+      stripeMeta?.verifiedBookingId || 'GFK' + Math.floor(100000 + Math.random() * 900000);
     const allowPackageDeposit = isCompletePackageProduct(productItem);
     const breakdown = stripeMeta?.pricingBreakdown || routeParams.pricingBreakdown;
     const checkoutTotal = breakdown?.grandTotalMyr ?? routeParams.total;
@@ -1014,8 +1127,11 @@ export default function App() {
         (!isSupplierTicket && requiresAvailabilityCheckFirst(productItem))
     );
     const isInstantTicket = !isAvailabilityInquiry && (isSupplierTicket || isInstantVoucherProduct(productItem));
-    const isInstantPaid = !isAvailabilityInquiry && paymentMethod === 'credit';
-    const issueInstantVoucherNow = isInstantPaid && (isInstantTicket || hasGuaranteedAllotment);
+    const isPreVerifiedCardPaid = Boolean(
+      !isAvailabilityInquiry && paymentMethod === 'stripe' && stripeMeta?.preVerifiedPaymentIntentId
+    );
+    const isInstantPaid = !isAvailabilityInquiry && (paymentMethod === 'credit' || isPreVerifiedCardPaid);
+    const issueInstantVoucherNow = isInstantPaid && (isInstantTicket || hasGuaranteedAllotment || isPreVerifiedCardPaid);
     const nowIso = new Date().toISOString();
     const waitDays = Number(globalSettings.stripePayoutWaitDays) || 30;
     const travelDateStr = routeParams.date || nowIso.split('T')[0];
@@ -1032,6 +1148,10 @@ export default function App() {
 
     const paymentStatus: Booking['paymentStatus'] = isAvailabilityInquiry
       ? 'UNPAID'
+      : isPreVerifiedCardPaid
+      ? paymentPlan === 'deposit_30'
+        ? 'PARTIAL_DEPOSIT'
+        : 'PAID'
       : paymentMethod === 'credit'
       ? paymentPlan === 'deposit_30'
         ? 'PARTIAL_DEPOSIT'
@@ -1076,11 +1196,18 @@ export default function App() {
       balanceDueMyr: balanceDueMyr,
       arrangementNote: stripeMeta?.arrangementNote,
       operationsStatus: operationsStatus,
-      instantVoucherIssued: issueInstantVoucherNow && isInstantTicket,
+      instantVoucherIssued: issueInstantVoucherNow && (isInstantTicket || isPreVerifiedCardPaid),
       voucherValidUntil: isInstantTicket
         ? computeVoucherValidUntil(productItem, travelDateStr, nowIso)
         : undefined,
       allowResale: Boolean(productItem?.allowResale),
+      stripePaymentIntentId: stripeMeta?.preVerifiedPaymentIntentId || undefined,
+      paymentMode: stripeMeta?.paymentMode || undefined,
+      paymentVerifiedBy: isPreVerifiedCardPaid
+        ? 'stripe_api'
+        : paymentMethod === 'credit'
+        ? 'agent_credit'
+        : undefined,
       stripeSettlementEta:
         !isAvailabilityInquiry && paymentMethod === 'stripe'
           ? computeStripeSettlementEta(nowIso, waitDays)
@@ -1130,7 +1257,7 @@ export default function App() {
     };
 
     let stripeRedirectUrl: string | null = null;
-    if (!isAvailabilityInquiry && paymentMethod === 'stripe') {
+    if (!isAvailabilityInquiry && paymentMethod === 'stripe' && !isPreVerifiedCardPaid) {
       const payableMyrNow = paymentPlan === 'deposit_30' ? depositAmountMyr : checkoutTotal;
       try {
         await ensureCsrfToken();
@@ -1424,6 +1551,123 @@ export default function App() {
     let stripeRedirectUrl: string | null = null;
     let nextStripeSessionId = targetBooking.stripeSessionId;
 
+    // Embedded white-label card payment already verified server-side via PaymentIntent!
+    if (payload.paymentMethod === 'stripe' && payload.verifiedPaymentIntentId) {
+      const nowIso = new Date().toISOString();
+      const nextPaymentStatus: Booking['paymentStatus'] =
+        effectivePlan === 'deposit_30' ? 'PARTIAL_DEPOSIT' : 'PAID';
+      const prevBreakdown = targetBooking.pricingBreakdown;
+      const updatedBreakdown = prevBreakdown
+        ? {
+            ...prevBreakdown,
+            grandTotalMyr: totalMyr,
+            payableNowMyr: depositAmountMyr,
+            balanceDueMyr,
+            depositPercent: effectivePlan === 'deposit_30' ? 30 : 100
+          }
+        : undefined;
+
+      const settledBookingBase: Booking = {
+        ...targetBooking,
+        total: totalMyr,
+        pricingBreakdown: updatedBreakdown,
+        paymentMethod: 'stripe',
+        paymentPlan: effectivePlan,
+        paymentStatus: nextPaymentStatus,
+        status: 'CONFIRMED',
+        operationsStatus: 'VOUCHER_ISSUED',
+        paymentVerifiedBy: 'stripe_api',
+        stripePaymentIntentId: payload.verifiedPaymentIntentId,
+        paymentMode: payload.paymentMode,
+        currency: payload.currency || 'MYR',
+        xeRate: payload.xeRate || 1,
+        chargedAmount: payload.chargedAmount || depositAmountMyr,
+        chargedAmountInr: payload.chargedAmountInr,
+        depositPercent: effectivePlan === 'deposit_30' ? 30 : 100,
+        depositAmountMyr,
+        balanceDueMyr,
+        paidAt: nowIso,
+        confirmedAt: targetBooking.confirmedAt || nowIso,
+        voucherIssuedAt: nowIso,
+        instantVoucherIssued: true,
+        invoiceSentAt: targetBooking.invoiceSentAt || nowIso,
+        invoicePdfSentAt: nowIso
+      };
+
+      const isSupplierItem = Boolean(
+        productItem?.supplierProvider && productItem?.supplierProductId
+      );
+      const settledBooking = isSupplierItem
+        ? await fulfillSupplierBookingIfApplicable(settledBookingBase, productItem)
+        : settledBookingBase;
+
+      setBookings((prev) =>
+        prev.map((b) => (b.id === targetBooking.id ? settledBooking : b))
+      );
+      saveRecentBookingId(targetBooking.id);
+
+      // Dispatch official PAID & SETTLED PDF invoice & confirmation email
+      try {
+        const token = globalSettings?.bookingEmailToken || globalSettings?.accountsEmailToken;
+        const dispatch = resolveBookingMailDispatch(
+          productItem || { id: targetBooking.pkgId },
+          globalSettings
+        );
+        const invModelAfter = resolveInvoiceModel(settledBooking, productItem, globalSettings);
+        const rawLogo = resolveActiveBrandLogo(
+          globalSettings?.invoiceLogoUrl,
+          globalSettings?.logoUrl
+        );
+        const pdfPayload = await generateInvoicePdfBase64(settledBooking, productItem, {
+          ...globalSettings,
+          invoiceLogoUrl: rawLogo
+        }).catch(() => null);
+
+        if (settledBooking.email) {
+          await dispatchTransactionalEmail(
+            {
+              to: settledBooking.email,
+              cc: [dispatch.primaryRecipient, ...dispatch.ccRecipients].filter(Boolean),
+              replyTo: dispatch.primaryRecipient,
+              categoryKey: dispatch.categoryKey,
+              categoryLabel: dispatch.rule.label,
+              bookingId: settledBooking.id,
+              subject: `Booking Confirmed & Paid Invoice #${invModelAfter.invoiceNumber} — ${
+                productItem?.title || productItem?.name || settledBooking.pkgId
+              }`,
+              html: `<div style="font-family:sans-serif;max-width:560px;padding:20px;border:1px solid #e2e8f0;border-radius:10px;font-size:13px;color:#0f172a;">
+                <h2 style="margin:0 0 10px;font-size:17px;color:#047857;">Booking Confirmed — Invoice Paid &amp; Settled</h2>
+                <p>Dear ${settledBooking.client},</p>
+                <p>Thank you! Your online card payment of <strong>${formatMyr(depositAmountMyr)}</strong> has been verified. Your official PAID &amp; SETTLED PDF Invoice (#${invModelAfter.invoiceNumber}) is attached.</p>
+                <p><strong>Booking Ref:</strong> ${settledBooking.id}<br/><strong>Travel Date:</strong> ${settledBooking.date}</p>
+                <p style="margin-top:14px;color:#475569;">Access your Official E-Voucher anytime inside <strong>My Bookings</strong> on GFK Holidays.</p>
+              </div>`,
+              attachments: pdfPayload?.base64
+                ? [
+                    {
+                      filename: pdfPayload.filename || `GFK-Invoice-${invModelAfter.invoiceNumber}.pdf`,
+                      contentBase64: pdfPayload.base64,
+                      contentType: 'application/pdf'
+                    }
+                  ]
+                : undefined
+            },
+            token
+          );
+        }
+      } catch (mailErr) {
+        console.warn('Paid unlocked booking invoice email warning:', mailErr);
+      }
+
+      showToast(
+        effectivePlan === 'deposit_30'
+          ? `30% deposit verified! Booking #${targetBooking.id} confirmed.`
+          : `Payment verified! Booking #${targetBooking.id} is Paid & Settled.`
+      );
+      handleNavigate('/booking-success', { booking: settledBooking, product: productItem });
+      return;
+    }
+
     if (payload.paymentMethod === 'stripe') {
       try {
         await ensureCsrfToken();
@@ -1579,12 +1823,7 @@ export default function App() {
 
   // If browser navigated to /admin, require verified Admin authentication before rendering AdminPortal
   const routeLoadingFallback = (
-    <div className="min-h-[50vh] flex items-center justify-center p-8 bg-white">
-      <div className="flex flex-col items-center gap-3 text-zinc-500">
-        <div className="w-8 h-8 rounded-full border-2 border-zinc-200 border-t-emerald-700 animate-spin" />
-        <span className="text-xs font-bold tracking-wide">Loading...</span>
-      </div>
-    </div>
+    <GfkBrandLoader settings={globalSettings} variant="fullscreen" />
   );
 
   if (currentPath === '/admin') {
@@ -1634,6 +1873,10 @@ export default function App() {
               allotments={allotments}
               setAllotments={setAllotments}
               onUpdateAllotments={setAllotments}
+              visas={visas}
+              setVisas={setVisas}
+              visaApplications={visaApplications}
+              setVisaApplications={setVisaApplications}
               flightInquiries={flightInquiries}
               setFlightInquiries={setFlightInquiries}
               onUpdateFlightInquiries={setFlightInquiries}
@@ -1667,6 +1910,8 @@ export default function App() {
       <Header
         userRole={userRole}
         currentUser={currentAgent}
+        globalSettings={globalSettings}
+        currentPath={currentPath}
         onNavigate={handleNavigate}
         onLoginAs={handleRoleLogin}
         onRequestLogin={setAuthModalRole}
@@ -1693,17 +1938,32 @@ export default function App() {
         {/* Path: HOME — Flagship Malaysia B2C Experience & Activities Hub */}
         {currentPath === '/' && (
           <MalaysiaHome
-            packages={packages}
-            tickets={tickets}
-            hotels={hotels}
-            transport={transport}
+            packages={livePackages}
+            tickets={liveTickets}
+            hotels={liveHotels}
+            transport={liveTransport}
+            visas={visas}
+            userEmail={customerSession?.email || ''}
             userRole={userRole}
             currentAgent={currentAgent}
             globalSettings={globalSettings}
             onNavigate={handleNavigate}
             onRequestLogin={setAuthModalRole}
             onSubmitFlightInquiry={handleCreateFlightInquiry}
+            onSubmitVisaApplication={handleSubmitVisaApplication}
             imageMap={IMAGE_MAP}
+          />
+        )}
+
+        {/* Path: VISA SERVICES & ARRIVAL DESK */}
+        {currentPath === '/visa' && (
+          <VisaHubSection
+            visas={visas}
+            settings={globalSettings}
+            variant="page"
+            userEmail={customerSession?.email || ''}
+            onNavigate={handleNavigate}
+            onSubmitApplication={handleSubmitVisaApplication}
           />
         )}
 
@@ -1711,10 +1971,10 @@ export default function App() {
         {currentPath === '/search' && (
           <CatalogBrowser
             viewType="packages"
-            packages={packages}
-            transport={transport}
-            hotels={hotels}
-            tickets={tickets}
+            packages={livePackages}
+            transport={liveTransport}
+            hotels={liveHotels}
+            tickets={liveTickets}
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
@@ -1734,10 +1994,10 @@ export default function App() {
         {currentPath === '/flights' && (
           <CatalogBrowser
             viewType="flights"
-            packages={packages}
-            transport={transport}
-            hotels={hotels}
-            tickets={tickets}
+            packages={livePackages}
+            transport={liveTransport}
+            hotels={liveHotels}
+            tickets={liveTickets}
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
@@ -1754,10 +2014,10 @@ export default function App() {
         {currentPath === '/transport' && (
           <CatalogBrowser
             viewType="transport"
-            packages={packages}
-            transport={transport}
-            hotels={hotels}
-            tickets={tickets}
+            packages={livePackages}
+            transport={liveTransport}
+            hotels={liveHotels}
+            tickets={liveTickets}
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
@@ -1775,10 +2035,10 @@ export default function App() {
         {currentPath === '/restaurants' && (
           <CatalogBrowser
             viewType="restaurants"
-            packages={packages}
-            transport={transport}
-            hotels={hotels}
-            tickets={tickets}
+            packages={livePackages}
+            transport={liveTransport}
+            hotels={liveHotels}
+            tickets={liveTickets}
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
@@ -1792,10 +2052,10 @@ export default function App() {
         {currentPath === '/cruises' && (
           <CatalogBrowser
             viewType="cruises"
-            packages={packages}
-            transport={transport}
-            hotels={hotels}
-            tickets={tickets}
+            packages={livePackages}
+            transport={liveTransport}
+            hotels={liveHotels}
+            tickets={liveTickets}
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
@@ -1809,10 +2069,10 @@ export default function App() {
         {currentPath === '/hotels' && (
           <CatalogBrowser
             viewType="hotels"
-            packages={packages}
-            transport={transport}
-            hotels={hotels}
-            tickets={tickets}
+            packages={livePackages}
+            transport={liveTransport}
+            hotels={liveHotels}
+            tickets={liveTickets}
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
@@ -1830,10 +2090,10 @@ export default function App() {
         {currentPath === '/marketplaces' && (
           <MarketplaceBookingSection
             settings={globalSettings}
-            packages={packages}
-            tickets={tickets}
-            hotels={hotels}
-            transport={transport}
+            packages={livePackages}
+            tickets={liveTickets}
+            hotels={liveHotels}
+            transport={liveTransport}
             imageMap={IMAGE_MAP}
             currentAgent={currentAgent}
             onNavigate={handleNavigate}
@@ -1845,10 +2105,10 @@ export default function App() {
         {currentPath === '/tickets' && (
           <CatalogBrowser
             viewType="tickets"
-            packages={packages}
-            transport={transport}
-            hotels={hotels}
-            tickets={tickets}
+            packages={livePackages}
+            transport={liveTransport}
+            hotels={liveHotels}
+            tickets={liveTickets}
             globalSettings={globalSettings}
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
@@ -1869,14 +2129,15 @@ export default function App() {
             userRole={userRole}
             agentCommission={currentAgent ? currentAgent.commission : 10}
             allotments={allotments}
-            hotels={hotels}
-            tickets={tickets}
-            transport={transport}
+            packages={livePackages}
+            hotels={liveHotels}
+            tickets={liveTickets}
+            transport={liveTransport}
             initialOriginCountry={routeParams.originCountry}
             initialPax={routeParams.pax}
             initialDate={routeParams.date}
             initialTab={routeParams.tab}
-            getNormalizedItem={getNormalizedItem}
+            getNormalizedItem={(id) => getNormalizedItem(id, routeParams.type)}
             onNavigate={handleNavigate}
             onBack={handleGoBack}
             backLabel={getRouteLabel(navHistory[navHistory.length - 1]?.path || '/')}
@@ -1914,6 +2175,7 @@ export default function App() {
               pricingBreakdown={routeParams.pricingBreakdown}
               userRole={userRole}
               currentUser={currentAgent}
+              globalSettings={globalSettings}
               bookingEmail={globalSettings.bookingEmail || 'booking@gfkholidays.com'}
               flightsEmail={globalSettings.flightsEmail || 'flights@gfkholidays.com'}
               assignedDeskEmail={checkoutDispatch.primaryRecipient}
@@ -2034,14 +2296,29 @@ export default function App() {
           />
         )}
 
+        {/* Path: HELP CENTER & BOOKING SUPPORT DESK */}
+        {currentPath === '/help' && (
+          <HelpCenterPage
+            globalSettings={globalSettings}
+            initialBookingRef={routeParams?.bookingRef || ''}
+            onNavigate={handleNavigate}
+            onBack={handleGoBack}
+            showToast={showToast}
+          />
+        )}
+
         {/* Path: TRAVELER BOOKING & VOUCHER CENTER */}
         {currentPath === '/my-bookings' && (
           <TripVoucherCenter
             bookings={bookings}
             getNormalizedItem={getNormalizedItem}
             globalSettings={globalSettings}
+            userRole={userRole}
             initialBookingId={routeParams?.bookingId}
             autoOpenStripe={Boolean(routeParams?.autoOpenStripe)}
+            onCustomerSignedIn={() => {
+              setUserRole((prev) => (prev === 'guest' ? 'customer' : prev));
+            }}
             onPayUnlockedBooking={handlePayUnlockedBooking}
             onRefreshSupplierTicket={async (targetBooking: Booking) => {
               try {
@@ -2098,10 +2375,10 @@ export default function App() {
           <AgentPortal
             currentUser={currentAgent}
             bookings={bookings}
-            packages={packages}
-            transport={transport}
-            hotels={hotels}
-            tickets={tickets}
+            packages={livePackages}
+            transport={liveTransport}
+            hotels={liveHotels}
+            tickets={liveTickets}
             onNavigate={handleNavigate}
             getNormalizedItem={getNormalizedItem}
             showToast={showToast}
@@ -2117,6 +2394,7 @@ export default function App() {
         onRequestLogin={setAuthModalRole}
         logoUrl={globalSettings.logoUrl}
         socialChannels={globalSettings.socialChannels}
+        globalSettings={globalSettings}
       />
 
       {/* Mobile Bottom Navigation Bar (B2C Travel OTA Native App Experience) */}
@@ -2124,6 +2402,7 @@ export default function App() {
         currentPath={currentPath}
         userRole={userRole}
         currentAgent={currentAgent}
+        globalSettings={globalSettings}
         onNavigate={handleNavigate}
         onRequestLogin={setAuthModalRole}
       />

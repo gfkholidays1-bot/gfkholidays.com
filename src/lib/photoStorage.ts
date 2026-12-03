@@ -1,11 +1,61 @@
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { getFirebaseAuth, getFirebaseStorage, inspectFirebaseStorage } from './firebase';
+import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
+import { doc, deleteDoc, setDoc } from 'firebase/firestore';
+import {
+  getFirebaseAuth,
+  getFirebaseFirestore,
+  getFirebaseStorage,
+  inspectFirebaseStorage
+} from './firebase';
 import { getAdminAuthHeaders } from './adminSession';
 import { apiFetch } from './csrf';
+
+export const MAX_RAW_PHOTO_MB = 15;
+export const MAX_RAW_PHOTO_BYTES = MAX_RAW_PHOTO_MB * 1024 * 1024;
+export const MAX_COMPRESSED_BINARY_BYTES = 540 * 1024; // 540KB binary (~720KB base64 — safely under Firestore 1MB & Express 900KB)
+export const MAX_COMPRESSED_DATAURL_CHARS = 740 * 1024;
+export const MAX_PHOTOS_PER_SERVICE = 12;
+
+const BLOCKED_IMAGE_EXTENSIONS = /\.(heic|heif|tiff?|bmp|raw|cr2|nef|arw|psd|svg|pdf|mp4|mov)$/i;
+const ALLOWED_IMAGE_EXTENSIONS = /\.(jpe?g|png|webp|gif|avif)$/i;
+
+export function validatePhotoFileBeforeUpload(file: File): { ok: boolean; error?: string } {
+  const name = file?.name || 'selected file';
+  if (!file || file.size === 0) {
+    return { ok: false, error: `"${name}" is empty (0 bytes). Please choose a valid image.` };
+  }
+  if (file.size > MAX_RAW_PHOTO_BYTES) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1);
+    return {
+      ok: false,
+      error: `"${name}" is ${mb} MB (max ${MAX_RAW_PHOTO_MB} MB per photo). Resize or compress it below ${MAX_RAW_PHOTO_MB} MB and retry.`
+    };
+  }
+  const mime = (file.type || '').toLowerCase();
+  if (mime === 'image/svg+xml' || mime === 'image/heic' || mime === 'image/heif' || BLOCKED_IMAGE_EXTENSIONS.test(name)) {
+    return {
+      ok: false,
+      error: `"${name}" uses an unsupported format (${mime || name.split('.').pop()?.toUpperCase()}). Please upload JPG, PNG, or WebP images only.`
+    };
+  }
+  if (mime && !mime.startsWith('image/')) {
+    return {
+      ok: false,
+      error: `"${name}" is not an image file (${mime}). Please select JPG, PNG, or WebP photos.`
+    };
+  }
+  if (!mime && !ALLOWED_IMAGE_EXTENSIONS.test(name)) {
+    return {
+      ok: false,
+      error: `"${name}" could not be verified as a JPG, PNG, or WebP photo. Please re-save it as JPG or WebP.`
+    };
+  }
+  return { ok: true };
+}
 
 export interface UploadedPhotoResult {
   url: string;
   backend: 'firebase-storage' | 'server-firestore' | 'data-url';
+  sizeKb?: number;
 }
 
 export interface ParsedPhotoPosition {
@@ -64,7 +114,7 @@ export function attachPhotoPosition(rawUrl: string, x: number, y: number): strin
  * Optimizes known external CDN URLs (e.g., Unsplash) to crisp WebP sizing for fast loading.
  * Preserves local `/api/cms-photo/*`, Firebase Storage, and `data:` URLs unchanged.
  */
-export function getOptimizedImageUrl(rawUrl: string, targetWidth = 800, quality = 76): string {
+export function getOptimizedImageUrl(rawUrl: string, targetWidth = 960, quality = 86): string {
   const { src } = parsePhotoPosition(rawUrl);
   if (!src) return '';
   if (src.startsWith('data:') || src.startsWith('blob:') || src.startsWith('/')) {
@@ -76,8 +126,8 @@ export function getOptimizedImageUrl(rawUrl: string, targetWidth = 800, quality 
       u.searchParams.set('auto', 'format');
       u.searchParams.set('fit', 'crop');
       u.searchParams.set('fm', 'webp');
-      u.searchParams.set('w', String(Math.max(240, Math.min(1600, targetWidth))));
-      u.searchParams.set('q', String(Math.max(50, Math.min(90, quality))));
+      u.searchParams.set('w', String(Math.max(240, Math.min(1800, targetWidth))));
+      u.searchParams.set('q', String(Math.max(60, Math.min(94, quality))));
       return u.toString();
     }
   } catch {
@@ -334,32 +384,78 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-export async function uploadCatalogPhoto(
+async function compressImageToSafeBudget(
   file: File,
-  scope: 'packages' | 'attractions' | 'tours' | 'hotels' | 'cms' | 'ota' = 'packages',
-  maxDimension = 1200,
+  initialMaxDim = 1600,
   preserveAlpha = false
-): Promise<UploadedPhotoResult> {
-  const { blob, dataUrl, contentType } = await compressImageFile(
-    file,
-    maxDimension,
-    preserveAlpha ? 0.88 : 0.78,
-    preserveAlpha
-  );
-  const safeBaseName =
-    file.name
+): Promise<{ blob: Blob; dataUrl: string; contentType: string }> {
+  const attempts: Array<{ dim: number; quality: number }> = [
+    { dim: initialMaxDim, quality: preserveAlpha ? 0.92 : 0.90 },
+    { dim: Math.min(initialMaxDim, 1440), quality: 0.84 },
+    { dim: Math.min(initialMaxDim, 1240), quality: 0.76 },
+    { dim: Math.min(initialMaxDim, 1020), quality: 0.66 },
+    { dim: Math.min(initialMaxDim, 840), quality: 0.56 }
+  ];
+
+  let lastResult: { blob: Blob; dataUrl: string; contentType: string } | null = null;
+  for (const step of attempts) {
+    const res = await compressImageFile(file, step.dim, step.quality, preserveAlpha);
+    lastResult = res;
+    if (
+      res.blob.size <= MAX_COMPRESSED_BINARY_BYTES &&
+      res.dataUrl.length <= MAX_COMPRESSED_DATAURL_CHARS
+    ) {
+      return res;
+    }
+  }
+  if (!lastResult) {
+    throw new Error('Could not process image. Please try another JPG, PNG, or WebP file.');
+  }
+  if (
+    lastResult.blob.size > 850 * 1024 ||
+    lastResult.dataUrl.length > 950 * 1024
+  ) {
+    throw new Error(
+      `"${file.name}" is still too large after compression (${Math.round(
+        lastResult.blob.size / 1024
+      )} KB). Please export a smaller JPG/WebP version.`
+    );
+  }
+  return lastResult;
+}
+
+function buildIsolatedPhotoKey(
+  scope: string,
+  fileName: string,
+  serviceId?: string
+): string {
+  const safeScope = scope.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'photo';
+  const safeService = (serviceId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 18);
+  const safeBase =
+    fileName
       .replace(/\.[^/.]+$/, '')
       .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .slice(0, 32) || 'photo';
-  const ext =
-    contentType === 'image/svg+xml'
-      ? 'svg'
-      : contentType === 'image/png'
-      ? 'png'
-      : contentType === 'image/jpeg'
-      ? 'jpg'
-      : 'webp';
-  const key = `${scope}_${Date.now()}_${Math.floor(Math.random() * 1000)}_${safeBaseName}`;
+      .slice(0, 20) || 'img';
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  const parts = safeService
+    ? [safeScope, safeService, String(Date.now()), String(rand), safeBase]
+    : [safeScope, String(Date.now()), String(rand), safeBase];
+  return parts.join('_').slice(0, 76);
+}
+
+async function persistEncodedPhotoToCloud(params: {
+  key: string;
+  ext: string;
+  blob: Blob;
+  dataUrl: string;
+  contentType: string;
+  scope: 'packages' | 'attractions' | 'tours' | 'hotels' | 'cms' | 'ota';
+}): Promise<UploadedPhotoResult> {
+  const { key, ext, blob, dataUrl, contentType, scope } = params;
+  const sizeKb = Math.max(1, Math.round(blob.size / 1024));
+  const version = Date.now();
 
   // 1. Try Firebase Storage CDN when bucket is unlocked (bounded by 10s timeout)
   if (await isFirebaseStorageWritable()) {
@@ -376,7 +472,7 @@ export async function uploadCatalogPhoto(
       );
       const downloadUrl = await withTimeout(getDownloadURL(photoRef), 6000, 'Download URL');
       if (downloadUrl) {
-        return { url: downloadUrl, backend: 'firebase-storage' };
+        return { url: downloadUrl, backend: 'firebase-storage', sizeKb };
       }
     } catch {
       cachedStorageWritable = false;
@@ -384,6 +480,10 @@ export async function uploadCatalogPhoto(
   }
 
   // 2. Persist via backend Express (/api/cms-photo/:key -> disk + Firestore cms_photos)
+  let serverPhotoUrl: string | null = null;
+  let serverFirestoreSaved = false;
+  let serverError = '';
+
   try {
     const firebaseToken = await getOptionalFirebaseIdToken();
     const headers = getAdminAuthHeaders({
@@ -391,7 +491,7 @@ export async function uploadCatalogPhoto(
       ...(firebaseToken ? { 'X-Firebase-Auth': firebaseToken } : {})
     });
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 12000);
+    const timer = window.setTimeout(() => controller.abort(), 18000);
     try {
       const res = await apiFetch(`/api/cms-photo/${encodeURIComponent(key)}`, {
         method: 'POST',
@@ -403,21 +503,125 @@ export async function uploadCatalogPhoto(
           fileName: `${key}.${ext}`
         })
       });
-      if (res.ok) {
-        const json = await res.json();
-        if (json?.photoUrl) {
-          return { url: json.photoUrl, backend: 'server-firestore' };
-        }
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.photoUrl) {
+        serverPhotoUrl = String(json.photoUrl);
+        serverFirestoreSaved = Boolean(json.firestoreSaved);
+      } else {
+        serverError = json?.error || `Server rejected photo (HTTP ${res.status})`;
       }
     } finally {
       window.clearTimeout(timer);
     }
-  } catch {
-    // Fall through to compact compressed data URL fallback
+  } catch (err: any) {
+    serverError = err?.name === 'AbortError' ? 'Photo upload timed out' : err?.message || 'Upload network error';
   }
 
-  // 3. Compact WebP/PNG Data URL fallback
-  return { url: dataUrl, backend: 'data-url' };
+  // 3. Ensure Firestore `cms_photos/{key}` is ALWAYS written via authenticated client SDK if server didn't confirm it
+  let clientFirestoreSaved = false;
+  if (!serverFirestoreSaved) {
+    try {
+      const db = getFirebaseFirestore();
+      await withTimeout(
+        setDoc(doc(db, 'cms_photos', key), {
+          id: key,
+          dataUrl,
+          contentType,
+          fileName: `${key}.${ext}`,
+          updatedAt: version
+        }),
+        10000,
+        'Firestore photo save'
+      );
+      clientFirestoreSaved = true;
+    } catch (err: any) {
+      if (!serverError) {
+        serverError = err?.message || 'Firebase Firestore photo save failed';
+      }
+    }
+  }
+
+  if (serverPhotoUrl && (serverFirestoreSaved || clientFirestoreSaved)) {
+    return { url: serverPhotoUrl, backend: 'server-firestore', sizeKb };
+  }
+  if (clientFirestoreSaved) {
+    return { url: `/api/cms-photo/${key}?v=${version}`, backend: 'server-firestore', sizeKb };
+  }
+  if (serverPhotoUrl) {
+    // Saved on Express disk even if Firestore backup failed (e.g., quota/auth)
+    return { url: serverPhotoUrl, backend: 'server-firestore', sizeKb };
+  }
+
+  // 4. For tiny CMS/OTA icons (< 120 KB), allow compact inline data URL fallback;
+  // NEVER dump huge raw base64 into service catalog documents (which blows Firestore's 1 MB snapshot limit!)
+  if ((scope === 'ota' || scope === 'cms') && dataUrl.length <= 120 * 1024) {
+    return { url: dataUrl, backend: 'data-url', sizeKb };
+  }
+
+  throw new Error(
+    serverError ||
+      'Could not save photo to cloud storage. Make sure you are signed into Admin Portal and try a JPG/PNG/WebP photo under 15 MB.'
+  );
+}
+
+export async function uploadCatalogPhoto(
+  file: File,
+  scope: 'packages' | 'attractions' | 'tours' | 'hotels' | 'cms' | 'ota' = 'packages',
+  maxDimension = 1600,
+  preserveAlpha = false,
+  serviceId?: string
+): Promise<UploadedPhotoResult> {
+  const check = validatePhotoFileBeforeUpload(file);
+  if (!check.ok) {
+    throw new Error(check.error || 'Please select a valid JPG, PNG, or WebP photo under 15 MB.');
+  }
+
+  const { blob, dataUrl, contentType } = await compressImageToSafeBudget(
+    file,
+    maxDimension,
+    preserveAlpha
+  );
+  const ext =
+    contentType === 'image/png'
+      ? 'png'
+      : contentType === 'image/jpeg'
+      ? 'jpg'
+      : 'webp';
+  const key = buildIsolatedPhotoKey(scope, file.name || 'photo', serviceId);
+
+  return persistEncodedPhotoToCloud({
+    key,
+    ext,
+    blob,
+    dataUrl,
+    contentType,
+    scope
+  });
+}
+
+/**
+ * Migrates a legacy embedded `data:image/...` string out of a catalog document
+ * into isolated cloud storage (`/api/cms-photo/:key` + Firestore `cms_photos/{key}`),
+ * preserving any `#pos=X,Y` focal crop suffix.
+ */
+export async function migrateDataUrlPhotoToCloud(
+  rawUrl: string,
+  scope: 'packages' | 'attractions' | 'tours' | 'hotels',
+  serviceId?: string
+): Promise<string> {
+  const parsed = parsePhotoPosition(rawUrl);
+  if (!parsed.src.startsWith('data:image/')) return rawUrl;
+
+  const res = await fetch(parsed.src);
+  const blob = await res.blob();
+  const mime = blob.type || 'image/webp';
+  const ext = mime.includes('png') ? 'png' : mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : 'webp';
+  const file = new File([blob], `migrated.${ext}`, { type: mime });
+
+  const uploaded = await uploadCatalogPhoto(file, scope, 1200, false, serviceId);
+  return parsed.hasCustomPosition
+    ? attachPhotoPosition(uploaded.url, parsed.x, parsed.y)
+    : uploaded.url;
 }
 
 export async function uploadCmsPhoto(
@@ -427,3 +631,209 @@ export async function uploadCmsPhoto(
 ): Promise<UploadedPhotoResult> {
   return uploadCatalogPhoto(file, scope, maxDimension, true);
 }
+
+export type PhotoStorageKind =
+  | 'firebase-storage'
+  | 'firestore-cms'
+  | 'data-url'
+  | 'stock-preset'
+  | 'external-url';
+
+/**
+ * Extracts the Firebase Storage object path (e.g. `cms-photos/packages/...`) from a
+ * Firebase Storage download URL or gs:// URI. Restricted to `cms-photos/` for safety.
+ */
+export function extractFirebaseStoragePath(rawUrl?: string): string | null {
+  if (!rawUrl) return null;
+  const clean = parsePhotoPosition(rawUrl).src;
+  if (!clean) return null;
+
+  const v0Match = clean.match(/firebasestorage\.googleapis\.com\/v0\/b\/[^/]+\/o\/([^?#]+)/i);
+  if (v0Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(v0Match[1]);
+      if (decoded.startsWith('cms-photos/')) return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  const gcsMatch = clean.match(/storage\.googleapis\.com\/[^/]+\/(cms-photos\/[^?#]+)/i);
+  if (gcsMatch?.[1]) {
+    try {
+      return decodeURIComponent(gcsMatch[1]);
+    } catch {
+      return null;
+    }
+  }
+
+  const gsMatch = clean.match(/^gs:\/\/[^/]+\/(cms-photos\/.+)$/i);
+  if (gsMatch?.[1]) {
+    return gsMatch[1];
+  }
+
+  return null;
+}
+
+/**
+ * Extracts the CMS photo key from `/api/cms-photo/:key` URLs stored in Firestore `cms_photos/{key}`.
+ */
+export function extractCmsPhotoKey(rawUrl?: string): string | null {
+  if (!rawUrl) return null;
+  const clean = parsePhotoPosition(rawUrl).src;
+  if (!clean) return null;
+
+  const match = clean.match(/(?:^https?:\/\/[^/]+)?\/api\/cms-photo\/([^/?#]+)/i);
+  if (!match?.[1]) return null;
+  try {
+    const decoded = decodeURIComponent(match[1]);
+    return /^[a-zA-Z0-9._-]{3,160}$/.test(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Classifies where a catalog photo is hosted so the admin UI can badge Firebase-hosted
+ * photos and cleanly delete them from cloud storage when removed.
+ */
+export function classifyPhotoStorage(rawUrl?: string): PhotoStorageKind {
+  if (!rawUrl) return 'stock-preset';
+  const clean = parsePhotoPosition(rawUrl).src;
+  if (!clean) return 'stock-preset';
+  if (extractFirebaseStoragePath(clean)) return 'firebase-storage';
+  if (extractCmsPhotoKey(clean)) return 'firestore-cms';
+  if (clean.startsWith('data:image/')) return 'data-url';
+  if (/^https?:\/\//i.test(clean) || clean.startsWith('/')) return 'external-url';
+  return 'stock-preset';
+}
+
+/**
+ * Permanently deletes an uploaded catalog photo from Firebase Storage (`cms-photos/...`)
+ * or Firestore `cms_photos/{key}` + Express disk cache (`/api/cms-photo/:key`).
+ * Stock presets and external URLs are safely ignored.
+ */
+export async function deleteCatalogPhotoFromCloud(rawUrl?: string): Promise<{
+  deleted: boolean;
+  target: 'firebase-storage' | 'firestore-cms' | 'none';
+  error?: string;
+}> {
+  if (!rawUrl) return { deleted: false, target: 'none' };
+
+  // 1. Firebase Storage object deletion
+  const storagePath = extractFirebaseStoragePath(rawUrl);
+  if (storagePath) {
+    try {
+      const storage = getFirebaseStorage();
+      const photoRef = ref(storage, storagePath);
+      await withTimeout(deleteObject(photoRef), 8000, 'Firebase Storage delete');
+      return { deleted: true, target: 'firebase-storage' };
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'storage/object-not-found') {
+        return { deleted: true, target: 'firebase-storage' };
+      }
+      return {
+        deleted: false,
+        target: 'firebase-storage',
+        error: err?.message || 'Failed to delete from Firebase Storage'
+      };
+    }
+  }
+
+  // 2. Firestore cms_photos/{key} + Express local cache deletion
+  const cmsKey = extractCmsPhotoKey(rawUrl);
+  if (cmsKey) {
+    let firestoreDeleted = false;
+    let serverDeleted = false;
+    let lastError: string | undefined;
+
+    // 2a. Direct Firestore SDK delete (works on both Netlify & Cloud Run)
+    try {
+      const db = getFirebaseFirestore();
+      await withTimeout(deleteDoc(doc(db, 'cms_photos', cmsKey)), 8000, 'Firestore photo delete');
+      firestoreDeleted = true;
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'not-found') {
+        firestoreDeleted = true;
+      } else {
+        lastError = err?.message || 'Firestore delete failed';
+      }
+    }
+
+    // 2b. Express server cleanup (removes disk cache & Firestore fallback when Express is active)
+    try {
+      const firebaseToken = await getOptionalFirebaseIdToken();
+      const headers = getAdminAuthHeaders({
+        ...(firebaseToken ? { 'X-Firebase-Auth': firebaseToken } : {})
+      });
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await apiFetch(`/api/cms-photo/${encodeURIComponent(cmsKey)}`, {
+          method: 'DELETE',
+          headers,
+          signal: controller.signal
+        });
+        if (res.ok || res.status === 404) {
+          serverDeleted = true;
+        }
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } catch {
+      // Static hosts (e.g. Netlify) don't run Express; Firestore SDK delete above handles cloud cleanup
+    }
+
+    if (firestoreDeleted || serverDeleted) {
+      return { deleted: true, target: 'firestore-cms' };
+    }
+    return {
+      deleted: false,
+      target: 'firestore-cms',
+      error: lastError || 'Failed to delete uploaded photo from Firestore'
+    };
+  }
+
+  return { deleted: false, target: 'none' };
+}
+
+/**
+ * Batch-deletes multiple uploaded catalog photos from Firebase Storage / Firestore in parallel.
+ * Safely skips stock presets, external URLs, and duplicates.
+ */
+export async function deleteMultipleCatalogPhotosFromCloud(
+  urls: Array<string | undefined | null>
+): Promise<{ deletedCount: number; failedCount: number }> {
+  const uniqueCloudUrls = Array.from(
+    new Set(
+      (urls || [])
+        .map((u) => (typeof u === 'string' ? parsePhotoPosition(u).src : ''))
+        .filter((u) => {
+          const kind = classifyPhotoStorage(u);
+          return kind === 'firebase-storage' || kind === 'firestore-cms';
+        })
+    )
+  );
+
+  if (uniqueCloudUrls.length === 0) {
+    return { deletedCount: 0, failedCount: 0 };
+  }
+
+  const results = await Promise.allSettled(
+    uniqueCloudUrls.map((url) => deleteCatalogPhotoFromCloud(url))
+  );
+
+  let deletedCount = 0;
+  let failedCount = 0;
+  for (const r of results) {
+    if (r.status === 'fulfilled' && r.value.deleted) {
+      deletedCount += 1;
+    } else {
+      failedCount += 1;
+    }
+  }
+  return { deletedCount, failedCount };
+}
+

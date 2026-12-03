@@ -16,6 +16,7 @@ import { GlobalSettings, Hotel, Package, Ticket, TransportRoute } from '../../ty
 import { useCurrencyRate } from '../../lib/currency';
 import { HOME_SECTIONS } from '../../lib/homeSections';
 import { getMergedSupplierConfig, resolveEffectiveTicketPrice } from '../../lib/supplierPricing';
+import { getStartingCatalogPriceMyr, isCatalogItemLive } from '../../lib/catalogOptions';
 import CardPhotoCarousel from '../CardPhotoCarousel';
 
 interface CatalogShowcaseSectionsProps {
@@ -48,30 +49,46 @@ export default function CatalogShowcaseSections({
   const normalizedRole: 'guest' | 'customer' | 'agent' | 'admin' =
     userRole === 'agent' || userRole === 'admin' || userRole === 'customer' ? userRole : 'guest';
 
+  const getShowcasePriority = (item: any) => {
+    const idNum = Number(String(item?.id || '').replace(/\D+/g, '')) || 0;
+    const isAdminCreated = idNum > 1_600_000_000_000 || Boolean(item?._updatedAt || item?.createdAt);
+    return (
+      (isAdminCreated ? 4 : 0) +
+      (item?.featured || item?.featuredContract ? 2 : 0) +
+      (item?.trending ? 1 : 0) +
+      (item?.supplierProvider === 'globaltix' ? 1 : 0)
+    );
+  };
+
   const featuredPackages = useMemo(() => {
-    return [...(packages || [])]
-      .sort((a, b) => Number(Boolean(b.trending)) - Number(Boolean(a.trending)))
+    return (packages || [])
+      .filter(isCatalogItemLive)
+      .sort((a, b) => getShowcasePriority(b) - getShowcasePriority(a))
       .slice(0, 6);
   }, [packages]);
 
   const featuredTickets = useMemo(() => {
     return (tickets || [])
-      .filter((t) => t.supplierPublished !== false)
-      .sort((a, b) => {
-        const sA = (a.featured ? 2 : 0) + (a.trending ? 1 : 0) + (a.supplierProvider === 'globaltix' ? 1 : 0);
-        const sB = (b.featured ? 2 : 0) + (b.trending ? 1 : 0) + (b.supplierProvider === 'globaltix' ? 1 : 0);
-        return sB - sA;
-      })
+      .filter(isCatalogItemLive)
+      .sort((a, b) => getShowcasePriority(b) - getShowcasePriority(a))
       .slice(0, 8);
   }, [tickets]);
 
   const featuredHotels = useMemo(() => {
-    return [...(hotels || [])]
-      .sort((a, b) => Number(Boolean(b.featuredContract || b.trending)) - Number(Boolean(a.featuredContract || a.trending)))
+    return (hotels || [])
+      .filter(isCatalogItemLive)
+      .sort((a, b) => getShowcasePriority(b) - getShowcasePriority(a))
       .slice(0, 6);
   }, [hotels]);
 
-  const featuredTransport = useMemo(() => (transport || []).slice(0, 4), [transport]);
+  const featuredTransport = useMemo(
+    () =>
+      (transport || [])
+        .filter(isCatalogItemLive)
+        .sort((a, b) => getShowcasePriority(b) - getShowcasePriority(a))
+        .slice(0, 4),
+    [transport]
+  );
 
   return (
     <div className="bg-white">
@@ -103,11 +120,12 @@ export default function CatalogShowcaseSections({
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {featuredPackages.map((pkg, idx) => {
+              const startBase = getStartingCatalogPriceMyr(pkg, 'packages');
               const effectivePrice =
                 normalizedRole === 'agent'
-                  ? Math.round(pkg.base_price * (1 - agentCommission / 100))
-                  : pkg.base_price;
-              const origPrice = pkg.original_price || Math.round(pkg.base_price * 1.2);
+                  ? Math.round(startBase * (1 - agentCommission / 100))
+                  : startBase;
+              const origPrice = pkg.original_price || Math.round(startBase * 1.2);
               const savingsPct =
                 origPrice > effectivePrice
                   ? Math.round(((origPrice - effectivePrice) / origPrice) * 100)
@@ -225,7 +243,7 @@ export default function CatalogShowcaseSections({
               onClick={() => onNavigate('/tickets')}
               className="inline-flex items-center gap-1.5 text-sm font-extrabold text-emerald-700 hover:text-emerald-800 whitespace-nowrap cursor-pointer"
             >
-              <span>Explore All Tickets ({tickets.filter((t) => t.supplierPublished !== false).length})</span>
+              <span>Explore All Tickets ({tickets.filter(isCatalogItemLive).length})</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -368,7 +386,7 @@ export default function CatalogShowcaseSections({
                     <div>
                       <span className="text-[11px] text-zinc-400 block">Contracted rate</span>
                       <span className="text-lg font-black text-zinc-950 tabular-nums">
-                        {formatPrice(hotel.price)}{' '}
+                        {formatPrice(getStartingCatalogPriceMyr(hotel, 'hotels'))}{' '}
                         <span className="text-xs font-medium text-zinc-500">/ night</span>
                       </span>
                     </div>
@@ -426,7 +444,7 @@ export default function CatalogShowcaseSections({
                   </div>
                   <div className="pt-3 border-t border-zinc-100 flex items-center justify-between">
                     <span className="text-base font-black text-zinc-950 tabular-nums">
-                      {formatPrice(route.car || route.mpv || route.van7 || 120)}
+                      {formatPrice(getStartingCatalogPriceMyr(route, 'transport') || 120)}
                     </span>
                     <span className="text-xs font-bold text-emerald-700">Book Sedan / MPV</span>
                   </div>

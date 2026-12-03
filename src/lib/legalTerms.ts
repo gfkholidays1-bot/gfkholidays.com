@@ -6,7 +6,7 @@ export interface PolicySectionSpec {
 }
 
 export const GFK_MASTER_POLICY_SUMMARY =
-  'All paid bookings with GFK Holidays Sdn Bhd are final and non-cancellable. 30% deposit applies only to Complete Holiday Packages. Instant e-vouchers apply on eligible tickets (designated 15/30-day open passes may be transferred/resold unused). Approved exceptions settle via 100% GFK Travel Credit or post-Stripe clearance (up to 30 days).';
+  'All paid bookings with GFK Holidays Sdn Bhd are final and non-cancellable. 30% deposit applies only to Complete Holiday Packages. Instant e-vouchers apply on eligible tickets (designated 15/30-day open passes may be transferred/resold unused). Approved exceptions settle via 100% GFK Travel Credit or post-card settlement clearance (up to 30 days).';
 
 export const ACTIVITY_TC_PRESETS: { label: string; text: string }[] = [
   {
@@ -58,7 +58,7 @@ export function getGfkUniversalTermsSections(opts?: {
       label: 'Payment Rules',
       points: [
         '30% Booking Deposit applies strictly to Complete Multi-Day Holiday Packages (pkg-*); remaining 70% balance is due 7 days before arrival.',
-        'Activities, attraction tickets, transfers, cruises, and verified hotels require 100% Full Payment (Stripe) or direct Bank Transfer (waives Stripe fees).'
+        'Activities, attraction tickets, transfers, cruises, and verified hotels require 100% Full Payment (Credit / Debit Card) or direct Bank Transfer (waives card & FX fees).'
       ]
     },
     {
@@ -66,7 +66,7 @@ export function getGfkUniversalTermsSections(opts?: {
       title: '3. Attraction Tickets, Open Validity & Private Resale',
       label: 'Tickets & Passes',
       points: [
-        'Instant E-Vouchers issue immediately upon Stripe payment on eligible passes. Unscheduled or timed slots verify availability first at RM 0 upfront.',
+        'Instant E-Vouchers issue immediately upon online card payment on eligible passes. Unscheduled or timed slots verify availability first at RM 0 upfront.',
         'Designated open-date tickets remain valid for 15 or 30 days as stated on your voucher and may be transferred or resold privately while unused and unscanned. Fixed-date/timed passes are non-transferable.'
       ]
     },
@@ -81,11 +81,11 @@ export function getGfkUniversalTermsSections(opts?: {
     },
     {
       id: 'stripe-payout-refund-procedure',
-      title: `5. Cross-Border Stripe Fee (${stripeFeePct}%) & ${waitDays}-Day Payout Safeguard`,
+      title: `5. Cross-Border Card & FX Fee (${stripeFeePct}%) & ${waitDays}-Day Settlement Safeguard`,
       label: 'Settlement & Credits',
       points: [
-        `Online card payments settle into GFK Holidays Sdn Bhd (Malaysia) via Stripe and include ${stripeFeePct}% cross-border gateway/FX recovery (automatically waived on direct Bank Transfer).`,
-        `For approved supplier-forced exceptions only: choose instant 100% GFK Travel Credit (valid 180 days, zero deduction) OR bank refund strictly AFTER the Stripe payout clears in Malaysia (~${waitDays} calendar days, net of non-recoverable ${stripeFeePct}% gateway/FX charges).`
+        `Online card payments settle into GFK Holidays Sdn Bhd (Malaysia) and include ${stripeFeePct}% cross-border card processing & FX recovery (automatically waived on direct Bank Transfer).`,
+        `For approved supplier-forced exceptions only: choose instant 100% GFK Travel Credit (valid 180 days, zero deduction) OR bank refund strictly AFTER card settlement clears in Malaysia (~${waitDays} calendar days, net of non-recoverable ${stripeFeePct}% card/FX charges).`
       ]
     }
   ];

@@ -10,8 +10,9 @@ import {
 import { VERIFIED_TRAVELER_REVIEWS } from '../lib/editorialCopy';
 
 interface TrustAndPolicySectionProps {
-  onOpenTerms: () => void;
-  onRequestQuote: () => void;
+  onOpenTerms?: () => void;
+  onRequestQuote?: () => void;
+  onNavigate?: (path: string, params?: any) => void;
 }
 
 const STANDARD_INCLUSIONS = [
@@ -33,7 +34,7 @@ const STANDARD_EXCLUSIONS = [
 const PLAIN_LANGUAGE_TERMS = [
   {
     title: 'Clear Booking Confirmation',
-    body: 'Attraction e-tickets issue instantly after payment. Complete holiday packages are verified with hotels and transfers first, then settled securely via Stripe or approved bank transfer.'
+    body: 'Attraction e-tickets issue instantly after payment. Complete holiday packages are verified with hotels and transfers first, then settled securely via credit/debit card or approved bank transfer.'
   },
   {
     title: '30% Deposit Option on Packages',
@@ -51,23 +52,34 @@ const PLAIN_LANGUAGE_TERMS = [
 
 export default function TrustAndPolicySection({
   onOpenTerms,
-  onRequestQuote
+  onRequestQuote,
+  onNavigate
 }: TrustAndPolicySectionProps) {
+  const handleOpenTerms = () => {
+    if (onOpenTerms) onOpenTerms();
+    else if (onNavigate) onNavigate('/terms');
+  };
+
+  const handleRequestQuote = () => {
+    if (onRequestQuote) onRequestQuote();
+    else if (onNavigate) onNavigate('/help');
+  };
+
   return (
     <section
       id="trust-and-policies"
-      className="scroll-mt-24 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 w-full space-y-12"
+      className="scroll-mt-24 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 w-full space-y-10"
     >
       {/* Section Header */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-6 border-b border-zinc-200">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-6 border-b border-slate-200">
         <div className="space-y-1.5 max-w-2xl">
-          <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+          <p className="text-xs font-bold uppercase tracking-wider text-[#0066FF]">
             Why Book Direct
           </p>
-          <h2 className="text-2xl sm:text-3xl font-black text-zinc-950 tracking-tight leading-tight">
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-[#0D1B3E] tracking-tight leading-tight">
             Traveler Reviews, Inclusions &amp; Booking Terms
           </h2>
-          <p className="text-sm sm:text-[15px] text-zinc-600 leading-relaxed">
+          <p className="text-sm sm:text-[15px] text-slate-600 leading-relaxed">
             Verified reviews from guests hosted by our Kuala Lumpur team, clear trip inclusions and exclusions, and straightforward booking terms.
           </p>
         </div>
@@ -75,17 +87,17 @@ export default function TrustAndPolicySection({
         <div className="flex flex-wrap items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={onRequestQuote}
-            className="px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+            onClick={handleRequestQuote}
+            className="px-5 py-2.5 rounded-full bg-[#0066FF] hover:bg-[#0052CC] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shadow-xs"
           >
             Request a Quote
           </button>
           <button
             type="button"
-            onClick={onOpenTerms}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-900 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+            onClick={handleOpenTerms}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full border border-slate-300 bg-white hover:bg-slate-50 text-[#0D1B3E] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
           >
-            <FileText className="w-3.5 h-3.5 text-zinc-600" />
+            <FileText className="w-3.5 h-3.5 text-slate-500" />
             <span>Full Policy Document</span>
           </button>
         </div>
@@ -94,36 +106,36 @@ export default function TrustAndPolicySection({
       {/* 1. Concise Verified Customer Reviews */}
       <div>
         <div className="flex items-baseline justify-between gap-4 mb-5">
-          <h3 className="text-lg sm:text-xl font-black text-zinc-950 tracking-tight">
+          <h3 className="text-lg sm:text-xl font-extrabold text-[#0D1B3E] tracking-tight">
             What Recent Travelers Say
           </h3>
-          <span className="text-xs font-semibold text-zinc-500 tabular-nums">
+          <span className="text-xs font-semibold text-slate-500 tabular-nums">
             4.9 / 5.0 across 73,900+ hosted guests
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           {VERIFIED_TRAVELER_REVIEWS.map((review) => (
             <figure
               key={review.id}
-              className="bg-white border border-zinc-200 rounded-2xl p-6 flex flex-col justify-between gap-5"
+              className="bg-white border border-slate-200 rounded-[22px] p-6 flex flex-col justify-between gap-5"
             >
               <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 tabular-nums">
-                  <span className="inline-flex items-center gap-1 font-bold text-amber-700">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
+                  <span className="inline-flex items-center gap-1 font-bold text-[#0D1B3E]">
                     <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
                     {review.rating}
                   </span>
                   <span>{review.travelDate}</span>
                 </div>
-                <blockquote className="text-sm text-zinc-700 leading-[1.7]">
-                  “{review.quote}”
+                <blockquote className="text-sm text-slate-700 leading-[1.7]">
+                  &ldquo;{review.quote}&rdquo;
                 </blockquote>
               </div>
 
-              <figcaption className="pt-4 border-t border-zinc-100 space-y-0.5">
-                <div className="text-sm font-bold text-zinc-950">{review.name}</div>
-                <div className="text-xs text-zinc-500">
+              <figcaption className="pt-4 border-t border-slate-100 space-y-0.5">
+                <div className="text-sm font-bold text-[#0D1B3E]">{review.name}</div>
+                <div className="text-xs text-slate-500">
                   {review.origin} · {review.tripTaken}
                 </div>
               </figcaption>
@@ -133,32 +145,32 @@ export default function TrustAndPolicySection({
       </div>
 
       {/* 2. Clear Inclusions vs. Exclusions Comparison */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-zinc-200 rounded-2xl p-6 sm:p-7 space-y-4">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-100">
-            <h3 className="text-lg font-black text-zinc-950 tracking-tight">
-              What’s Included
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="bg-white border border-slate-200 rounded-[22px] p-6 sm:p-7 space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <h3 className="text-lg font-extrabold text-[#0D1B3E] tracking-tight">
+              What&rsquo;s Included
             </h3>
-            <span className="text-xs font-bold text-emerald-700">Standard on Packages</span>
+            <span className="text-xs font-bold text-[#0066FF]">Standard on Packages</span>
           </div>
-          <ul className="space-y-3 text-sm text-zinc-700">
+          <ul className="space-y-3 text-sm text-slate-700">
             {STANDARD_INCLUSIONS.map((item, idx) => (
               <li key={idx} className="flex items-start gap-3 leading-relaxed">
-                <Check className="w-4 h-4 text-emerald-600 mt-1 shrink-0" />
+                <Check className="w-4 h-4 text-[#0066FF] mt-1 shrink-0" />
                 <span>{item}</span>
               </li>
             ))}
           </ul>
         </div>
 
-        <div className="bg-white border border-zinc-200 rounded-2xl p-6 sm:p-7 space-y-4">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-100">
-            <h3 className="text-lg font-black text-zinc-950 tracking-tight">
-              What’s Not Included
+        <div className="bg-white border border-slate-200 rounded-[22px] p-6 sm:p-7 space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <h3 className="text-lg font-extrabold text-[#0D1B3E] tracking-tight">
+              What&rsquo;s Not Included
             </h3>
-            <span className="text-xs font-bold text-zinc-500">Transparent Exclusions</span>
+            <span className="text-xs font-bold text-slate-500">Transparent Exclusions</span>
           </div>
-          <ul className="space-y-3 text-sm text-zinc-700">
+          <ul className="space-y-3 text-sm text-slate-700">
             {STANDARD_EXCLUSIONS.map((item, idx) => (
               <li key={idx} className="flex items-start gap-3 leading-relaxed">
                 <X className="w-4 h-4 text-rose-500 mt-1 shrink-0" />
@@ -170,23 +182,23 @@ export default function TrustAndPolicySection({
       </div>
 
       {/* 3. Plain-Language Cancellation & Booking Terms */}
-      <div className="bg-zinc-50 border border-zinc-200 rounded-2xl p-6 sm:p-8 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-zinc-200">
+      <div className="bg-[#F8FAFC] border border-slate-200 rounded-[24px] p-6 sm:p-8 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
           <div className="flex items-center gap-2.5">
-            <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
+            <ShieldCheck className="w-5 h-5 text-[#0066FF] shrink-0" />
             <div>
-              <h3 className="text-lg font-black text-zinc-950 tracking-tight">
+              <h3 className="text-lg font-extrabold text-[#0D1B3E] tracking-tight">
                 Booking &amp; Cancellation Terms
               </h3>
-              <p className="text-xs text-zinc-500 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5">
                 Clear rules written for travelers—no buried legal jargon.
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={onOpenTerms}
-            className="text-xs font-bold text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto shrink-0"
+            onClick={handleOpenTerms}
+            className="text-xs font-bold text-[#0066FF] hover:text-[#0052CC] inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto shrink-0"
           >
             <span>Read Full Terms &amp; Settlement Policy</span>
             <ArrowRight className="w-3.5 h-3.5" />
@@ -196,10 +208,10 @@ export default function TrustAndPolicySection({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {PLAIN_LANGUAGE_TERMS.map((term, idx) => (
             <div key={idx} className="space-y-1.5">
-              <h4 className="text-sm font-bold text-zinc-950">
+              <h4 className="text-sm font-bold text-[#0D1B3E]">
                 0{idx + 1}. {term.title}
               </h4>
-              <p className="text-sm text-zinc-600 leading-[1.68]">{term.body}</p>
+              <p className="text-sm text-slate-600 leading-[1.68]">{term.body}</p>
             </div>
           ))}
         </div>

@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   loadVideoBlob,
   getVideoSourceMode,
   getUploadedServerVideoUrl,
-  isDirectVideoSource,
   isUploadedVideoUrl,
   isUniversalHttpVideoUrl,
   ensureUploadedVideoSyncedToServer,
@@ -15,8 +14,9 @@ import {
   DEFAULT_SCENIC_HERO_VIDEO
 } from '../lib/videoStorage';
 import { HOME_SECTIONS, HOME_SECTION_EVENT, scrollToHomeSection } from '../lib/homeSections';
-import { evaluateCatalogSearch } from '../lib/smartSearchEngine';
 import { getMergedSupplierConfig, resolveEffectiveTicketPrice } from '../lib/supplierPricing';
+import { getStartingCatalogPriceMyr, isCatalogItemLive } from '../lib/catalogOptions';
+import { getOptimizedImageUrl, parsePhotoPosition } from '../lib/photoStorage';
 import {
   Package,
   Ticket,
@@ -24,10 +24,11 @@ import {
   TransportRoute,
   Agent,
   CustomerMediaItem,
-  SocialMediaChannel,
-  OtaPartner,
   GlobalSettings,
-  FlightInquiry
+  FlightInquiry,
+  AvailableFlight,
+  VisaPackage,
+  VisaApplication
 } from '../types';
 import {
   DEFAULT_CUSTOMER_MEDIA,
@@ -36,57 +37,52 @@ import {
   DEFAULT_HOTEL_PARTNER_LOGOS,
   DEFAULT_FLIGHT_PARTNER_LOGOS,
   DEFAULT_AVAILABLE_FLIGHTS,
+  DEFAULT_DESTINATION_SPOTLIGHTS,
   DEFAULT_GLOBAL_SETTINGS
 } from '../data';
 import {
-  MapPin,
   ArrowRight,
-  Compass,
-  Car,
-  Building,
-  Building2,
-  Ticket as TicketIcon,
-  Play,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   ExternalLink,
-  CheckCircle2,
-  Camera,
-  Video,
-  Share2,
-  Award,
-  X,
-  Search,
-  Palmtree,
-  UtensilsCrossed,
-  Waves,
   Plane,
-  Flame,
-  Globe,
-  Eye,
-  Users,
-  Sparkles
+  Play,
+  X,
+  CheckCircle2,
+  Sparkles,
+  Building2,
+  Ticket as TicketIcon,
+  Car,
+  Compass,
+  Search,
+  Mic
 } from 'lucide-react';
-import MobileB2CHome from './MobileB2CHome';
 import PartnerAllianceSection from './PartnerAllianceSection';
 import PackageQuickViewModal from './PackageQuickViewModal';
-import CardPhotoCarousel from './CardPhotoCarousel';
-import DestinationGuidesSection from './DestinationGuidesSection';
 import TrustAndPolicySection from './TrustAndPolicySection';
-import {
-  extractPackageHighlights,
-  formatDaysNights,
-  getPackageSeasonLabel
-} from '../lib/editorialCopy';
+import EditorialTourCard from './EditorialTourCard';
+import ServicePhotoFrame from './ServicePhotoFrame';
+import HeadingLivingCharacter from './HeadingLivingCharacter';
+import VisaHubSection from './VisaHubSection';
+import AiTripConciergePanel, { AiSearchResultPayload } from './AiTripConciergePanel';
+import VoiceCommandModal, { VoiceCommandCompletion } from './VoiceCommandModal';
+import { useWishlist } from './GygCatalogCard';
 import { useCurrencyRate } from '../lib/currency';
 import { resolveCatalogGallery } from '../lib/photoStorage';
+import { getSiteCopy } from '../lib/siteConfig';
+import { getMergedServiceModules, getServiceModuleState } from '../lib/serviceModules';
+import { apiFetch } from '../lib/csrf';
+import gfkAviationHeroImg from '../assets/images/gfk_malaysia_aviation_hero_1796301034150.jpg';
 
 interface MalaysiaHomeProps {
   packages: Package[];
   tickets: Ticket[];
   hotels: Hotel[];
   transport: TransportRoute[];
-  userRole?: string;
+  visas?: VisaPackage[];
+  userEmail?: string;
+  userRole?: 'guest' | 'customer' | 'agent' | 'admin';
   currentAgent: Agent | null;
   globalSettings: Partial<GlobalSettings>;
   imageMap: Record<string, string>;
@@ -95,49 +91,87 @@ interface MalaysiaHomeProps {
   onSubmitFlightInquiry?: (
     inquiry: Omit<FlightInquiry, 'id' | 'status' | 'createdAt' | 'targetEmail'>
   ) => Promise<FlightInquiry | null>;
+  onSubmitVisaApplication?: (
+    payload: Omit<VisaApplication, 'id' | 'status' | 'createdAt'>
+  ) => Promise<VisaApplication | null>;
 }
+
+const ORIGIN_COUNTRIES = [
+  'India',
+  'Malaysia',
+  'Singapore',
+  'United Kingdom',
+  'Australia',
+  'United Arab Emirates',
+  'United States',
+  'Other'
+];
+
+const TRIP_LENGTHS = [
+  { value: 'ALL', label: 'Any length' },
+  { value: '1-3', label: '1 – 3 days' },
+  { value: '4-5', label: '4 – 5 days' },
+  { value: '6+', label: '6+ days' }
+];
+
+const TRAVELLER_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10];
 
 export default function MalaysiaHome({
   packages,
   tickets,
   hotels,
   transport,
+  visas = [],
+  userEmail = '',
   userRole = 'guest',
   currentAgent,
   globalSettings,
   imageMap,
   onNavigate,
-  onRequestLogin,
-  onSubmitFlightInquiry
+  onSubmitFlightInquiry,
+  onSubmitVisaApplication
 }: MalaysiaHomeProps) {
   const { formatPrice, geoInfo } = useCurrencyRate();
-  const settings: GlobalSettings = {
-    ...DEFAULT_GLOBAL_SETTINGS,
-    ...globalSettings,
-    customerMedia: Array.isArray(globalSettings?.customerMedia)
-      ? globalSettings.customerMedia
-      : DEFAULT_CUSTOMER_MEDIA,
-    socialChannels: Array.isArray(globalSettings?.socialChannels)
-      ? globalSettings.socialChannels
-      : DEFAULT_SOCIAL_CHANNELS,
-    otaPartners: Array.isArray(globalSettings?.otaPartners)
-      ? globalSettings.otaPartners
-      : DEFAULT_OTA_PARTNERS,
-    hotelPartnerLogos: Array.isArray(globalSettings?.hotelPartnerLogos)
-      ? globalSettings.hotelPartnerLogos
-      : DEFAULT_HOTEL_PARTNER_LOGOS,
-    flightPartnerLogos: Array.isArray(globalSettings?.flightPartnerLogos)
-      ? globalSettings.flightPartnerLogos
-      : DEFAULT_FLIGHT_PARTNER_LOGOS,
-    availableFlights:
-      Array.isArray(globalSettings?.availableFlights) && globalSettings.availableFlights.length > 0
-        ? globalSettings.availableFlights
-        : DEFAULT_AVAILABLE_FLIGHTS
-  };
+  const { has: isWishlisted, toggle: toggleWishlist } = useWishlist();
 
-  // Hero state (Discover step: Origin Country, Destination/Query, Duration, Travellers)
+  const settings: GlobalSettings = useMemo(
+    () => ({
+      ...DEFAULT_GLOBAL_SETTINGS,
+      ...globalSettings,
+      customerMedia: Array.isArray(globalSettings?.customerMedia)
+        ? globalSettings.customerMedia
+        : DEFAULT_CUSTOMER_MEDIA,
+      socialChannels: Array.isArray(globalSettings?.socialChannels)
+        ? globalSettings.socialChannels
+        : DEFAULT_SOCIAL_CHANNELS,
+      otaPartners: Array.isArray(globalSettings?.otaPartners)
+        ? globalSettings.otaPartners
+        : DEFAULT_OTA_PARTNERS,
+      hotelPartnerLogos: Array.isArray(globalSettings?.hotelPartnerLogos)
+        ? globalSettings.hotelPartnerLogos
+        : DEFAULT_HOTEL_PARTNER_LOGOS,
+      flightPartnerLogos: Array.isArray(globalSettings?.flightPartnerLogos)
+        ? globalSettings.flightPartnerLogos
+        : DEFAULT_FLIGHT_PARTNER_LOGOS,
+      availableFlights:
+        Array.isArray(globalSettings?.availableFlights) && globalSettings.availableFlights.length > 0
+          ? globalSettings.availableFlights
+          : DEFAULT_AVAILABLE_FLIGHTS,
+      destinationSpotlights:
+        Array.isArray(globalSettings?.destinationSpotlights) &&
+        globalSettings.destinationSpotlights.length > 0
+          ? globalSettings.destinationSpotlights
+          : DEFAULT_DESTINATION_SPOTLIGHTS
+    }),
+    [globalSettings]
+  );
+
+  const siteCopy = useMemo(() => getSiteCopy(settings), [settings]);
+
+  // Discover & Self-Learning AI Search Engine state
+  type HeroServiceMode = 'all' | 'packages' | 'tickets' | 'hotels' | 'transfers' | 'flights';
+  const [heroServiceMode, setHeroServiceMode] = useState<HeroServiceMode>('all');
   const [heroSearch, setHeroSearch] = useState('');
-  const [heroCategory, setHeroCategory] = useState<'all' | 'packages' | 'tickets' | 'hotels' | 'transport'>('all');
   const [heroOrigin, setHeroOrigin] = useState<string>(() => {
     const code = (geoInfo?.countryCode || 'IN').toUpperCase();
     if (code === 'MY') return 'Malaysia';
@@ -146,13 +180,77 @@ export default function MalaysiaHome({
   });
   const [heroDuration, setHeroDuration] = useState<string>('ALL');
   const [heroPax, setHeroPax] = useState<number>(2);
-  const heroVideoRef = useRef<HTMLVideoElement>(null);
 
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiActiveQuery, setAiActiveQuery] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<AiSearchResultPayload | null>(null);
+  const [trendingHints, setTrendingHints] = useState<string[]>([]);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const lastSearchTapRef = useRef<number>(0);
+
+  const voiceSearchEnabled = settings.smartSearchConfig?.voiceSearchEnabled !== false;
+
+  const openVoiceCommand = () => {
+    if (!voiceSearchEnabled) return;
+    setVoiceModalOpen(true);
+  };
+
+  const handleSearchTouchEnd = () => {
+    if (!voiceSearchEnabled) return;
+    const now = Date.now();
+    if (now - lastSearchTapRef.current <= 360) {
+      lastSearchTapRef.current = 0;
+      setVoiceModalOpen(true);
+    } else {
+      lastSearchTapRef.current = now;
+    }
+  };
+
+  useEffect(() => {
+    fetch('/api/ai/insights')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.ok && Array.isArray(data.trendingKeywords) && data.trendingKeywords.length > 0) {
+          setTrendingHints(data.trendingKeywords.slice(0, 4));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Carousel refs for crisp < > arrow scrolling
+  const destCarouselRef = useRef<HTMLDivElement>(null);
+  const toursCarouselRef = useRef<HTMLDivElement>(null);
+  const ticketsCarouselRef = useRef<HTMLDivElement>(null);
+  const hotelsCarouselRef = useRef<HTMLDivElement>(null);
+  const transportCarouselRef = useRef<HTMLDivElement>(null);
+
+  const scrollCarousel = (ref: React.RefObject<HTMLDivElement | null>, dir: 'left' | 'right') => {
+    const el = ref.current;
+    if (!el) return;
+    const step = Math.max(280, Math.round(el.clientWidth * 0.78));
+    el.scrollBy({ left: dir === 'left' ? -step : step, behavior: 'smooth' });
+  };
+
+  // Lightbox & quick view & flight inquiry modal state
+  const [activeLightboxMedia, setActiveLightboxMedia] = useState<CustomerMediaItem | null>(null);
+  const [quickViewPackage, setQuickViewPackage] = useState<Package | null>(null);
+  const [inquiryFlight, setInquiryFlight] = useState<AvailableFlight | null>(null);
+  const [flightGuestName, setFlightGuestName] = useState('');
+  const [flightGuestEmail, setFlightGuestEmail] = useState('');
+  const [flightGuestPhone, setFlightGuestPhone] = useState('');
+  const [flightPaxCount, setFlightPaxCount] = useState(2);
+  const [flightNotes, setFlightNotes] = useState('');
+  const [flightSubmitting, setFlightSubmitting] = useState(false);
+  const [flightSubmittedMsg, setFlightSubmittedMsg] = useState<string | null>(null);
+
+  // Hero video state
+  const heroVideoRef = useRef<HTMLVideoElement>(null);
   const isExpressHost = (): boolean =>
     typeof window !== 'undefined' &&
     (window.location.hostname.includes('run.app') || window.location.hostname === 'localhost');
 
-  // Unified Active Hero & Featured Video state (Firestore cloud state takes strict precedence over localStorage)
   const resolvePreferredVideoUrl = (): string => {
     const hasExplicitSource = Boolean(settings.heroVideoSource);
     const isUploadMode =
@@ -163,7 +261,6 @@ export default function MalaysiaHome({
     if (isUploadMode) {
       const warmBlob = getWarmMemoryBlobUrl('hero_background_video', settings.heroVideoFileName);
       if (warmBlob) return warmBlob;
-
       if (isUniversalHttpVideoUrl(settings.heroVideoUrl)) {
         return getWarmHttpBlobUrl(settings.heroVideoUrl) || settings.heroVideoUrl!;
       }
@@ -174,8 +271,6 @@ export default function MalaysiaHome({
       if (serverUpload && (isUniversalHttpVideoUrl(serverUpload) || (isExpressHost() && serverUpload.startsWith('/api/cms-video/')))) {
         return getWarmHttpBlobUrl(serverUpload) || serverUpload;
       }
-      // Do NOT download DEFAULT_SCENIC_HERO_VIDEO while resolving uploaded firestore-video:// blob;
-      // show 0ms poster frame until IndexedDB/chunks finish cleanly!
       return '';
     }
 
@@ -186,61 +281,30 @@ export default function MalaysiaHome({
     return getWarmHttpBlobUrl(DEFAULT_SCENIC_HERO_VIDEO) || DEFAULT_SCENIC_HERO_VIDEO;
   };
 
-  const [activeHeroVideoUrl, setActiveHeroVideoUrl] = useState<string>(resolvePreferredVideoUrl);
+  const [activeHeroVideoUrl, setActiveHeroVideoUrl] = useState<string>(() => {
+    const hasCustomUpload =
+      settings.heroVideoSource === 'upload' || isUploadedVideoUrl(settings.heroVideoUrl);
+    if (hasCustomUpload) return resolvePreferredVideoUrl();
+    return '';
+  });
   const [heroVideoReady, setHeroVideoReady] = useState<boolean>(false);
-  const heroPosterUrl = settings.heroFallbackImage || getHeroPosterCache() || imageMap.kl;
+  const heroPosterUrl = settings.heroFallbackImage || gfkAviationHeroImg;
 
   useEffect(() => {
     setHeroVideoReady(false);
   }, [activeHeroVideoUrl]);
 
-  // Listen for instant local admin video changes
-  useEffect(() => {
-    const handleVideoUpdated = (event: any) => {
-      const { videoUrl, serverUrl, fileName } = event.detail || {};
-      const preferredPlayable =
-        (videoUrl && !String(videoUrl).startsWith('firestore-video://') ? videoUrl : null) ||
-        (isUniversalHttpVideoUrl(serverUrl) ? getWarmHttpBlobUrl(serverUrl) || serverUrl : null) ||
-        (serverUrl && isExpressHost() && String(serverUrl).startsWith('/api/cms-video/') ? serverUrl : null);
-
-      if (preferredPlayable) {
-        setActiveHeroVideoUrl((prev) => (prev !== preferredPlayable ? preferredPlayable : prev));
-        return;
-      }
-
-      if (serverUrl && String(serverUrl).startsWith('firestore-video://')) {
-        loadVideoBlob('hero_background_video', fileName || settings.heroVideoFileName, serverUrl).then(
-          (blobUrl) => {
-            if (blobUrl) {
-              setActiveHeroVideoUrl((prev) => (prev !== blobUrl ? blobUrl : prev));
-            }
-          }
-        );
-      }
-    };
-
-    window.addEventListener('gfk-video-updated', handleVideoUpdated);
-    return () => {
-      window.removeEventListener('gfk-video-updated', handleVideoUpdated);
-    };
-  }, [settings.heroVideoFileName]);
-
-  // Keep video playing in continuous loop without stopping on re-renders
   useEffect(() => {
     const el = heroVideoRef.current;
     if (!el || !activeHeroVideoUrl) return;
     el.loop = true;
     el.muted = true;
-    const playPromise = el.play();
-    if (playPromise !== undefined) {
-      playPromise.catch(() => {
-        el.muted = true;
-        el.play().catch(() => {});
-      });
-    }
+    el.play().catch(() => {
+      el.muted = true;
+      el.play().catch(() => {});
+    });
   }, [activeHeroVideoUrl]);
 
-  // Reactively sync when Firestore settings update from any browser, Netlify, or Phone
   useEffect(() => {
     let isMounted = true;
     const incomingUrl = settings.heroVideoUrl || settings.featuredVideoEmbedUrl;
@@ -249,1879 +313,1464 @@ export default function MalaysiaHome({
 
     if (isUploadMode) {
       ensureUploadedVideoSyncedToServer('hero_background_video', settings.heroVideoFileName);
-
-      // 1. Universal Firebase Storage HTTPS URL -> check local Cache API for <10ms playback, else stream directly
       if (isUniversalHttpVideoUrl(incomingUrl)) {
-        setActiveHeroVideoUrl((prev) => {
-          if (prev && prev.startsWith('blob:') && getWarmHttpBlobUrl(incomingUrl) === prev) return prev;
-          return prev !== incomingUrl! ? incomingUrl! : prev;
-        });
-        getCachedPlayableVideoUrl(incomingUrl!).then((resolved) => {
-          if (!isMounted) return;
-          if (resolved && resolved.startsWith('blob:')) {
-            setActiveHeroVideoUrl((prev) => (prev !== resolved ? resolved : prev));
-          } else {
-            cacheHttpVideoInBackground(incomingUrl).catch(() => {});
-          }
-        });
+        const warm = getWarmHttpBlobUrl(incomingUrl);
+        setActiveHeroVideoUrl(warm || incomingUrl!);
+        if (!warm) {
+          cacheHttpVideoInBackground(incomingUrl!);
+        }
         return () => {
           isMounted = false;
         };
       }
-
-      // 2. Reconstruct from IndexedDB / Firestore chunks (`cms_video_chunks`) or AI Studio server
-      loadVideoBlob('hero_background_video', settings.heroVideoFileName, incomingUrl).then((resolvedUrl) => {
-        if (!isMounted || !resolvedUrl) return;
-        if (!resolvedUrl.startsWith('firestore-video://')) {
-          setActiveHeroVideoUrl((prev) => (prev !== resolvedUrl ? resolvedUrl : prev));
-        }
+      loadVideoBlob('hero_background_video', settings.heroVideoFileName, incomingUrl).then((blobUrl) => {
+        if (!isMounted) return;
+        if (blobUrl) setActiveHeroVideoUrl(blobUrl);
+        else setActiveHeroVideoUrl(DEFAULT_SCENIC_HERO_VIDEO);
       });
-
-      return () => {
-        isMounted = false;
-      };
+    } else if (incomingUrl && !incomingUrl.includes('viddler.com')) {
+      getCachedPlayableVideoUrl(incomingUrl).then((playable) => {
+        if (isMounted && playable) setActiveHeroVideoUrl(playable);
+      });
     }
-
-    const targetUrl =
-      incomingUrl && !incomingUrl.includes('viddler.com') && !incomingUrl.startsWith('firestore-video://')
-        ? incomingUrl
-        : DEFAULT_SCENIC_HERO_VIDEO;
-
-    setActiveHeroVideoUrl((prev) => {
-      const warm = getWarmHttpBlobUrl(targetUrl);
-      const next = warm || targetUrl;
-      return prev !== next ? next : prev;
-    });
-    getCachedPlayableVideoUrl(targetUrl).then((resolved) => {
-      if (!isMounted) return;
-      if (resolved && resolved.startsWith('blob:')) {
-        setActiveHeroVideoUrl((prev) => (prev !== resolved ? resolved : prev));
-      } else {
-        cacheHttpVideoInBackground(targetUrl).catch(() => {});
-      }
-    });
 
     return () => {
       isMounted = false;
     };
-  }, [
-    settings.heroVideoUrl,
-    settings.featuredVideoEmbedUrl,
-    settings.heroVideoSource,
-    settings.heroVideoFileName,
-    (settings as any)._updatedAt
-  ]);
+  }, [settings.heroVideoUrl, settings.featuredVideoEmbedUrl, settings.heroVideoSource, settings.heroVideoFileName]);
 
-  // Responsive viewport lock so only the active Mobile OR Desktop tree is mounted (guarantees unique DOM section IDs)
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 768 : false
-  );
-
+  // Listen to Home section anchor scrolls
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(max-width: 767px)');
-    const updateViewport = () => setIsMobileViewport(mq.matches);
-    updateViewport();
-    mq.addEventListener('change', updateViewport);
-    return () => mq.removeEventListener('change', updateViewport);
-  }, []);
-
-  // Priority Malaysia Activities & Packages state
-  const [selectedLocation, setSelectedLocation] = useState<string>('ALL');
-  const [selectedQuickCategory, setSelectedQuickCategory] = useState<string>('ALL');
-  const [activeDesktopTab, setActiveDesktopTab] = useState<'all' | 'tickets' | 'hotels' | 'packages'>('all');
-
-  const quickCategoryOptions: Array<{
-    id: string;
-    label: string;
-    targetId: string;
-    keywords: string[];
-  }> = [
-    { id: 'ALL', label: 'All Experiences', targetId: HOME_SECTIONS.packages, keywords: [] },
-    {
-      id: 'luxury',
-      label: 'Luxury Escapes',
-      targetId: HOME_SECTIONS.packages,
-      keywords: ['luxury', '5-star', '5 star', 'resort', 'villa', 'yacht', 'ritz', 'four seasons', 'mandarin', 'shangri', 'private']
-    },
-    {
-      id: 'family',
-      label: 'Family Fun',
-      targetId: HOME_SECTIONS.packages,
-      keywords: ['family', 'theme park', 'lagoon', 'skyworlds', 'aquaria', 'zoo', 'genting', 'sunway', 'cameron']
-    },
-    {
-      id: 'adventure',
-      label: 'Adventure',
-      targetId: HOME_SECTIONS.packages,
-      keywords: ['adventure', 'kinabalu', 'island', 'semporna', 'mabul', 'skybridge', 'sabah', 'langkawi', 'caves', 'cable']
-    },
-    {
-      id: 'transfers',
-      label: 'Private Transfers',
-      targetId: HOME_SECTIONS.packages,
-      keywords: ['transfer', 'chauffeur', 'klia', 'private', 'van', 'mpv']
-    },
-    {
-      id: 'attractions',
-      label: 'Attraction Tickets',
-      targetId: HOME_SECTIONS.tickets,
-      keywords: ['ticket', 'pass', 'tower', 'sky', 'park', 'cable']
-    },
-    {
-      id: 'hotels',
-      label: 'Hotels & Resorts',
-      targetId: HOME_SECTIONS.hotels,
-      keywords: ['hotel', 'resort', '5-star', '4-star', 'suite']
-    },
-    {
-      id: 'dining',
-      label: 'Dining',
-      targetId: HOME_SECTIONS.packages,
-      keywords: ['dining', 'food', 'dinner', 'michelin', 'restaurant', 'cruise', 'penang']
-    }
-  ];
-
-  const handleSelectQuickCategory = (catId: string) => {
-    setSelectedQuickCategory(catId);
-    const chosen = quickCategoryOptions.find((c) => c.id === catId);
-    const targetSection = chosen?.targetId || HOME_SECTIONS.packages;
-    if (catId === 'hotels') setActiveDesktopTab('hotels');
-    else if (catId === 'attractions') setActiveDesktopTab('tickets');
-    else setActiveDesktopTab('packages');
-    requestAnimationFrame(() => {
-      scrollToHomeSection(targetSection, false);
-    });
-  };
-
-  const scrollToDesktopSection = (tabId: 'all' | 'tickets' | 'hotels' | 'packages', targetId: string) => {
-    setActiveDesktopTab(tabId);
-    requestAnimationFrame(() => {
-      scrollToHomeSection(targetId, false);
-    });
-  };
-
-  useEffect(() => {
-    const handleSectionFocus = (e: Event) => {
-      const detail = (e as CustomEvent<{ sectionId?: string }>).detail;
-      const id = detail?.sectionId;
-      if (
-        id === HOME_SECTIONS.tickets ||
-        id === HOME_SECTIONS.hotels ||
-        id === HOME_SECTIONS.packages
-      ) {
-        setActiveDesktopTab(id);
+    const onSectionScroll = (e: any) => {
+      if (e?.detail?.sectionId) {
+        scrollToHomeSection(e.detail.sectionId);
       }
     };
-    window.addEventListener(HOME_SECTION_EVENT, handleSectionFocus);
-    return () => window.removeEventListener(HOME_SECTION_EVENT, handleSectionFocus);
+    window.addEventListener(HOME_SECTION_EVENT, onSectionScroll);
+    return () => window.removeEventListener(HOME_SECTION_EVENT, onSectionScroll);
   }, []);
 
-  useEffect(() => {
-    if (isMobileViewport || typeof window === 'undefined' || !('IntersectionObserver' in window)) return;
-    const sectionMap: Array<{ id: string; tab: 'tickets' | 'hotels' | 'packages' }> = [
-      { id: HOME_SECTIONS.tickets, tab: 'tickets' },
-      { id: HOME_SECTIONS.hotels, tab: 'hotels' },
-      { id: HOME_SECTIONS.packages, tab: 'packages' }
-    ];
+  const resolveImage = (imgKey: string | undefined, fallbackKey = 'kl'): string => {
+    if (!imgKey) return imageMap[fallbackKey] || imageMap.kl || '';
+    if (
+      imgKey.startsWith('http://') ||
+      imgKey.startsWith('https://') ||
+      imgKey.startsWith('/') ||
+      imgKey.startsWith('data:')
+    ) {
+      return imgKey;
+    }
+    return imageMap[imgKey] || imageMap[fallbackKey] || imageMap.kl || '';
+  };
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((entry) => entry.isIntersecting)
-          .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
-        if (visible.length > 0) {
-          const match = sectionMap.find((item) => item.id === visible[0].target.id);
-          if (match) {
-            setActiveDesktopTab(match.tab);
-          }
-        }
-      },
-      { rootMargin: '-25% 0px -55% 0px', threshold: [0.1, 0.3] }
-    );
-
-    sectionMap.forEach(({ id }) => {
-      const el = document.getElementById(id);
-      if (el) observer.observe(el);
+  // Sort newly published/updated services first so Admin additions appear immediately
+  const sortLiveFirst = <T extends { _updatedAt?: number; trending?: boolean }>(items: T[]) =>
+    [...items].sort((a, b) => {
+      const ta = Number(a._updatedAt || 0);
+      const tb = Number(b._updatedAt || 0);
+      if (ta !== tb) return tb - ta;
+      return (b.trending ? 1 : 0) - (a.trending ? 1 : 0);
     });
 
-    return () => observer.disconnect();
-  }, [isMobileViewport]);
-
-  // Hotel Contracts filter state
-  const [hotelCategoryFilter, setHotelCategoryFilter] = useState<string>('ALL');
-
-  // Customer Media state (for carousel mode & lightbox)
-  const [carouselIdx, setCarouselIdx] = useState(0);
-  const [activeLightboxMedia, setActiveLightboxMedia] = useState<CustomerMediaItem | null>(null);
-
-  const resolveImage = (keyOrUrl?: string, fallbackKey = 'kl') => {
-    if (!keyOrUrl) return imageMap[fallbackKey] || imageMap.kl;
-    if (keyOrUrl.startsWith('http') || keyOrUrl.startsWith('/') || keyOrUrl.startsWith('data:')) {
-      return keyOrUrl;
-    }
-    return imageMap[keyOrUrl] || imageMap[fallbackKey] || imageMap.kl;
-  };
-
-  const handleHeroSearchSubmit = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const searchPayload = {
-      query: heroSearch,
-      duration: heroDuration,
-      originCountry: heroOrigin,
-      pax: heroPax,
-      fromExplore: true
-    };
-    if (heroCategory === 'tickets') {
-      onNavigate('/tickets', searchPayload);
-    } else if (heroCategory === 'hotels') {
-      onNavigate('/hotels', searchPayload);
-    } else if (heroCategory === 'transport') {
-      onNavigate('/transport', searchPayload);
-    } else if (heroSearch.trim()) {
-      const smartEval = evaluateCatalogSearch(
-        heroSearch,
-        { packages, tickets, hotels, transport },
-        'packages'
-      );
-      onNavigate(smartEval.bestRoute, searchPayload);
-    } else {
-      onNavigate('/search', searchPayload);
-    }
-  };
-
-  const malaysiaLocations = [
-    { id: 'ALL', label: 'All Malaysia' },
-    { id: 'Kuala Lumpur', label: 'Kuala Lumpur' },
-    { id: 'Langkawi', label: 'Langkawi' },
-    { id: 'Penang', label: 'Penang' },
-    { id: 'Sabah', label: 'Sabah & Borneo' },
-    { id: 'Genting', label: 'Genting Highlands' },
-    { id: 'Cameron', label: 'Cameron Highlands' },
-    { id: 'Semporna', label: 'Semporna & Mabul' },
-    { id: 'Melaka', label: 'Melaka' }
-  ];
-
-  // Filter packages, tickets & hotels by selectedLocation + selectedQuickCategory
-  const matchesLocation = (text?: string) => {
-    if (selectedLocation === 'ALL') return true;
-    if (!text) return false;
-    return text.toLowerCase().includes(selectedLocation.toLowerCase());
-  };
-
-  const matchesQuickCategory = (haystack: string) => {
-    if (selectedQuickCategory === 'ALL' || selectedQuickCategory === 'attractions' || selectedQuickCategory === 'hotels') {
-      return true;
-    }
-    const activeCat = quickCategoryOptions.find((c) => c.id === selectedQuickCategory);
-    if (!activeCat || activeCat.keywords.length === 0) return true;
-    const lower = haystack.toLowerCase();
-    return activeCat.keywords.some((kw) => lower.includes(kw));
-  };
-
-  const locationPackages = packages.filter(
-    (p) => matchesLocation(p.destination) || matchesLocation(p.title)
+  const livePackages = useMemo(
+    () => sortLiveFirst(packages.filter(isCatalogItemLive)),
+    [packages]
   );
-  const categoryMatchedPackages = locationPackages.filter((p) =>
-    matchesQuickCategory(`${p.title} ${p.description} ${p.category} ${(p.tags || []).join(' ')} ${p.destination}`)
-  );
-  const filteredPackages = categoryMatchedPackages.length > 0 ? categoryMatchedPackages : locationPackages;
 
-  const supplierCfg = getMergedSupplierConfig(settings);
-  const publishedTickets = tickets.filter((t) => t.supplierPublished !== false);
-  const locationTickets = publishedTickets.filter(
-    (t) => matchesLocation(t.location) || matchesLocation(t.name)
-  );
-  const categoryMatchedTickets = locationTickets.filter((t) =>
-    matchesQuickCategory(`${t.name} ${t.category || ''} ${t.location || ''} ${t.info || ''}`)
-  );
-  const filteredTickets = categoryMatchedTickets.length > 0 ? categoryMatchedTickets : locationTickets;
+  const supplierCfg = useMemo(() => getMergedSupplierConfig(settings), [settings]);
 
-  // Filtered hotels for Direct Hotel Contracts section
-  const baseHotels = hotels.filter((h) => {
-    if (hotelCategoryFilter === 'ALL') return true;
-    return h.cat === hotelCategoryFilter;
-  });
-  const categoryMatchedHotels = baseHotels.filter((h) =>
-    matchesQuickCategory(`${h.name} ${h.cat} ${h.location || ''} ${h.instructions || ''}`)
+  const liveTickets = useMemo(
+    () => sortLiveFirst(tickets.filter(isCatalogItemLive)),
+    [tickets]
   );
-  const filteredHotels = categoryMatchedHotels.length > 0 ? categoryMatchedHotels : baseHotels;
-  const [quickViewPackage, setQuickViewPackage] = useState<Package | null>(null);
 
-  // Marquee class computation based on Admin Portal settings
-  const speed = settings.mediaAnimationSpeed || 'normal';
-  const direction = settings.mediaSlideDirection || 'left';
-  const marqueeClass = `gfk-marquee-${direction}-${speed}`;
+  const liveHotels = useMemo(
+    () => sortLiveFirst(hotels.filter(isCatalogItemLive)),
+    [hotels]
+  );
+
+  const liveTransport = useMemo(
+    () => sortLiveFirst(transport.filter(isCatalogItemLive)),
+    [transport]
+  );
+
+  const activeSpotlights = useMemo(
+    () => (settings.destinationSpotlights || DEFAULT_DESTINATION_SPOTLIGHTS).filter((d) => d.enabled !== false),
+    [settings.destinationSpotlights]
+  );
+
+  const activeFlights = useMemo(
+    () => (settings.availableFlights || []).filter((f) => f.enabled !== false),
+    [settings.availableFlights]
+  );
+
+  const activePosters = useMemo(
+    () => (settings.packagePosters || []).filter((p) => p.enabled !== false),
+    [settings.packagePosters]
+  );
 
   const customerMediaList = settings.customerMedia || DEFAULT_CUSTOMER_MEDIA;
   const activeSocials = (settings.socialChannels || DEFAULT_SOCIAL_CHANNELS).filter(
     (s) => s.enabled !== false
   );
-  const otaPartnersList = settings.otaPartners || DEFAULT_OTA_PARTNERS;
 
-  // Curated Malaysia Destination Spotlights
-  const destinationSpotlights = [
-    {
-      name: 'Kuala Lumpur & KLCC',
-      region: 'Federal Territory',
-      tagline: 'Petronas Twin Towers, Batu Caves & Rooftop Dining',
-      fromPrice: 43,
-      image: imageMap.kl,
-      filterKey: 'Kuala Lumpur',
-      countLabel: '18+ Tours & Passes'
-    },
-    {
-      name: 'Langkawi Archipelago',
-      region: 'Kedah, Andaman Sea',
-      tagline: 'Overwater Villas, SkyBridge, Sunset Yachts & Mangroves',
-      fromPrice: 219,
-      image: imageMap.langkawi,
-      filterKey: 'Langkawi',
-      countLabel: '12+ Island Experiences'
-    },
-    {
-      name: 'Sabah & Semporna',
-      region: 'Malaysian Borneo',
-      tagline: 'Mount Kinabalu, Orangutans & Mabul Water Bungalows',
-      fromPrice: 2150,
-      image: imageMap.sabah,
-      filterKey: 'Sabah',
-      countLabel: '9+ Expeditions'
-    },
-    {
-      name: 'George Town, Penang',
-      region: 'UNESCO World Heritage',
-      tagline: 'Peranakan Mansions, Penang Hill & Michelin Street Food',
-      fromPrice: 219,
-      image: imageMap.penang,
-      filterKey: 'Penang',
-      countLabel: '14+ Heritage Trails'
-    },
-    {
-      name: 'Genting Highlands',
-      region: 'Pahang Cloud Resort',
-      tagline: 'SkyWorlds Theme Park, Awana SkyWay & Mountain Resorts',
-      fromPrice: 130,
-      image: imageMap.genting,
-      filterKey: 'Genting',
-      countLabel: '10+ Passes & Transfers'
-    },
-    {
-      name: 'Cameron Highlands',
-      region: 'Pahang Tea Country',
-      tagline: 'BOH Tea Sanctuaries, Mossy Forest 4x4 & Strawberry Farms',
-      fromPrice: 700,
-      image: imageMap.cameron,
-      filterKey: 'Cameron',
-      countLabel: '8+ Highland Tours'
+  const runAiTripSearch = async (
+    overrideQuery?: string,
+    overrideMode?: HeroServiceMode,
+    overridePax?: number,
+    overrideDuration?: string
+  ) => {
+    const q = (overrideQuery ?? heroSearch).trim();
+    const mode = overrideMode ?? heroServiceMode;
+    const effectivePax = overridePax ?? heroPax;
+    const effectiveDuration = overrideDuration ?? heroDuration;
+
+    const defaultTabQueries: Record<HeroServiceMode, string> = {
+      all: 'Top Malaysia holiday package with hotel, tickets & transfer',
+      packages: 'Best Malaysia holiday tour packages',
+      tickets: 'Top Malaysia attraction tickets',
+      hotels: 'Best contracted Malaysia hotels',
+      transfers: 'Malaysia private airport & city transfers',
+      flights: 'Malaysia flight allocations & group fares'
+    };
+    const effectiveQuery = q || defaultTabQueries[mode];
+
+    setAiPanelOpen(true);
+    setAiActiveQuery(effectiveQuery);
+    setAiLoading(true);
+    setAiError(null);
+
+    setTimeout(() => {
+      document
+        .getElementById('gfk-ai-results-workspace')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+
+    try {
+      const compactSnapshot = {
+        packages: livePackages.slice(0, 40).map((p) => ({
+          id: p.id,
+          title: p.title,
+          destination: p.destination,
+          category: p.category,
+          base_price: getPackageDisplayPrice(p),
+          duration_days: p.duration_days,
+          durationLabel: p.durationLabel,
+          image: p.image,
+          subtitle: p.subtitle,
+          description: p.description,
+          trending: p.trending
+        })),
+        tickets: liveTickets.slice(0, 50).map((t) => ({
+          id: t.id,
+          name: t.name,
+          location: t.location,
+          category: t.category,
+          price: getTicketDisplayPrice(t),
+          durationLabel: t.durationLabel,
+          image: t.image,
+          subtitle: t.subtitle,
+          info: t.info,
+          description: t.description,
+          trending: t.trending
+        })),
+        hotels: liveHotels.slice(0, 40).map((h) => ({
+          id: h.id,
+          name: h.name,
+          location: h.location,
+          cat: h.cat,
+          price: getStartingCatalogPriceMyr(h, 'hotels'),
+          image: h.image,
+          subtitle: h.subtitle,
+          description: h.description,
+          trending: h.trending
+        })),
+        transport: liveTransport.slice(0, 30).map((tr) => ({
+          id: tr.id,
+          name: tr.name,
+          location: tr.location,
+          car: getStartingCatalogPriceMyr(tr, 'transport'),
+          durationLabel: tr.durationLabel,
+          image: tr.image,
+          subtitle: tr.subtitle,
+          description: tr.description,
+          trending: tr.trending
+        }))
+      };
+
+      const res = await apiFetch('/api/ai/search-and-build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: effectiveQuery,
+          categoryFocus: mode,
+          travelers: effectivePax,
+          originCountry: heroOrigin,
+          duration: effectiveDuration,
+          catalogSnapshot: compactSnapshot,
+          availableFlights: activeFlights,
+          smartSearchConfig: settings.smartSearchConfig
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `Request failed (${res.status})`);
+      }
+      setAiResult(data as AiSearchResultPayload);
+    } catch (err: any) {
+      setAiError(err?.message || 'Unable to reach GFK Smart Trip Builder right now.');
+      setAiResult(null);
+    } finally {
+      setAiLoading(false);
     }
+  };
+
+  const handleDiscoverSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    runAiTripSearch();
+  };
+
+  const handleVoiceCommandComplete = (payload: VoiceCommandCompletion) => {
+    setVoiceModalOpen(false);
+    setHeroSearch(payload.transcript);
+    const resolvedMode = payload.detectedMode || heroServiceMode;
+    setHeroServiceMode(resolvedMode);
+    if (payload.detectedPax) setHeroPax(payload.detectedPax);
+    if (payload.detectedDuration) setHeroDuration(payload.detectedDuration);
+    runAiTripSearch(
+      payload.transcript,
+      resolvedMode,
+      payload.detectedPax ?? heroPax,
+      payload.detectedDuration ?? heroDuration
+    );
+  };
+
+  const handleSubmitFlightRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inquiryFlight || !onSubmitFlightInquiry) return;
+    setFlightSubmitting(true);
+    setFlightSubmittedMsg(null);
+    try {
+      await onSubmitFlightInquiry({
+        airline: inquiryFlight.airline,
+        flightCode: inquiryFlight.flightNumber,
+        origin: `${inquiryFlight.originCity} (${inquiryFlight.originCode})`,
+        destination: `${inquiryFlight.destinationCity} (${inquiryFlight.destinationCode})`,
+        departureDate: inquiryFlight.departureDate,
+        pax: flightPaxCount,
+        inquiryType: 'fare_quote',
+        customerName: flightGuestName.trim(),
+        customerEmail: flightGuestEmail.trim(),
+        customerPhone: flightGuestPhone.trim(),
+        notes: flightNotes.trim()
+      });
+      setFlightSubmittedMsg('Inquiry received! Our Malaysia flight desk will reply shortly.');
+      setFlightGuestName('');
+      setFlightGuestEmail('');
+      setFlightGuestPhone('');
+      setFlightNotes('');
+    } catch {
+      setFlightSubmittedMsg('Could not submit right now. Please try WhatsApp support.');
+    } finally {
+      setFlightSubmitting(false);
+    }
+  };
+
+  const getPackageDisplayPrice = (pkg: Package): number => {
+    const base = getStartingCatalogPriceMyr(pkg, 'packages');
+    if (currentAgent && currentAgent.commission) {
+      return Math.round(base * (1 - Number(currentAgent.commission) / 100));
+    }
+    return base;
+  };
+
+  const getTicketDisplayPrice = (t: Ticket): number => {
+    const eff = resolveEffectiveTicketPrice(
+      t,
+      userRole,
+      currentAgent ? Number(currentAgent.commission) || 0 : 0,
+      supplierCfg
+    );
+    return eff > 0 ? eff : getStartingCatalogPriceMyr(t, 'tickets');
+  };
+
+  const heroTitlePrimary =
+    settings.heroTitleLine1 || 'Fly to Malaysia & book direct';
+  const heroTitleSecondary =
+    settings.heroTitleLine2 || 'with GFK Holidays';
+  const heroSubtitleText =
+    settings.heroSubtitle ||
+    'Search any activity, hotel, transfer or dream trip—our smart planner matches live local rates and builds custom packages instantly.';
+
+  const pkgMod = useMemo(() => getServiceModuleState(settings, 'packages'), [settings]);
+  const ticketMod = useMemo(() => getServiceModuleState(settings, 'tickets'), [settings]);
+  const hotelMod = useMemo(() => getServiceModuleState(settings, 'hotels'), [settings]);
+  const transferMod = useMemo(() => getServiceModuleState(settings, 'transport'), [settings]);
+  const flightMod = useMemo(() => getServiceModuleState(settings, 'flights'), [settings]);
+  const diningMod = useMemo(() => getServiceModuleState(settings, 'dining'), [settings]);
+  const visaMod = useMemo(() => getServiceModuleState(settings, 'visa'), [settings]);
+  const customModules = useMemo(
+    () => getMergedServiceModules(settings).filter((m) => m.isCustom && m.visible),
+    [settings]
+  );
+
+  const heroServiceTabs: Array<{
+    id: HeroServiceMode;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'all' as const, label: 'AI Trip Finder', icon: Sparkles },
+    ...(pkgMod.visible ? [{ id: 'packages' as const, label: 'Packages', icon: Compass }] : []),
+    ...(ticketMod.visible ? [{ id: 'tickets' as const, label: 'Tickets', icon: TicketIcon }] : []),
+    ...(hotelMod.visible ? [{ id: 'hotels' as const, label: 'Hotels', icon: Building2 }] : []),
+    ...(transferMod.visible ? [{ id: 'transfers' as const, label: 'Transfers', icon: Car }] : []),
+    ...(flightMod.visible ? [{ id: 'flights' as const, label: 'Flights', icon: Plane }] : [])
   ];
 
-  if (isMobileViewport) {
-    return (
-      <div className="flex flex-col w-full max-w-full overflow-x-clip">
-        <MobileB2CHome
-          packages={packages}
-          tickets={tickets}
-          hotels={hotels}
-          transport={transport}
-          userRole={userRole}
-          currentAgent={currentAgent}
-          globalSettings={settings}
-          imageMap={imageMap}
-          onNavigate={onNavigate}
-          onRequestLogin={onRequestLogin}
-          onSubmitFlightInquiry={onSubmitFlightInquiry}
-        />
-      </div>
-    );
-  }
+  const heroTabMeta: Record<HeroServiceMode, { placeholder: string; ctaLabel: string }> = {
+    all: {
+      placeholder: 'e.g. 4 days KL & Langkawi with 4★ hotel & Sunway Lagoon',
+      ctaLabel: 'Search & Build Trip'
+    },
+    packages: {
+      placeholder: 'e.g. 4D3N Langkawi island package or KL & Genting family tour',
+      ctaLabel: 'Search Packages'
+    },
+    tickets: {
+      placeholder: 'e.g. Sunway Lagoon, Petronas Towers, Langkawi SkyCab',
+      ctaLabel: 'Find Tickets'
+    },
+    hotels: {
+      placeholder: 'e.g. KLCC 5★ hotel, Langkawi beach resort, Penang stay',
+      ctaLabel: 'Find Hotels'
+    },
+    transfers: {
+      placeholder: 'e.g. KLIA to KLCC private MPV, Genting day transfer',
+      ctaLabel: 'Find Transfers'
+    },
+    flights: {
+      placeholder: 'e.g. KUL to Langkawi, Penang, Kota Kinabalu group fares',
+      ctaLabel: 'Search Flights'
+    }
+  };
+
+  const adminQuickPrompts =
+    Array.isArray(settings.smartSearchConfig?.quickPrompts) &&
+    settings.smartSearchConfig!.quickPrompts!.filter(Boolean).length > 0
+      ? settings.smartSearchConfig!.quickPrompts!.filter(Boolean)
+      : [
+          '4 days Kuala Lumpur & Genting family trip with hotel & tickets',
+          'Langkawi 3 days couple escape with island hopping',
+          'Sunway Lagoon tickets & private transfer',
+          ...(trendingHints.length > 0 ? [`${trendingHints[0]} Malaysia package`] : [])
+        ];
+  const quickAiPrompts = adminQuickPrompts.slice(0, 4);
 
   return (
-    <div className="flex flex-col w-full max-w-full overflow-x-clip">
+    <div className="bg-white min-h-screen text-[#0D1B3E] pb-24 md:pb-16">
       {/* =====================================================================
-          DESKTOP B2C HOMEPAGE (Tablets & Desktop Viewports)
+          1. GFK HOLIDAYS SIGNATURE AVIATION HERO + SMART TRIP BUILDER
       ===================================================================== */}
-      <div className="flex flex-col">
-        {/* =====================================================================
-            1. HERO SECTION WITH MALAYSIA VIDEO BACKGROUND (ADMIN-MANAGED)
-        ===================================================================== */}
-        <section className="relative mx-4 md:mx-8 mt-4 rounded-3xl overflow-hidden bg-zinc-950 border border-zinc-800/80 shadow-xl">
-        {/* Background Video & 0ms Instant Poster Backdrop */}
-        <div className="absolute inset-0 overflow-hidden pointer-events-none select-none bg-zinc-950">
-          {heroPosterUrl && (
+      <section className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 pt-1.5 sm:pt-5">
+        <div className="relative rounded-[22px] sm:rounded-[34px] overflow-hidden bg-[#0A2540] shadow-[0_14px_40px_rgba(13,27,62,0.14)]">
+          {/* Signature Malaysia Aviation Cover */}
+          <div className="absolute inset-0">
             <img
               src={heroPosterUrl}
-              alt=""
-              aria-hidden="true"
-              className="absolute inset-0 w-full h-full object-cover scale-105 pointer-events-none select-none"
+              alt="GFK Holidays aircraft flying over Kuala Lumpur skyline and Langkawi islands"
+              referrerPolicy="no-referrer"
+              className={`w-full h-full object-cover object-center transition-opacity duration-700 ${
+                heroVideoReady && activeHeroVideoUrl ? 'opacity-0' : 'opacity-100'
+              }`}
             />
-          )}
-          <div className="absolute inset-0 w-full h-full flex items-center justify-center">
-            {(() => {
-              const src = activeHeroVideoUrl;
-              if (!src) return null;
-              const isDirectVideo = isDirectVideoSource(src);
-              if (isDirectVideo) {
-                return (
-                  <video
-                    ref={heroVideoRef}
-                    key={src}
-                    src={src}
-                    poster={heroPosterUrl}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    preload="auto"
-                    controls={false}
-                    disablePictureInPicture
-                    disableRemotePlayback
-                    tabIndex={-1}
-                    aria-hidden="true"
-                    onContextMenu={(e) => e.preventDefault()}
-                    onKeyDown={(e) => e.preventDefault()}
-                    onLoadedData={() => setHeroVideoReady(true)}
-                    onCanPlay={() => setHeroVideoReady(true)}
-                    onEnded={(e) => {
-                      const v = e.currentTarget;
-                      v.currentTime = 0;
-                      v.play().catch(() => {});
-                    }}
-                    onPause={(e) => {
-                      const v = e.currentTarget;
-                      if (!document.hidden && !v.ended) {
-                        v.play().catch(() => {});
-                      }
-                    }}
-                    onError={() => {
-                      loadVideoBlob(
-                        'hero_background_video',
-                        settings.heroVideoFileName,
-                        settings.heroVideoUrl
-                      ).then((blobUrl) => {
-                        if (blobUrl && blobUrl !== src && !blobUrl.startsWith('firestore-video://')) {
-                          setActiveHeroVideoUrl(blobUrl);
-                        } else if (src !== DEFAULT_SCENIC_HERO_VIDEO) {
-                          setActiveHeroVideoUrl(DEFAULT_SCENIC_HERO_VIDEO);
-                        }
-                      });
-                    }}
-                    className={`w-full h-full object-cover scale-105 pointer-events-none select-none transition-opacity duration-300 ${
-                      heroVideoReady ? 'opacity-100' : 'opacity-0'
-                    }`}
-                    style={{ pointerEvents: 'none', userSelect: 'none' }}
-                  />
-                );
-              }
-              return (
-                <iframe
-                  key={src}
-                  src={src}
-                  className="w-full h-full object-cover scale-105 pointer-events-none border-0"
-                  style={{ aspectRatio: '16/9' }}
-                  allow="autoplay; fullscreen"
-                  allowFullScreen
-                  title="Malaysia Experience Video"
-                />
-              );
-            })()}
+            {activeHeroVideoUrl && (
+              <video
+                ref={heroVideoRef}
+                src={activeHeroVideoUrl}
+                poster={heroPosterUrl}
+                autoPlay
+                muted
+                loop
+                playsInline
+                onCanPlay={() => setHeroVideoReady(true)}
+                onError={() => setHeroVideoReady(false)}
+                className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-700 ${
+                  heroVideoReady ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+            )}
+            {/* Smooth High-Contrast Aviation Scrim */}
+            <div
+              className="absolute inset-0"
+              style={{
+                background:
+                  'linear-gradient(180deg, rgba(7,26,56,0.74) 0%, rgba(10,37,82,0.52) 48%, rgba(8,28,58,0.68) 100%)'
+              }}
+            />
           </div>
-          {/* Color tint from Admin settings */}
-          <div
-            className="absolute inset-0 mix-blend-multiply pointer-events-none"
-            style={{
-              backgroundColor: settings.heroBgColor || '#091e1a',
-              opacity: (settings.heroOverlayOpacity ?? 60) / 100
-            }}
-          />
-          {/* Measured contrast scrim guaranteeing >= 4.5:1 legibility */}
-          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/65 to-zinc-950/35 pointer-events-none" />
-        </div>
 
-        {/* Hero Foreground Content */}
-        <div className="relative z-20 max-w-7xl mx-auto px-6 sm:px-10 pt-20 pb-16 lg:pt-28 lg:pb-24">
-          <div className="max-w-3xl">
-            <p className="text-xs sm:text-sm font-bold uppercase tracking-wider text-amber-300 mb-3">
-              {settings.heroBadgeText || "Malaysia's #1 Direct Destination & Activity Specialist"}
-            </p>
-
-            <h1
-              className="font-black text-white tracking-tight leading-[1.08] mb-5"
-              style={{ fontSize: 'clamp(2.25rem, 4.2vw, 3.6rem)', textWrap: 'balance' }}
-            >
-              <span className="font-extrabold text-emerald-300 block mb-1 text-[0.7em]">
-                {settings.heroTitleLine1 || 'Experience Truly Asia:'}
-              </span>
-              {settings.heroTitleLine2 || "Malaysia's Finest Tours, Activities & Stays."}
+          {/* Foreground Hero Content — Molded so Search & Build Trip sits cleanly above the fold on mobile */}
+          <div className="relative z-10 px-3 sm:px-8 lg:px-14 pt-4 sm:pt-11 lg:pt-13 pb-4 sm:pb-9 lg:pb-11 flex flex-col items-center">
+            <h1 className="text-center text-white font-extrabold tracking-tight leading-[1.12] text-[21px] sm:text-[40px] lg:text-[50px] max-w-3xl [text-wrap:balance] drop-shadow-xs">
+              <span className="block">{heroTitlePrimary}</span>
+              <span className="block text-blue-100">{heroTitleSecondary}</span>
             </h1>
 
-            <p className="text-[15px] sm:text-lg text-zinc-200 leading-relaxed mb-8 max-w-2xl font-normal">
-              {settings.heroSubtitle ||
-                "Book direct with Malaysia's premier licensed DMC and official local supplier for GetYourGuide, Viator & Trip.com. Instant e-tickets, luxury island packages, private transfers & 3-to-5 star hotels at unbeatable direct prices."}
+            <p className="mt-1.5 sm:mt-3.5 text-center text-white/95 font-medium text-[12px] sm:text-[16px] lg:text-[17px] leading-snug sm:leading-relaxed max-w-2xl line-clamp-2 sm:line-clamp-3">
+              {heroSubtitleText}
             </p>
-          </div>
 
-          {/* Interactive Malaysia Experience & Package Search Bar */}
-          <form
-            onSubmit={handleHeroSearchSubmit}
-            className="bg-white p-2.5 rounded-2xl shadow-2xl max-w-5xl w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 border border-zinc-200/80"
-          >
-            <div className="sm:col-span-2 lg:col-span-4 flex items-center px-3.5 py-2.5 bg-zinc-50 rounded-xl border border-zinc-200/60 min-w-0">
-              <Search className="text-emerald-700 w-4 h-4 mr-2.5 shrink-0" />
-              <div className="w-full min-w-0">
-                <label className="block text-[11px] font-bold text-zinc-500">
-                  Destination or Activity
-                </label>
-                <input
-                  type="text"
-                  value={heroSearch}
-                  onChange={(e) => setHeroSearch(e.target.value)}
-                  placeholder="Kuala Lumpur, Genting, Langkawi..."
-                  className="w-full focus:outline-none text-zinc-900 bg-transparent text-sm font-bold placeholder-zinc-400"
-                />
-              </div>
-            </div>
-
-            <div className="lg:col-span-2 flex items-center px-3 py-2.5 bg-zinc-50 rounded-xl border border-zinc-200/60 min-w-0">
-              <Globe className="text-emerald-700 w-4 h-4 mr-2 shrink-0" />
-              <div className="w-full min-w-0">
-                <label className="block text-[11px] font-bold text-zinc-500">
-                  Travelling From
-                </label>
-                <select
-                  value={heroOrigin}
-                  onChange={(e) => setHeroOrigin(e.target.value)}
-                  className="w-full focus:outline-none text-zinc-900 bg-transparent text-xs font-bold cursor-pointer truncate"
-                >
-                  <option value="India">India (DEL/BOM)</option>
-                  <option value="Singapore">Singapore</option>
-                  <option value="Malaysia">Malaysia</option>
-                  <option value="UAE">UAE / Dubai</option>
-                  <option value="United Kingdom">United Kingdom</option>
-                  <option value="Australia">Australia</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="lg:col-span-2 flex items-center px-3 py-2.5 bg-zinc-50 rounded-xl border border-zinc-200/60 min-w-0">
-              <Compass className="text-emerald-700 w-4 h-4 mr-2 shrink-0" />
-              <div className="w-full min-w-0">
-                <label className="block text-[11px] font-bold text-zinc-500">
-                  Duration
-                </label>
-                <select
-                  value={heroDuration}
-                  onChange={(e) => setHeroDuration(e.target.value)}
-                  className="w-full focus:outline-none text-zinc-900 bg-transparent text-xs font-bold cursor-pointer"
-                >
-                  <option value="ALL">Any Duration</option>
-                  <option value="1-3">1–3 Days</option>
-                  <option value="4-5">4–5 Days</option>
-                  <option value="6+">6+ Days</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="sm:col-span-2 lg:col-span-2 flex items-center px-3 py-2.5 bg-zinc-50 rounded-xl border border-zinc-200/60 min-w-0">
-              <Users className="text-emerald-700 w-4 h-4 mr-2 shrink-0" />
-              <div className="w-full min-w-0">
-                <label className="block text-[11px] font-bold text-zinc-500">
-                  Type &amp; Pax
-                </label>
-                <div className="flex items-center gap-1 min-w-0">
-                  <select
-                    value={heroCategory}
-                    onChange={(e) => setHeroCategory(e.target.value as any)}
-                    className="w-full min-w-0 focus:outline-none text-zinc-900 bg-transparent text-xs font-bold cursor-pointer truncate"
+            {/* GFK Core Service Switcher Tabs */}
+            <div className="mt-3 sm:mt-6 w-full max-w-5xl flex items-center justify-start sm:justify-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {heroServiceTabs.map((tab) => {
+                const Icon = tab.icon;
+                const active = heroServiceMode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setHeroServiceMode(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-full text-[11.5px] sm:text-[13px] font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-white text-[#0D1B3E] shadow-md'
+                        : 'bg-[#0D1B3E]/55 text-white/90 hover:bg-[#0D1B3E]/75 border border-white/20 backdrop-blur-md'
+                    }`}
                   >
-                    <option value="all">Packages</option>
-                    <option value="tickets">Tickets</option>
-                    <option value="hotels">Hotels</option>
-                    <option value="transport">Transfers</option>
-                  </select>
-                  <select
-                    value={heroPax}
-                    onChange={(e) => setHeroPax(Number(e.target.value))}
-                    aria-label="Travelers count"
-                    className="focus:outline-none text-emerald-800 bg-emerald-100/70 rounded px-1 py-0.5 text-xs font-extrabold cursor-pointer tabular-nums shrink-0"
-                  >
-                    {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => (
-                      <option key={n} value={n}>{n}P</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                    <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#0066FF]' : 'text-blue-200'}`} />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="sm:col-span-2 lg:col-span-2 flex">
-              <button
-                type="submit"
-                className="w-full bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-2.5 rounded-xl font-sans font-bold text-xs leading-tight text-center flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <span className="text-center">{settings.heroPrimaryCta || 'Search'}</span>
-                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-              </button>
-            </div>
-          </form>
-
-          {/* Popular 5-Day India -> Malaysia Holiday Preset + Trending Destinations */}
-          <div className="mt-5 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                onNavigate('/search', {
-                  query: '',
-                  duration: '4-5',
-                  originCountry: 'India',
-                  pax: 2,
-                  presetLabel: '5-Day Malaysia Holiday from India'
-                })
-              }
-              className="px-3.5 py-1.5 rounded-lg text-xs font-extrabold bg-amber-400 hover:bg-amber-300 text-zinc-950 transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
+            {/* Unified White Search & Custom Package Engine Card */}
+            <form
+              id="gfk-discover-search"
+              onSubmit={handleDiscoverSubmit}
+              className="mt-2.5 sm:mt-3 w-full max-w-[520px] lg:max-w-5xl bg-white rounded-[20px] sm:rounded-[28px] p-2.5 sm:p-4 lg:p-3 shadow-[0_14px_40px_rgba(0,102,255,0.22)] ring-2 ring-[#0066FF]/35"
             >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span>5-Day Malaysia Holiday from India</span>
-            </button>
-            <span className="text-xs font-semibold text-zinc-300 ml-1">
-              Locations:
-            </span>
-            {malaysiaLocations.slice(1).map((loc) => (
-              <button
-                key={loc.id}
-                type="button"
-                onClick={() => {
-                  setSelectedLocation(loc.id);
-                  scrollToHomeSection(HOME_SECTIONS.packages, false);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  selectedLocation === loc.id
-                    ? 'bg-emerald-600 text-white font-bold'
-                    : 'bg-zinc-900/75 hover:bg-zinc-800 text-zinc-200 border border-zinc-700/70'
-                }`}
-              >
-                {loc.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Quick Category Filter & Smooth Scroll Chips Beneath Search */}
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-amber-300 mr-1">
-              Quick Category:
-            </span>
-            {quickCategoryOptions.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => handleSelectQuickCategory(cat.id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
-                  selectedQuickCategory === cat.id
-                    ? 'bg-amber-400 text-zinc-950 border-amber-300 shadow-sm'
-                    : 'bg-white/10 hover:bg-white/20 text-white border-white/25'
-                }`}
-              >
-                {cat.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Full-Width 4-Column Quantitative Proof Bar at Bottom of Hero */}
-        <div className="relative z-20 bg-zinc-950/90 border-t border-zinc-800/80 px-6 sm:px-10 py-6">
-          <div className="max-w-7xl mx-auto grid grid-cols-2 lg:grid-cols-4 gap-6">
-            <div>
-              <div className="text-xl sm:text-2xl font-extrabold text-white tabular-nums">
-                73,900+ Travelers
-              </div>
-              <div className="text-xs text-zinc-400 mt-0.5">
-                Served across Peninsular &amp; East Malaysia in 2025–2026
-              </div>
-            </div>
-            <div>
-              <div className="text-xl sm:text-2xl font-extrabold text-emerald-400 tabular-nums">
-                4.9 / 5.0 Verified
-              </div>
-              <div className="text-xs text-zinc-400 mt-0.5">
-                Official Local Supplier on GetYourGuide, Trip.com &amp; Viator
-              </div>
-            </div>
-            <div>
-              <div className="text-xl sm:text-2xl font-extrabold text-white tabular-nums">
-                Up to 25% Direct Savings
-              </div>
-              <div className="text-xs text-zinc-400 mt-0.5">
-                Zero third-party markup on Malaysia packages &amp; attraction tickets
-              </div>
-            </div>
-            <div>
-              <div className="text-xl sm:text-2xl font-extrabold text-amber-400 tabular-nums">
-                Instant E-Vouchers
-              </div>
-              <div className="text-xs text-zinc-400 mt-0.5">
-                Direct gate entry &amp; 24/7 Kuala Lumpur operations support
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =====================================================================
-          OUR SERVICES (DISPLAYED FIRST FOR ALL SCREEN SIZES - 6 CORE PILLARS)
-          1. Day Out & Packages
-          2. Hotels & Stays
-          3. Restaurants
-          4. Sightseeing & Attractions
-          5. Transport Services
-          6. Cruises
-      ===================================================================== */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-2 w-full">
-        <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-zinc-200/90">
-          <div className="mb-5">
-            <h2 className="text-lg sm:text-xl font-black text-zinc-950 tracking-tight">
-              Our Services
-            </h2>
-            <p className="text-xs sm:text-sm text-zinc-500 font-medium mt-0.5">
-              Direct Malaysia travel services &amp; flight allotments
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {/* SERVICE 1: Day Out & Packages */}
-            <button
-              type="button"
-              onClick={() => onNavigate('/search', { category: 'Packages' })}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-amber-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
-            >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
-                <Palmtree className="w-5 h-5 stroke-[2.2]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-amber-800 transition-colors leading-snug truncate">
-                  Day Out &amp; Packages
-                </h3>
-                <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
-                  Langkawi, Sabah &amp; KL
-                </p>
-              </div>
-              <ArrowRight className="w-4 h-4 text-zinc-400 group-hover:text-amber-700 group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
-            </button>
-
-            {/* SERVICE 2: Hotels & Stays */}
-            <button
-              type="button"
-              onClick={() => onNavigate('/hotels')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-emerald-500/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
-            >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
-                <Building2 className="w-5 h-5 stroke-[2.2]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-emerald-800 transition-colors leading-snug truncate">
-                  Hotels &amp; Stays
-                </h3>
-                <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
-                  Resorts &amp; 5-Star Rooms
-                </p>
-              </div>
-              <ArrowRight className="w-4 h-4 text-zinc-400 group-hover:text-emerald-700 group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
-            </button>
-
-            {/* SERVICE 3: Restaurants */}
-            <button
-              type="button"
-              onClick={() => onNavigate('/search', { query: 'Dining' })}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-rose-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
-            >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-rose-500 to-pink-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
-                <UtensilsCrossed className="w-5 h-5 stroke-[2.2]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-rose-800 transition-colors leading-snug truncate">
-                  Restaurants
-                </h3>
-                <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
-                  Dining &amp; High-Tea
-                </p>
-              </div>
-              <ArrowRight className="w-4 h-4 text-zinc-400 group-hover:text-rose-700 group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
-            </button>
-
-            {/* SERVICE 4: Sightseeing & Attractions */}
-            <button
-              type="button"
-              onClick={() => onNavigate('/tickets')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-purple-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
-            >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-purple-600 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
-                <TicketIcon className="w-5 h-5 stroke-[2.2]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-purple-800 transition-colors leading-snug truncate">
-                  Sightseeing &amp; Attractions
-                </h3>
-                <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
-                  Twin Towers &amp; Parks
-                </p>
-              </div>
-              <ArrowRight className="w-4 h-4 text-zinc-400 group-hover:text-purple-700 group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
-            </button>
-
-            {/* SERVICE 5: Transport Services */}
-            <button
-              type="button"
-              onClick={() => onNavigate('/transport')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-blue-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
-            >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-cyan-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
-                <Car className="w-5 h-5 stroke-[2.2]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-blue-800 transition-colors leading-snug truncate">
-                  Transport Services
-                </h3>
-                <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
-                  KLIA Cabs &amp; Chauffeurs
-                </p>
-              </div>
-              <ArrowRight className="w-4 h-4 text-zinc-400 group-hover:text-blue-700 group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
-            </button>
-
-            {/* SERVICE 6: Cruises */}
-            <button
-              type="button"
-              onClick={() => onNavigate('/cruises')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-teal-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
-            >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-teal-500 to-cyan-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
-                <Waves className="w-5 h-5 stroke-[2.2]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-teal-800 transition-colors leading-snug truncate">
-                  Cruises
-                </h3>
-                <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
-                  Langkawi &amp; Yachts
-                </p>
-              </div>
-              <ArrowRight className="w-4 h-4 text-zinc-400 group-hover:text-teal-700 group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
-            </button>
-
-            {/* SERVICE 7: Available Flights */}
-            <button
-              type="button"
-              onClick={() => onNavigate('/flights')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-sky-400/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
-            >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-600 to-blue-700 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
-                <Plane className="w-5 h-5 stroke-[2.2]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-sky-800 transition-colors leading-snug truncate">
-                  Flights
-                </h3>
-                <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
-                  Live Status &amp; Seats
-                </p>
-              </div>
-              <ArrowRight className="w-4 h-4 text-zinc-400 group-hover:text-sky-700 group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
-            </button>
-
-            {/* SERVICE 8: Marketplace Booking (Viator, TripAdvisor, GetYourGuide, Klook + Trending) */}
-            <button
-              type="button"
-              onClick={() => onNavigate('/marketplaces')}
-              className="group relative bg-zinc-50/80 hover:bg-white border border-zinc-200/80 hover:border-emerald-500/80 rounded-xl p-3.5 text-left shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer flex items-center gap-3 min-h-[80px] min-w-0 overflow-hidden"
-            >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-150">
-                <Globe className="w-5 h-5 stroke-[2.2]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-zinc-950 group-hover:text-emerald-800 transition-colors leading-snug truncate">
-                  Marketplace Booking
-                </h3>
-                <p className="text-xs text-zinc-500 font-medium truncate mt-0.5">
-                  Viator, TripAdvisor &amp; GYG
-                </p>
-              </div>
-              <ArrowRight className="w-4 h-4 text-zinc-400 group-hover:text-emerald-700 group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* =====================================================================
-          DESKTOP QUICK CATEGORY JUMP BAR (AUTO-SCROLLS TO SELECTED SECTION)
-      ===================================================================== */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-4 w-full">
-        <div className="flex flex-wrap items-center justify-between gap-4 bg-white/95 border border-zinc-200/90 rounded-2xl px-3 py-2 shadow-2xs">
-          <div className="inline-flex flex-wrap items-center gap-1.5 bg-zinc-100 p-1 rounded-xl border border-zinc-200/80">
-            {[
-              { id: 'all', label: 'All Services', targetId: HOME_SECTIONS.tickets },
-              { id: 'tickets', label: 'Tickets', targetId: HOME_SECTIONS.tickets },
-              { id: 'hotels', label: 'Hotels', targetId: HOME_SECTIONS.hotels },
-              { id: 'packages', label: 'Packages', targetId: HOME_SECTIONS.packages }
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => scrollToDesktopSection(tab.id as any, tab.targetId)}
-                className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-                  activeDesktopTab === tab.id
-                    ? 'bg-zinc-950 text-white shadow-xs'
-                    : 'text-zinc-600 hover:text-zinc-950 hover:bg-white/70'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-          <span className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-500 pr-2">
-            <Compass className="w-3.5 h-3.5 text-emerald-700" />
-            Select a category to jump smoothly to its section
-          </span>
-        </div>
-      </div>
-
-      {/* =====================================================================
-          1. INSTANT ATTRACTION E-TICKETS & PASSES SECTION (CORE PRODUCT FIRST)
-      ===================================================================== */}
-      <section id={HOME_SECTIONS.tickets} className="scroll-mt-24 w-full bg-white border-y border-zinc-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-8 pb-5 border-b border-zinc-200 gap-4">
-            <div className="space-y-1.5">
-              <p className="text-xs font-bold uppercase tracking-wider text-purple-700">
-                Attraction Tickets
-              </p>
-              <h2 className="text-2xl sm:text-3xl font-black text-zinc-950 tracking-tight leading-tight">
-                Instant Attraction E-Tickets
-              </h2>
-              <p className="text-zinc-600 text-sm sm:text-[15px] leading-relaxed max-w-2xl">
-                Direct gate QR passes for Petronas Twin Towers, Genting SkyWorlds, Sunway Lagoon &amp; Langkawi SkyCab.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/tickets')}
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto shrink-0 whitespace-nowrap"
-            >
-              View All {tickets.length} Passes <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-            {filteredTickets.slice(0, 4).map((tk) => {
-              const commPct = Number(currentAgent?.commission) || 0;
-              const displayPrice = resolveEffectiveTicketPrice(
-                tk,
-                currentAgent ? 'agent' : 'customer',
-                commPct,
-                supplierCfg
-              );
-              const origPrice = Math.max(Number(tk.originalPrice) || 0, Math.round(displayPrice * 1.22));
-
-              return (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-100">
+                {/* Field 1: Search / Activity / Hotel / Package + Double-Tap Voice Command */}
                 <div
-                  key={tk.id}
-                  onClick={() => onNavigate('/package', { id: tk.id })}
-                  className="bg-zinc-50/70 hover:bg-white rounded-2xl border border-zinc-200/90 overflow-hidden hover:border-purple-600/60 transition-all cursor-pointer group flex flex-col justify-between"
+                  className="lg:col-span-5 px-2 py-1.5 sm:px-2.5 sm:py-2 min-w-0"
+                  onDoubleClick={openVoiceCommand}
+                  onTouchEnd={handleSearchTouchEnd}
                 >
-                  <div>
-                    <CardPhotoCarousel
-                      primaryImage={tk.image}
-                      mediaUrls={tk.mediaUrls}
-                      imageMap={imageMap}
-                      fallbackKey="petronas"
-                      alt={tk.name}
-                      className="h-52 bg-zinc-900"
-                      imgClassName="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                      accentColorClass="text-purple-300"
-                    >
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent pointer-events-none" />
-                      {tk.trending && (
-                        <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 text-zinc-950 text-[11px] font-extrabold">
-                          <Flame className="w-3 h-3 shrink-0" />
-                          Trending
-                        </span>
-                      )}
-                      <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-white font-semibold pointer-events-none">
-                        <span className="flex items-center truncate">
-                          <MapPin className="w-3.5 h-3.5 mr-1 text-amber-400 shrink-0" />
-                          <span className="truncate">{tk.location || 'Kuala Lumpur, Malaysia'}</span>
-                        </span>
-                        <span className="shrink-0 ml-2 text-emerald-300">Instant E-Ticket</span>
-                      </div>
-                    </CardPhotoCarousel>
-
-                    <div className="p-5 bg-white">
-                      <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-500 mb-1.5 tabular-nums">
-                        <span className="font-bold text-emerald-700">
-                          {tk.supplierProvider ? 'Live Inventory' : 'Attraction Pass'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>★ {tk.rating || 4.8}</span>
-                      </div>
-
-                      <h3 className="text-[15px] font-bold text-zinc-900 group-hover:text-emerald-700 transition-colors line-clamp-2 leading-snug">
-                        {tk.name}
-                      </h3>
-
-                      <p className="text-xs text-zinc-500 mt-2 line-clamp-2 leading-relaxed">
-                        {tk.instructions || tk.info}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="px-5 pb-5 pt-3 bg-white border-t border-zinc-100 flex flex-wrap items-end justify-between gap-2">
-                    <div className="min-w-0">
-                      <span className="text-[11px] text-zinc-400 line-through block tabular-nums">
-                        {formatPrice(origPrice || 0)}
-                      </span>
-                      <div className="text-lg font-extrabold text-zinc-950 tabular-nums leading-tight">
-                        {formatPrice(displayPrice || 0)}
-                        <span className="text-xs font-normal text-zinc-500"> / ticket</span>
-                      </div>
-                    </div>
-                    <span className="text-xs font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform inline-flex items-center whitespace-nowrap shrink-0">
-                      Get Pass <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* =====================================================================
-          2. DIRECT CONTRACTED HOTELS & RESORTS SECTION (SECOND)
-      ===================================================================== */}
-      <section id={HOME_SECTIONS.hotels} className="scroll-mt-24 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 w-full">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between mb-8 pb-5 border-b border-zinc-200 gap-6">
-          <div className="space-y-1.5">
-            <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-              Hotels &amp; Resorts
-            </p>
-            <h2 className="text-2xl sm:text-3xl font-black text-zinc-950 tracking-tight leading-tight">
-              {!settings.hotelContractsTitle ||
-              settings.hotelContractsTitle === 'Direct Malaysia Hotel Contracts & Resort Allotments' ||
-              settings.hotelContractsTitle === 'Direct Malaysia Hotel Contracts & Resorts'
-                ? 'Top Malaysia Hotels & Resorts'
-                : settings.hotelContractsTitle}
-            </h2>
-            <p className="text-zinc-600 text-sm sm:text-[15px] leading-relaxed max-w-2xl">
-              {!settings.hotelContractsSubtitle ||
-              settings.hotelContractsSubtitle.includes('Pre-negotiated')
-                ? 'Direct hotel rates across Kuala Lumpur, Langkawi, Genting Highlands & Penang.'
-                : settings.hotelContractsSubtitle}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-zinc-100 rounded-xl border border-zinc-200/80 self-start">
-            {['ALL', '5-Star', '4-Star', 'Resort', '3-Star'].map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setHotelCategoryFilter(cat)}
-                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  hotelCategoryFilter === cat
-                    ? 'bg-white text-zinc-950 shadow-sm'
-                    : 'text-zinc-600 hover:text-zinc-950'
-                }`}
-              >
-                {cat === 'ALL' ? 'All Hotels' : cat}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {filteredHotels.slice(0, 8).map((ht) => {
-            const safePrice = Number(ht.price) || 0;
-            const commPct = Number(currentAgent?.commission) || 0;
-            const displayPrice = currentAgent
-              ? Math.round(safePrice * (1 - commPct / 100))
-              : safePrice;
-            const origPrice = Number(ht.originalPrice) || Math.round(safePrice * 1.28);
-
-            return (
-              <div
-                key={ht.id}
-                onClick={() => onNavigate('/package', { id: ht.id })}
-                className="bg-white rounded-2xl border border-zinc-200/90 overflow-hidden hover:border-emerald-600/60 transition-all cursor-pointer group flex flex-col justify-between"
-              >
-                <div>
-                  <CardPhotoCarousel
-                    primaryImage={ht.image}
-                    mediaUrls={ht.mediaUrls}
-                    imageMap={imageMap}
-                    fallbackKey="hotel"
-                    alt={ht.name}
-                    className="h-44 bg-zinc-900"
-                    imgClassName="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    accentColorClass="text-emerald-300"
-                  >
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none" />
-                    {ht.trending && (
-                      <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 text-zinc-950 text-[11px] font-extrabold">
-                        <Flame className="w-3 h-3 shrink-0" />
-                        Trending
+                  <div className="flex items-center justify-between gap-2 mb-0.5 sm:mb-1">
+                    <label className="block text-[10.5px] sm:text-[11.5px] font-semibold text-slate-500 truncate">
+                      Search activity, hotel, package or trip
+                    </label>
+                    {voiceSearchEnabled && (
+                      <span className="text-[10px] font-bold text-[#0066FF] whitespace-nowrap shrink-0">
+                        Double-tap to speak
                       </span>
                     )}
-                    <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-white font-semibold pointer-events-none">
-                      <span className="flex items-center truncate">
-                        <Building className="w-3.5 h-3.5 mr-1 text-amber-400 shrink-0" />
-                        <span className="truncate">{ht.location || 'Kuala Lumpur'}</span>
-                      </span>
-                      <span className="text-amber-300 shrink-0 ml-2">{ht.cat}</span>
-                    </div>
-                  </CardPhotoCarousel>
-
-                  <div className="p-5">
-                    <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-500 mb-1.5 tabular-nums">
-                      <span className="font-bold text-emerald-700">
-                        {ht.contractBadge || 'Contract Hotel'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>★ {ht.rating || 4.7}</span>
-                    </div>
-
-                    <h3 className="text-[15px] font-bold text-zinc-900 group-hover:text-emerald-700 transition-colors line-clamp-1">
-                      {ht.name}
-                    </h3>
-
-                    <p className="text-xs text-zinc-500 mt-1.5 line-clamp-2">
-                      {ht.instructions}
-                    </p>
                   </div>
-                </div>
-
-                <div className="px-5 pb-5 pt-3 border-t border-zinc-100 flex flex-wrap items-end justify-between gap-2">
-                  <div className="min-w-0">
-                    <span className="text-[11px] text-zinc-400 line-through block tabular-nums">
-                      {formatPrice(origPrice)}
-                    </span>
-                    <div className="text-lg font-extrabold text-zinc-950 tabular-nums leading-tight">
-                      {formatPrice(displayPrice)}
-                      <span className="text-xs font-normal text-zinc-500"> / night</span>
-                    </div>
-                  </div>
-                  <span className="text-xs font-bold text-emerald-700 inline-flex items-center whitespace-nowrap shrink-0">
-                    Check Availability <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="mt-8 pt-6 border-t border-zinc-200 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-6 text-xs text-zinc-600 font-semibold">
-            <button
-              onClick={() => onNavigate('/transport')}
-              className="hover:text-emerald-700 flex items-center gap-1.5 cursor-pointer"
-            >
-              <Car className="w-4 h-4 text-indigo-600" /> View All {transport.length} Private Transfer Routes
-            </button>
-          </div>
-
-          <button
-            onClick={() => onNavigate('/hotels')}
-            className="text-xs font-bold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 cursor-pointer"
-          >
-            View All {hotels.length} Hotels &amp; Resorts <ArrowRight className="w-4 h-4" />
-          </button>
-        </div>
-      </section>
-
-      {/* =====================================================================
-          3. HOLIDAY TOUR PACKAGES SECTION (THIRD)
-      ===================================================================== */}
-      <section
-        id={HOME_SECTIONS.packages}
-        className="scroll-mt-24 w-full bg-white border-y border-zinc-200"
-      >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 w-full">
-          {/* Editorial Section Heading */}
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between mb-6 pb-5 border-b border-zinc-200 gap-6">
-            <div className="space-y-1.5">
-              <p className="text-xs font-bold uppercase tracking-wider text-amber-700">
-                Holiday Packages
-              </p>
-              <h2 className="text-2xl sm:text-3xl font-black text-zinc-950 tracking-tight leading-tight">
-                Malaysia Holiday Packages
-              </h2>
-              <p className="text-zinc-600 text-sm sm:text-[15px] leading-relaxed max-w-2xl">
-                Compare duration, travel season, starting price, and highlights—booked direct with our Malaysia desk.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('/search', { category: 'Packages' })}
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 cursor-pointer self-start lg:self-auto shrink-0 whitespace-nowrap"
-            >
-              View All {packages.length} Packages <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Interactive Location + Quick Category Filter Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6">
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {malaysiaLocations.map((loc) => (
-                <button
-                  key={loc.id}
-                  type="button"
-                  onClick={() => setSelectedLocation(loc.id)}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    selectedLocation === loc.id
-                      ? 'bg-zinc-950 text-white'
-                      : 'bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200'
-                  }`}
-                >
-                  {loc.label}
-                </button>
-              ))}
-            </div>
-
-            {selectedQuickCategory !== 'ALL' && (
-              <div className="inline-flex items-center gap-2 bg-amber-50 border border-amber-200 text-amber-950 px-3 py-1.5 rounded-xl text-xs font-bold shrink-0">
-                <span>
-                  Filtered: {quickCategoryOptions.find((c) => c.id === selectedQuickCategory)?.label}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedQuickCategory('ALL')}
-                  className="text-amber-800 hover:text-zinc-950 underline cursor-pointer"
-                >
-                  Clear
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Private Transfers Spotlight when Private Transfers Quick Category is clicked */}
-          {selectedQuickCategory === 'transfers' && transport.length > 0 && (
-            <div className="mb-8 bg-blue-50/60 border border-blue-200 rounded-2xl p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <div>
-                  <h3 className="text-base font-extrabold text-zinc-950 flex items-center gap-2">
-                    <Car className="w-4 h-4 text-blue-700" />
-                    <span>Direct Private Chauffeur Transfers Across Malaysia</span>
-                  </h3>
-                  <p className="text-xs text-zinc-600 mt-0.5">
-                    Instant rate selection for Sedans, MPVs &amp; VIP Vans · Direct Website Checkout
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/transport')}
-                  className="text-xs font-bold text-blue-800 hover:text-blue-950 inline-flex items-center gap-1 cursor-pointer"
-                >
-                  All {transport.length} Transfer Routes <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                {transport.slice(0, 4).map((tr) => (
-                  <div
-                    key={tr.id}
-                    onClick={() => onNavigate('/package', { id: tr.id })}
-                    className="bg-white border border-zinc-200 hover:border-blue-500 rounded-xl p-4 cursor-pointer transition-colors flex flex-col justify-between"
-                  >
-                    <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700">
-                        Private Transfer
-                      </span>
-                      <h4 className="text-sm font-extrabold text-zinc-950 mt-1 line-clamp-2">
-                        {tr.name}
-                      </h4>
-                    </div>
-                    <div className="mt-3 pt-2.5 border-t border-zinc-100 flex items-center justify-between">
-                      <span className="text-sm font-black text-zinc-950 tabular-nums">
-                        {formatPrice(Number(tr.car) || 0)}
-                        <span className="text-[11px] font-normal text-zinc-500"> / car</span>
-                      </span>
-                      <span className="text-xs font-bold text-blue-700 inline-flex items-center">
-                        Select <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Packages Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-            {filteredPackages.slice(0, 4).map((pkg) => {
-              const safeBase = Number(pkg.base_price) || 0;
-              const commPct = Number(currentAgent?.commission) || 0;
-              const displayPrice = currentAgent
-                ? Math.round(safeBase * (1 - commPct / 100))
-                : safeBase;
-              const origPrice = Number(pkg.original_price) || Math.round(safeBase * 1.22);
-              const savingsPct =
-                origPrice > 0
-                  ? Math.max(5, Math.round(((origPrice - displayPrice) / origPrice) * 100))
-                  : 5;
-
-              const durationLabel = formatDaysNights(pkg.duration_days);
-              const seasonLabel = getPackageSeasonLabel(pkg);
-              const highlights = extractPackageHighlights(pkg, 3);
-
-              return (
-                <div
-                  key={pkg.id}
-                  onClick={() => onNavigate('/package', { id: pkg.id })}
-                  className="bg-white rounded-2xl border border-zinc-200/90 overflow-hidden hover:border-emerald-600/60 transition-all cursor-pointer group flex flex-col justify-between"
-                >
-                  <div>
-                    <CardPhotoCarousel
-                      primaryImage={pkg.image}
-                      mediaUrls={pkg.mediaUrls}
-                      imageMap={imageMap}
-                      fallbackKey="langkawi"
-                      alt={pkg.title}
-                      className="h-52 bg-zinc-900"
-                      imgClassName="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                      accentColorClass="text-emerald-300"
-                    >
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent pointer-events-none" />
-                      <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-xs text-white font-semibold pointer-events-none">
-                        <span className="flex items-center truncate">
-                          <MapPin className="w-3.5 h-3.5 mr-1 text-emerald-400 shrink-0" />
-                          <span className="truncate">{pkg.destination}</span>
-                        </span>
-                        <span className="tabular-nums shrink-0 ml-2 font-bold text-amber-200">
-                          {durationLabel}
-                        </span>
-                      </div>
-                    </CardPhotoCarousel>
-
-                    <div className="p-5 space-y-2.5">
-                      {/* Clean Unboxed Specs Metadata: Tag · Duration · Rating */}
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-zinc-500 tabular-nums">
-                        <span className="font-bold text-amber-700">
-                          {pkg.trending ? 'Best Seller' : 'Curated Package'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>★ {pkg.rating || 4.9}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-emerald-700 font-bold">Save {savingsPct}%</span>
-                      </div>
-
-                      <h3 className="text-[15px] font-bold text-zinc-950 group-hover:text-emerald-800 transition-colors line-clamp-2 leading-snug">
-                        {pkg.title}
-                      </h3>
-
-                      <p className="text-xs font-medium text-zinc-500">
-                        {seasonLabel}
-                      </p>
-
-                      {/* Scannable Bulleted Highlights Upfront */}
-                      <ul className="space-y-1.5 pt-1 text-xs text-zinc-600 leading-relaxed">
-                        {highlights.map((hl, hlIdx) => (
-                          <li key={hlIdx} className="flex items-start gap-2">
-                            <span
-                              aria-hidden="true"
-                              className="w-1.5 h-1.5 rounded-full bg-emerald-600 mt-1.5 shrink-0"
-                            />
-                            <span className="line-clamp-1">{hl}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-
-                  <div className="px-5 pb-5 pt-3.5 border-t border-zinc-100 flex flex-col gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-zinc-500">Starting from</span>
-                        <span className="text-[11px] text-zinc-400 line-through tabular-nums truncate">
-                          {formatPrice(origPrice || 0)}
-                        </span>
-                      </div>
-                      <div className="text-xl font-extrabold text-zinc-950 tabular-nums leading-tight truncate mt-0.5">
-                        {formatPrice(displayPrice || 0)}
-                        <span className="text-xs font-normal text-zinc-500"> / pax</span>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Search className="w-4 h-4 text-[#0066FF] shrink-0" />
+                    <input
+                      type="text"
+                      value={heroSearch}
+                      onChange={(e) => setHeroSearch(e.target.value)}
+                      placeholder={heroTabMeta[heroServiceMode].placeholder}
+                      title={voiceSearchEnabled ? 'Double-tap to open Voice Command' : undefined}
+                      className="w-full min-w-0 bg-transparent text-[13.5px] sm:text-[15px] font-semibold text-[#0D1B3E] placeholder:text-slate-400 outline-none"
+                    />
+                    {voiceSearchEnabled && (
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setQuickViewPackage(pkg);
+                          openVoiceCommand();
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 hover:border-emerald-600/50 text-zinc-800 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                        aria-label="Open voice command search"
+                        title="Double-tap search bar or click to speak"
+                        className="w-8 h-8 rounded-full bg-blue-50 hover:bg-[#0066FF] text-[#0066FF] hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                       >
-                        <Eye className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                        <span>Quick View</span>
+                        <Mic className="w-3.5 h-3.5" />
                       </button>
-                      <span className="text-xs font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform inline-flex items-center whitespace-nowrap">
-                        View Itinerary <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Fields 2 & 3: Trip length + Travellers side-by-side on mobile to fit above the fold */}
+                <div className="lg:col-span-4 grid grid-cols-2 divide-x divide-slate-100">
+                  <div className="px-2 py-1.5 sm:px-2.5 sm:py-2 relative min-w-0">
+                    <label className="block text-[10.5px] sm:text-[11.5px] font-semibold text-slate-500 mb-0.5 sm:mb-1 truncate">
+                      {siteCopy.discoverLengthLabel || 'Trip length'}
+                    </label>
+                    <div className="relative flex items-center">
+                      <select
+                        value={heroDuration}
+                        onChange={(e) => setHeroDuration(e.target.value)}
+                        className="w-full appearance-none bg-transparent pr-5 text-[13px] sm:text-[15px] font-semibold text-[#0D1B3E] outline-none cursor-pointer truncate"
+                      >
+                        {TRIP_LENGTHS.map((len) => (
+                          <option key={len.value} value={len.value}>
+                            {len.label}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 pointer-events-none absolute right-0" />
                     </div>
                   </div>
+
+                  <div className="px-2 py-1.5 sm:px-2.5 sm:py-2 relative min-w-0">
+                    <label className="block text-[10.5px] sm:text-[11.5px] font-semibold text-slate-500 mb-0.5 sm:mb-1 truncate">
+                      {siteCopy.discoverTravellersLabel || 'Travellers'}
+                    </label>
+                    <div className="relative flex items-center">
+                      <select
+                        value={heroPax}
+                        onChange={(e) => setHeroPax(Number(e.target.value))}
+                        className="w-full appearance-none bg-transparent pr-5 text-[13px] sm:text-[15px] font-semibold text-[#0D1B3E] outline-none cursor-pointer tabular-nums truncate"
+                      >
+                        {TRAVELLER_OPTIONS.map((n) => (
+                          <option key={n} value={n}>
+                            {n} {n === 1 ? 'traveller' : 'travellers'}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 pointer-events-none absolute right-0" />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Submit: Cobalt Search & Build CTA */}
+                <div className="lg:col-span-3 pt-2 lg:pt-0 lg:pl-2 flex items-center">
+                  <button
+                    type="submit"
+                    disabled={aiLoading}
+                    className="w-full h-[44px] sm:h-[50px] lg:h-[54px] px-4 rounded-full bg-[#0066FF] hover:bg-[#0052CC] disabled:opacity-70 text-white font-bold text-[13.5px] sm:text-[15px] flex items-center justify-center gap-2 shadow-[0_8px_22px_rgba(0,102,255,0.35)] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>{aiLoading ? 'Building...' : heroTabMeta[heroServiceMode].ctaLabel}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {/* Quick Smart Prompt Suggestions — Horizontal compact strip on mobile, wrapped on desktop */}
+            <div className="mt-2.5 sm:mt-4 w-full max-w-5xl flex items-center justify-start sm:justify-center gap-1.5 sm:gap-2 overflow-x-auto sm:flex-wrap no-scrollbar">
+              {quickAiPrompts.map((promptText) => (
+                <button
+                  key={promptText}
+                  type="button"
+                  onClick={() => {
+                    setHeroSearch(promptText);
+                    runAiTripSearch(promptText, 'all');
+                  }}
+                  className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 backdrop-blur-md text-white text-[11px] sm:text-[11.5px] font-semibold transition-colors cursor-pointer shrink-0 max-w-[240px] sm:max-w-full truncate"
+                >
+                  {promptText}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* =====================================================================
+          1B. SELF-LEARNING AI SEARCH RESULTS & CUSTOM PACKAGE BUILDER WORKSPACE
+      ===================================================================== */}
+      {aiPanelOpen && (
+        <AiTripConciergePanel
+          query={aiActiveQuery}
+          categoryFocus={heroServiceMode}
+          loading={aiLoading}
+          error={aiError}
+          result={aiResult}
+          imageMap={imageMap}
+          globalSettings={settings}
+          packages={livePackages}
+          tickets={liveTickets}
+          hotels={liveHotels}
+          transport={liveTransport}
+          isWishlisted={isWishlisted}
+          onToggleWishlist={toggleWishlist}
+          onClose={() => setAiPanelOpen(false)}
+          onRetry={() => runAiTripSearch(aiActiveQuery, heroServiceMode)}
+          onNavigate={onNavigate}
+        />
+      )}
+
+      {/* Voice Command Modal (Triggered by Double-Tap on Search Bar or Mic Icon) */}
+      <VoiceCommandModal
+        isOpen={voiceModalOpen}
+        currentMode={heroServiceMode}
+        onClose={() => setVoiceModalOpen(false)}
+        onComplete={handleVoiceCommandComplete}
+      />
+
+      {/* =====================================================================
+          2. POPULAR HOLIDAY DESTINATIONS (Matches Reference Screenshot 2)
+      ===================================================================== */}
+      {activeSpotlights.length > 0 && (
+        <section
+          id="home-destinations"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16"
+        >
+          <div className="flex items-center justify-between gap-3 mb-6">
+            <HeadingLivingCharacter
+              sectionId="destinations"
+              title="Popular holiday destinations"
+              settings={settings}
+              className="flex-1 min-w-0"
+              titleClassName="text-[22px] sm:text-[30px] font-extrabold text-[#0D1B3E] tracking-tight leading-snug"
+            />
+            <div className="flex items-center gap-2 shrink-0 pt-0.5 sm:pt-0">
+              <button
+                type="button"
+                onClick={() => scrollCarousel(destCarouselRef, 'left')}
+                aria-label="Scroll destinations left"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollCarousel(destCarouselRef, 'right')}
+                aria-label="Scroll destinations right"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-[#0D1B3E] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={destCarouselRef}
+            className="flex gap-4 sm:gap-5 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-2"
+          >
+            {activeSpotlights.map((dest) => {
+              const parsedDest = parsePhotoPosition(dest.imageUrl);
+              const hdDestSrc = getOptimizedImageUrl(resolveImage(parsedDest.src, 'langkawi'), 1080, 88);
+              return (
+              <div
+                key={dest.id}
+                onClick={() =>
+                  onNavigate('/search', { destination: dest.filterDestination || dest.name })
+                }
+                className="group relative snap-start shrink-0 w-[64vw] sm:w-[270px] lg:w-[290px] aspect-[3/4] rounded-[24px] overflow-hidden bg-slate-900 cursor-pointer shadow-sm"
+              >
+                <img
+                  src={hdDestSrc}
+                  alt={dest.name}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  style={{ objectPosition: parsedDest.objectPosition }}
+                  className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                />
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    background:
+                      'linear-gradient(180deg, rgba(13,27,62,0.04) 35%, rgba(13,27,62,0.82) 100%)'
+                  }}
+                />
+                <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5 flex flex-col gap-2">
+                  <div>
+                    <h3 className="text-[22px] sm:text-[24px] font-extrabold text-white tracking-tight leading-tight">
+                      {dest.name}
+                    </h3>
+                    <p className="text-[13.5px] text-white/90 font-medium mt-1 line-clamp-1">
+                      {dest.subtitle}
+                    </p>
+                    {dest.startingPriceRm && dest.startingPriceRm > 0 && (
+                      <div className="text-[12.5px] font-bold text-blue-200 mt-1 tabular-nums">
+                        From {formatPrice(dest.startingPriceRm)}
+                      </div>
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between px-4 py-2.5 rounded-2xl bg-black/35 group-hover:bg-[#0066FF] backdrop-blur-md border border-white/15 text-white text-[13.5px] font-semibold transition-colors">
+                    <span>View trip</span>
+                    <ChevronRight className="w-4 h-4 shrink-0" />
+                  </div>
+                </div>
+              </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* =====================================================================
+          3. TOURS ACROSS MALAYSIA (Matches Reference Screenshot 3)
+      ===================================================================== */}
+      {pkgMod.visible && livePackages.length > 0 && (
+        <section
+          id={HOME_SECTIONS.packages}
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16"
+        >
+          <div className="flex items-center justify-between gap-3 mb-6">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <HeadingLivingCharacter
+                sectionId="packages"
+                title="Tours across Malaysia"
+                settings={settings}
+                className="min-w-0"
+                titleClassName="text-[22px] sm:text-[30px] font-extrabold text-[#0D1B3E] tracking-tight leading-snug"
+              />
+              <button
+                type="button"
+                onClick={() => onNavigate('/search', { category: 'Packages' })}
+                className="hidden sm:inline-flex items-center gap-1 text-sm font-bold text-[#0066FF] hover:underline cursor-pointer shrink-0"
+              >
+                <span>See all</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => scrollCarousel(toursCarouselRef, 'left')}
+                aria-label="Scroll tours left"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollCarousel(toursCarouselRef, 'right')}
+                aria-label="Scroll tours right"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-[#0D1B3E] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={toursCarouselRef}
+            className="flex gap-5 sm:gap-6 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-2"
+          >
+            {livePackages.slice(0, 12).map((pkg) => {
+              const days = Number(pkg.duration_days || 3);
+              const durationText =
+                pkg.durationLabel || `${days} ${days === 1 ? 'day' : 'days'}`;
+              const gallery = resolveCatalogGallery(pkg.image, pkg.mediaUrls, imageMap, 'langkawi');
+              return (
+                <div
+                  key={pkg.id}
+                  className="snap-start shrink-0 w-[84vw] sm:w-[340px] lg:w-[370px]"
+                >
+                  <EditorialTourCard
+                    id={pkg.id}
+                    title={pkg.title}
+                    imageUrl={resolveImage(pkg.image, 'langkawi')}
+                    gallery={gallery}
+                    fallbackImage={imageMap.kl}
+                    durationBadge={durationText}
+                    categoryLocation={`${pkg.category || 'Tour'} · ${pkg.destination || 'Malaysia'}`}
+                    summaryLine={
+                      pkg.subtitle ||
+                      pkg.description ||
+                      `Direct local tour across ${pkg.destination || 'Malaysia'}`
+                    }
+                    startingPriceMyr={getPackageDisplayPrice(pkg)}
+                    originalPriceMyr={pkg.original_price}
+                    priceUnit="per person"
+                    bestTime={
+                      pkg.bestTime ||
+                      (days >= 3
+                        ? 'Year-round departures with private transfers'
+                        : 'Morning pickup for cooler weather')
+                    }
+                    itinerary={pkg.itinerary}
+                    showPlanDays={days > 1 || (pkg.itinerary && pkg.itinerary.length > 1)}
+                    dayCount={days}
+                    isSaved={isWishlisted(pkg.id)}
+                    onToggleSave={toggleWishlist}
+                    onClick={() => onNavigate('/package', { id: pkg.id })}
+                  />
                 </div>
               );
             })}
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* =====================================================================
-          3. ICONIC MALAYSIA DESTINATIONS BENTO SPOTLIGHT
+          4. ATTRACTION TICKETS (Matches Reference Screenshot 3 Lower Section)
       ===================================================================== */}
-      <section id={HOME_SECTIONS.destinations} className="scroll-mt-24 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 w-full">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-8 pb-5 border-b border-zinc-200 gap-4">
-          <div className="space-y-1.5">
-            <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-              Destinations
-            </p>
-            <h2 className="text-2xl sm:text-3xl font-black text-zinc-950 tracking-tight leading-tight">
-              Explore Malaysia by Destination &amp; Starting Price
-            </h2>
-          </div>
-          <button
-            onClick={() => onNavigate('/search')}
-            className="text-xs font-bold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto shrink-0 whitespace-nowrap"
-          >
-            Explore Full Malaysia Directory <ArrowRight className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {destinationSpotlights.map((dest, idx) => (
-              <div
-                key={dest.name}
-                onClick={() => {
-                  setSelectedLocation(dest.filterKey);
-                  scrollToDesktopSection('packages', HOME_SECTIONS.packages);
-                }}
-                className={`group relative rounded-2xl overflow-hidden cursor-pointer border border-zinc-200 bg-zinc-900 min-h-[18rem] sm:h-72 ${
-                  idx === 0 || idx === 3 ? 'md:col-span-2' : 'col-span-1'
-                }`}
+      {ticketMod.visible && liveTickets.length > 0 && (
+        <section
+          id={HOME_SECTIONS.tickets}
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16"
+        >
+          <div className="flex items-center justify-between gap-3 mb-6">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <HeadingLivingCharacter
+                sectionId="tickets"
+                title="Attraction tickets"
+                settings={settings}
+                className="min-w-0"
+                titleClassName="text-[22px] sm:text-[30px] font-extrabold text-[#0D1B3E] tracking-tight leading-snug"
+              />
+              <button
+                type="button"
+                onClick={() => onNavigate('/tickets')}
+                className="hidden sm:inline-flex items-center gap-1 text-sm font-bold text-[#0066FF] hover:underline cursor-pointer shrink-0"
               >
-                <img
-                  src={dest.image}
-                  alt={dest.name}
-                  referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-85"
+                <span>See all</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => scrollCarousel(ticketsCarouselRef, 'left')}
+                aria-label="Scroll tickets left"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollCarousel(ticketsCarouselRef, 'right')}
+                aria-label="Scroll tickets right"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-[#0D1B3E] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={ticketsCarouselRef}
+            className="flex gap-5 sm:gap-6 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-2"
+          >
+            {liveTickets.slice(0, 12).map((tk) => {
+              const gallery = resolveCatalogGallery(tk.image, tk.mediaUrls, imageMap, 'petronas');
+              const durationText =
+                tk.durationLabel ||
+                (tk.validityDays && tk.validityDays > 0
+                  ? `${tk.validityDays}-day pass`
+                  : tk.instantVoucher !== false
+                  ? 'Instant QR'
+                  : 'Day pass');
+              return (
+                <div
+                  key={tk.id}
+                  className="snap-start shrink-0 w-[84vw] sm:w-[340px] lg:w-[370px]"
+                >
+                  <EditorialTourCard
+                    id={tk.id}
+                    title={tk.name}
+                    imageUrl={resolveImage(tk.image, 'petronas')}
+                    gallery={gallery}
+                    fallbackImage={imageMap.petronas || imageMap.kl}
+                    durationBadge={durationText}
+                    categoryLocation={`${tk.category || 'Entry ticket'} · ${tk.location || 'Malaysia'}`}
+                    summaryLine={
+                      tk.subtitle || tk.info || tk.description || 'Direct e-ticket entry pass'
+                    }
+                    startingPriceMyr={getTicketDisplayPrice(tk)}
+                    originalPriceMyr={tk.originalPrice}
+                    priceUnit="per adult"
+                    bestTime={
+                      tk.bestTime ||
+                      (tk.timings ? `Open ${tk.timings}` : 'Mornings have shorter queues')
+                    }
+                    isSaved={isWishlisted(tk.id)}
+                    onToggleSave={toggleWishlist}
+                    onClick={() => onNavigate('/package', { id: tk.id })}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* =====================================================================
+          5. CONTRACTED HOTELS & RESORTS
+      ===================================================================== */}
+      {hotelMod.visible && liveHotels.length > 0 && (
+        <section
+          id={HOME_SECTIONS.hotels}
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16"
+        >
+          <div className="flex items-center justify-between gap-3 mb-6">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <HeadingLivingCharacter
+                sectionId="hotels"
+                title="Contracted hotels & resorts"
+                settings={settings}
+                className="min-w-0"
+                titleClassName="text-[22px] sm:text-[30px] font-extrabold text-[#0D1B3E] tracking-tight leading-snug"
+              />
+              <button
+                type="button"
+                onClick={() => onNavigate('/hotels')}
+                className="hidden sm:inline-flex items-center gap-1 text-sm font-bold text-[#0066FF] hover:underline cursor-pointer shrink-0"
+              >
+                <span>See all</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => scrollCarousel(hotelsCarouselRef, 'left')}
+                aria-label="Scroll hotels left"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollCarousel(hotelsCarouselRef, 'right')}
+                aria-label="Scroll hotels right"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-[#0D1B3E] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={hotelsCarouselRef}
+            className="flex gap-5 sm:gap-6 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-2"
+          >
+            {liveHotels.slice(0, 10).map((ht) => {
+              const gallery = resolveCatalogGallery(ht.image, ht.mediaUrls, imageMap, 'hotel');
+              return (
+                <div
+                  key={ht.id}
+                  className="snap-start shrink-0 w-[84vw] sm:w-[340px] lg:w-[370px]"
+                >
+                  <EditorialTourCard
+                    id={ht.id}
+                    title={ht.name}
+                    imageUrl={resolveImage(ht.image, 'hotel')}
+                    gallery={gallery}
+                    fallbackImage={imageMap.hotel || imageMap.kl}
+                    durationBadge={ht.cat || 'Direct Contract'}
+                    categoryLocation={`Hotel stay · ${ht.location || 'Malaysia'}`}
+                    summaryLine={
+                      ht.subtitle ||
+                      ht.description ||
+                      'Direct GFK room allotment with breakfast options'
+                    }
+                    startingPriceMyr={getStartingCatalogPriceMyr(ht, 'hotels')}
+                    originalPriceMyr={ht.originalPrice}
+                    priceUnit="per night"
+                    bestTime={ht.bestTime || 'Book 7+ days ahead for best room categories'}
+                    isSaved={isWishlisted(ht.id)}
+                    onToggleSave={toggleWishlist}
+                    onClick={() => onNavigate('/package', { id: ht.id })}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* =====================================================================
+          6. PRIVATE CHAUFFEUR TRANSFERS
+      ===================================================================== */}
+      {transferMod.visible && liveTransport.length > 0 && (
+        <section
+          id={HOME_SECTIONS.transport}
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16"
+        >
+          <div className="flex items-center justify-between gap-3 mb-6">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <HeadingLivingCharacter
+                sectionId="transport"
+                title="Airport & private transfers"
+                settings={settings}
+                className="min-w-0"
+                titleClassName="text-[22px] sm:text-[30px] font-extrabold text-[#0D1B3E] tracking-tight leading-snug"
+              />
+              <button
+                type="button"
+                onClick={() => onNavigate('/transport')}
+                className="hidden sm:inline-flex items-center gap-1 text-sm font-bold text-[#0066FF] hover:underline cursor-pointer shrink-0"
+              >
+                <span>See all</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => scrollCarousel(transportCarouselRef, 'left')}
+                aria-label="Scroll transfers left"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollCarousel(transportCarouselRef, 'right')}
+                aria-label="Scroll transfers right"
+                className="w-10 h-10 rounded-full border border-slate-200 bg-white hover:border-[#0066FF] hover:text-[#0066FF] text-[#0D1B3E] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={transportCarouselRef}
+            className="flex gap-5 sm:gap-6 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-2"
+          >
+            {liveTransport.slice(0, 10).map((tr) => {
+              const gallery = resolveCatalogGallery(tr.image, tr.mediaUrls, imageMap, 'transfer');
+              return (
+                <div
+                  key={tr.id}
+                  className="snap-start shrink-0 w-[84vw] sm:w-[340px] lg:w-[370px]"
+                >
+                  <EditorialTourCard
+                    id={tr.id}
+                    title={tr.name}
+                    imageUrl={resolveImage(tr.image, 'transfer')}
+                    gallery={gallery}
+                    fallbackImage={imageMap.transfer || imageMap.kl}
+                    durationBadge={tr.durationLabel || 'Private Vehicle'}
+                    categoryLocation={`Chauffeur · ${tr.location || 'Malaysia'}`}
+                    summaryLine={
+                      tr.subtitle ||
+                      tr.description ||
+                      'Air-conditioned Sedan, MPV & Van options with flight tracking'
+                    }
+                    startingPriceMyr={getStartingCatalogPriceMyr(tr, 'transport')}
+                    priceUnit="per vehicle"
+                    bestTime={tr.bestTime || 'Meet & greet at arrival gate included'}
+                    isSaved={isWishlisted(tr.id)}
+                    onToggleSave={toggleWishlist}
+                    onClick={() => onNavigate('/package', { id: tr.id })}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* =====================================================================
+          7. ONGOING FEATURED POSTERS (CMS-Driven)
+      ===================================================================== */}
+      {activePosters.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16">
+          <div className="flex items-center justify-between gap-4 mb-6">
+            <HeadingLivingCharacter
+              sectionId="seasonal"
+              title="Featured seasonal deals"
+              settings={settings}
+              titleClassName="text-[24px] sm:text-[30px] font-extrabold text-[#0D1B3E] tracking-tight leading-snug"
+            />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {activePosters.map((poster) => (
+              <div
+                key={poster.id}
+                onClick={() =>
+                  poster.linkedPackageId
+                    ? onNavigate('/package', { id: poster.linkedPackageId })
+                    : onNavigate('/search', { query: poster.destination || poster.title })
+                }
+                className="group relative rounded-[24px] overflow-hidden bg-slate-900 aspect-[16/10] cursor-pointer shadow-sm"
+              >
+                <ServicePhotoFrame
+                  src={resolveImage(poster.imageUrl, 'langkawi')}
+                  alt={poster.title}
+                  fallbackSrc={imageMap.langkawi || imageMap.kl}
+                  tone="dark"
+                  className="w-full h-full"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/40 to-transparent" />
-                <div className="relative z-10 h-full min-h-[18rem] sm:min-h-0 p-5 sm:p-6 flex flex-col justify-between gap-4">
-                  <div className="flex items-center justify-between gap-2 text-xs text-zinc-200 font-semibold min-w-0">
-                    <span className="truncate">{dest.region}</span>
-                    <span className="tabular-nums shrink-0">{dest.countLabel}</span>
+                <div
+                  className="absolute inset-0 z-[2] pointer-events-none"
+                  style={{
+                    background:
+                      'linear-gradient(180deg, rgba(13,27,62,0.12) 0%, rgba(13,27,62,0.86) 100%)'
+                  }}
+                />
+                <div className="absolute inset-x-0 bottom-0 z-[3] p-5 text-white">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-blue-300 truncate">
+                    {poster.destination} · {poster.validUntil}
                   </div>
-                  <div className="min-w-0">
-                    <h3 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight break-words">
-                      {dest.name}
-                    </h3>
-                    <p className="text-xs sm:text-sm text-zinc-300 mt-1 max-w-lg line-clamp-2">
-                      {dest.tagline}
-                    </p>
-                    <div className="mt-4 pt-3 border-t border-white/15 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs text-emerald-300 font-bold tabular-nums">
-                        Activities &amp; Packages from {formatPrice(dest.fromPrice)}
-                      </span>
-                      <span className="text-xs font-bold text-white inline-flex items-center group-hover:translate-x-1 transition-transform shrink-0">
-                        View Experiences <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                      </span>
-                    </div>
+                  <h3 className="text-lg font-extrabold leading-snug mt-1 line-clamp-2 break-words">
+                    {poster.title}
+                  </h3>
+                  <div className="flex items-center justify-between gap-2 mt-3">
+                    <span className="text-sm font-extrabold text-white tabular-nums truncate">
+                      {poster.priceLabel}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-blue-200 group-hover:text-white shrink-0 whitespace-nowrap">
+                      Explore <ArrowRight className="w-3.5 h-3.5" />
+                    </span>
                   </div>
                 </div>
               </div>
-          ))}
-        </div>
-      </section>
-
-      {/* =====================================================================
-          3B. EDITORIAL DESTINATION GUIDES & PRACTICAL TRAVELER TIPS
-      ===================================================================== */}
-      <DestinationGuidesSection
-        imageMap={imageMap}
-        onExploreDestination={(filterKey) => {
-          setSelectedLocation(filterKey);
-          scrollToDesktopSection('packages', HOME_SECTIONS.packages);
-        }}
-      />
-
-      {/* =====================================================================
-          5. OFFICIAL PARTNERS, OTAs & AIRLINE NETWORK LOGOS (ABOVE REAL TRAVELERS)
-      ===================================================================== */}
-      <PartnerAllianceSection
-        settings={settings}
-        onNavigate={onNavigate}
-        variant="desktop"
-        logoContainer={{ size: 'md', bordered: false }}
-      />
-
-      {/* =====================================================================
-          6. REAL TRAVELERS, UNFORGETTABLE MALAYSIAN MOMENTS (BELOW PARTNER LOGOS)
-      ===================================================================== */}
-      <section id={HOME_SECTIONS.gallery} className="scroll-mt-24 bg-white text-zinc-950 py-20 border-y border-zinc-200 overflow-hidden">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mb-10">
-          <div className="flex flex-col md:flex-row md:items-end justify-between pb-5 border-b border-zinc-200 gap-6">
-            <div className="space-y-1.5">
-              <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-                Traveler Moments
-              </p>
-              <h2
-                className="text-2xl sm:text-3xl font-black tracking-tight text-zinc-950 leading-tight"
-                style={{ textWrap: 'balance' }}
-              >
-                Real Travelers, Unforgettable Malaysian Moments
-              </h2>
-              <p className="text-zinc-600 text-sm sm:text-base mt-2 max-w-2xl">
-                Watch live guest videos and candid travel photography from Petronas Twin Towers, Langkawi sunset yachts, Semporna coral lagoons, and Borneo rainforest safaris.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-3 text-xs text-zinc-600 font-medium">
-              <span className="inline-flex items-center gap-1.5">
-                <Camera className="w-4 h-4 text-emerald-700" /> Customer Photos
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1.5">
-                <Video className="w-4 h-4 text-amber-600" /> Live Trip Videos
-              </span>
-            </div>
+            ))}
           </div>
-        </div>
+        </section>
+      )}
 
-        {/* PRESENTATION MODE 1: CONTINUOUS SLIDING CINEMA REEL (DEFAULT) */}
-        {(!settings.mediaPresentationStyle || settings.mediaPresentationStyle === 'sliding') && (
-          <div className="relative w-full overflow-hidden py-2">
-            <div className={`flex gap-6 w-max gfk-marquee-track ${marqueeClass} px-4`}>
-              {[...customerMediaList, ...customerMediaList].map((item, index) => (
+      {/* =====================================================================
+          8. UPCOMING AVAILABLE FLIGHTS & LIVE STATUS
+      ===================================================================== */}
+      {flightMod.visible && activeFlights.length > 0 && (
+        <section
+          id={HOME_SECTIONS.flights}
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16"
+        >
+          <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-[28px] p-5 sm:p-8">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
+              <div className="min-w-0">
+                <HeadingLivingCharacter
+                  sectionId="flights"
+                  title="Available flights & group fares"
+                  settings={settings}
+                  titleClassName="text-[24px] sm:text-[28px] font-extrabold text-[#0D1B3E] tracking-tight leading-snug"
+                />
+                <p className="text-sm text-slate-600 mt-1">
+                  Fixed GFK flight allocations across India, Kuala Lumpur, Langkawi, and Borneo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('/flights')}
+                className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0066FF] hover:underline cursor-pointer self-start sm:self-auto shrink-0"
+              >
+                <span>All flights</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {activeFlights.slice(0, 6).map((fl) => (
                 <div
-                  key={`${item.id}-${index}`}
-                  onClick={() => setActiveLightboxMedia(item)}
-                  className="w-[340px] sm:w-[400px] shrink-0 bg-white rounded-2xl overflow-hidden border border-zinc-200 hover:border-emerald-600/60 shadow-2xs transition-all cursor-pointer group flex flex-col justify-between"
+                  key={fl.id}
+                  className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 flex flex-col justify-between gap-4 hover:border-[#0066FF]/50 transition-colors min-w-0 overflow-hidden"
                 >
-                  <div className="relative h-60 bg-zinc-100 overflow-hidden">
-                    {item.type === 'video' ? (
-                      <>
-                        <video
-                          src={item.url}
-                          poster={item.posterUrl || imageMap.kl}
-                          autoPlay
-                          loop
-                          muted
-                          playsInline
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        />
-                        <div className="absolute top-3 right-3 bg-zinc-950/75 backdrop-blur-md text-amber-300 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border border-white/15">
-                          <Play className="w-3 h-3 fill-amber-300" /> Video Reel
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <img
-                          src={item.url}
-                          alt={item.experienceTitle}
-                          referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            const target = e.target as HTMLImageElement;
-                            target.src = imageMap.langkawi;
-                          }}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        />
-                        <div className="absolute top-3 right-3 bg-zinc-950/75 backdrop-blur-md text-emerald-300 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border border-white/15">
-                          <Camera className="w-3 h-3" /> Verified Photo
-                        </div>
-                      </>
-                    )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
-                    <div className="bottom-3 left-4 right-4 absolute flex items-center justify-between text-xs text-white font-semibold">
-                      <span className="flex items-center truncate">
-                        <MapPin className="w-3.5 h-3.5 mr-1 text-emerald-300 shrink-0" />
-                        <span className="truncate">{item.location}</span>
+                  <div className="space-y-3 min-w-0">
+                    <div className="flex items-center justify-between gap-2 text-xs min-w-0">
+                      <span className="font-bold text-[#0D1B3E] flex items-center gap-1.5 min-w-0 truncate">
+                        <Plane className="w-3.5 h-3.5 text-[#0066FF] shrink-0" />
+                        <span className="truncate">
+                          {fl.airline} · {fl.flightNumber}
+                        </span>
                       </span>
+                      <span className="font-bold text-[#0066FF] tabular-nums whitespace-nowrap shrink-0">
+                        {fl.seatsAvailable} seats left
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2.5 pt-1">
+                      <div className="min-w-0">
+                        <div className="text-lg sm:text-xl font-extrabold text-[#0D1B3E] tabular-nums leading-tight">
+                          {fl.originCode}
+                        </div>
+                        <div className="text-[11.5px] text-slate-500 truncate">
+                          {fl.originCity}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col items-center px-1.5 shrink-0">
+                        <span className="text-[11px] font-bold text-[#0D1B3E] bg-slate-100 px-2 py-0.5 rounded-full tabular-nums whitespace-nowrap">
+                          {fl.departureTime} → {fl.arrivalTime}
+                        </span>
+                        <div className="w-full h-px bg-slate-200 my-1.5" />
+                        <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                          {fl.departureDate}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0 text-right">
+                        <div className="text-lg sm:text-xl font-extrabold text-[#0D1B3E] tabular-nums leading-tight">
+                          {fl.destinationCode}
+                        </div>
+                        <div className="text-[11.5px] text-slate-500 truncate">
+                          {fl.destinationCity}
+                        </div>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="p-5 flex-1 flex flex-col justify-between bg-white">
-                    <div>
-                      <p className="text-xs font-bold text-emerald-700 mb-1 truncate">
-                        {item.experienceTitle}
-                      </p>
-                      <p className="text-sm text-zinc-700 leading-relaxed line-clamp-2">
-                        "{item.caption}"
-                      </p>
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-slate-500 leading-none">From</div>
+                      <div className="text-base font-extrabold text-[#0D1B3E] tabular-nums mt-0.5 whitespace-nowrap">
+                        {formatPrice(Number(fl.farePerPax) || 0)}
+                      </div>
                     </div>
-                    <div className="mt-4 pt-3 border-t border-zinc-100 flex items-center justify-between text-xs text-zinc-500">
-                      <span className="font-bold text-zinc-950">{item.customerName}</span>
-                      <span>{item.date}</span>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInquiryFlight(fl);
+                        setFlightSubmittedMsg(null);
+                      }}
+                      className="px-4 py-2 rounded-full bg-[#0066FF] hover:bg-[#0052CC] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Request seat
+                    </button>
                   </div>
                 </div>
               ))}
             </div>
           </div>
-        )}
+        </section>
+      )}
 
-        {/* PRESENTATION MODE 2: INTERACTIVE SPOTLIGHT CAROUSEL */}
-        {settings.mediaPresentationStyle === 'carousel' && customerMediaList.length > 0 && (
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            {(() => {
-              const currentItem = customerMediaList[carouselIdx % customerMediaList.length];
-              return (
-                <div className="bg-white rounded-3xl border border-zinc-200 shadow-2xs overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
-                  <div
-                    onClick={() => setActiveLightboxMedia(currentItem)}
-                    className="lg:col-span-7 relative min-h-[340px] lg:min-h-[440px] bg-zinc-100 cursor-pointer"
-                  >
-                    {currentItem.type === 'video' ? (
-                      <video
-                        key={currentItem.url}
-                        src={currentItem.url}
-                        poster={currentItem.posterUrl || imageMap.kl}
-                        autoPlay
-                        loop
-                        muted
-                        playsInline
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <img
-                        src={currentItem.url}
-                        alt={currentItem.experienceTitle}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
-                    <div className="absolute bottom-4 left-6 flex items-center gap-2 text-xs text-white font-bold">
-                      <MapPin className="w-4 h-4 text-emerald-300" />
-                      <span>{currentItem.location}</span>
-                    </div>
-                  </div>
-
-                  <div className="lg:col-span-5 p-8 lg:p-10 flex flex-col justify-between bg-white">
-                    <div>
-                      <div className="flex items-center gap-2 text-xs text-emerald-700 font-bold mb-3">
-                        <span>{currentItem.type === 'video' ? 'Featured Guest Video' : 'Featured Guest Photo'}</span>
-                      </div>
-                      <h3 className="text-2xl font-extrabold text-zinc-950 mb-4">
-                        {currentItem.experienceTitle}
-                      </h3>
-                      <p className="text-base text-zinc-600 leading-relaxed mb-6">
-                        "{currentItem.caption}"
-                      </p>
-                      <div className="text-sm font-bold text-zinc-950">
-                        {currentItem.customerName}
-                      </div>
-                      <div className="text-xs text-zinc-500 mt-0.5">
-                        Traveled {currentItem.date} · Verified GFK Holidays Booking
-                      </div>
-                    </div>
-
-                    <div className="mt-8 pt-6 border-t border-zinc-200 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCarouselIdx(
-                              (carouselIdx - 1 + customerMediaList.length) % customerMediaList.length
-                            )
-                          }
-                          className="p-2.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 text-zinc-900 border border-zinc-200 transition-colors cursor-pointer"
-                          aria-label="Previous media"
-                        >
-                          <ChevronLeft className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCarouselIdx((carouselIdx + 1) % customerMediaList.length)}
-                          className="p-2.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 text-zinc-900 border border-zinc-200 transition-colors cursor-pointer"
-                          aria-label="Next media"
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                        <span className="text-xs text-zinc-500 ml-2 tabular-nums">
-                          {(carouselIdx % customerMediaList.length) + 1} / {customerMediaList.length}
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => onNavigate('/search')}
-                        className="text-xs font-bold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        Book Similar Trip <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
+      {/* =====================================================================
+          8B. DINING & CRUISING SHOWCASE (Respects Visible + Bookable Switches)
+      ===================================================================== */}
+      {diningMod.visible && (
+        <section
+          id={HOME_SECTIONS.dining}
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
+            <div className="space-y-1 min-w-0">
+              <HeadingLivingCharacter
+                sectionId="dining"
+                title={diningMod.config.label || 'Dining & Cruising'}
+                settings={settings}
+                titleClassName="text-[24px] sm:text-[30px] font-extrabold text-[#0D1B3E] tracking-tight leading-snug"
+              />
+              <p className="text-sm text-slate-600 max-w-2xl">
+                {diningMod.bookable
+                  ? diningMod.config.subtitle ||
+                    'Revolving tower sky dining, heritage Peranakan feasts, and Langkawi sunset yacht charters.'
+                  : diningMod.config.comingSoonNote ||
+                    'Online reservations opening soon — submit a priority table or yacht charter inquiry.'}
+              </p>
+            </div>
+            {!diningMod.bookable && (
+              <span className="px-3 py-1.5 rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold self-start sm:self-auto shrink-0">
+                Inquiry Desk Mode
+              </span>
+            )}
           </div>
-        )}
 
-        {/* PRESENTATION MODE 3: EDITORIAL BENTO MOSAIC */}
-        {settings.mediaPresentationStyle === 'bento' && (
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-3 gap-6">
-            {customerMediaList.slice(0, 6).map((item, idx) => (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div
+              onClick={() => onNavigate('/restaurants')}
+              className="group relative rounded-[24px] border border-slate-200 bg-white hover:border-rose-400 hover:shadow-lg transition-all p-6 flex flex-col justify-between gap-4 cursor-pointer"
+            >
+              <div className="space-y-2">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-rose-600">
+                  Culinary &amp; Sky Dining
+                </span>
+                <h3 className="text-xl font-extrabold text-[#0D1B3E] group-hover:text-rose-700 transition-colors">
+                  Signature Restaurants &amp; High-Tea Trails
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  Atmosphere 360 KL Tower, Kampung Baru cultural dinners, and private chef tasting tables.
+                </p>
+              </div>
+              <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+                <span className="text-xs font-bold text-slate-500">
+                  {diningMod.bookable ? 'Instant Table Vouchers' : 'Priority Table Inquiries Open'}
+                </span>
+                <span className="px-4 py-2 rounded-full bg-rose-600 group-hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+                  <span>{diningMod.bookable ? 'Explore Dining' : 'Send Table Inquiry'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </span>
+              </div>
+            </div>
+
+            <div
+              onClick={() => onNavigate('/cruises')}
+              className="group relative rounded-[24px] border border-slate-200 bg-white hover:border-cyan-500 hover:shadow-lg transition-all p-6 flex flex-col justify-between gap-4 cursor-pointer"
+            >
+              <div className="space-y-2">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-cyan-700">
+                  Sunset Sails &amp; Yacht Charters
+                </span>
+                <h3 className="text-xl font-extrabold text-[#0D1B3E] group-hover:text-cyan-800 transition-colors">
+                  Langkawi Cruises &amp; Private Island Charters
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  Andaman sunset dinner cruises, saltwater jacuzzi catamarans, and Melaka river twilight boats.
+                </p>
+              </div>
+              <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+                <span className="text-xs font-bold text-slate-500">
+                  {diningMod.bookable ? 'Shared & Private Yachts' : 'Charter Quote Desk Open'}
+                </span>
+                <span className="px-4 py-2 rounded-full bg-cyan-700 group-hover:bg-cyan-800 text-white text-xs font-bold inline-flex items-center gap-1.5">
+                  <span>{diningMod.bookable ? 'Explore Cruises' : 'Request Charter Quote'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* =====================================================================
+          8C. VISA SERVICES & ARRIVAL CARDS HUB
+      ===================================================================== */}
+      {visaMod.visible && (
+        <VisaHubSection
+          visas={visas}
+          settings={settings}
+          variant="section"
+          userEmail={userEmail}
+          onNavigate={onNavigate}
+          onSubmitApplication={
+            onSubmitVisaApplication || (async () => null)
+          }
+        />
+      )}
+
+      {/* =====================================================================
+          8D. ADMIN-CREATED CUSTOM FUTURE SERVICE MODULES
+      ===================================================================== */}
+      {customModules.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16">
+          <div className="mb-5">
+            <h2 className="text-[24px] sm:text-[28px] font-extrabold text-[#0D1B3E] tracking-tight">
+              More Travel Desks &amp; Specialty Services
+            </h2>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {customModules.map((mod) => (
               <div
-                key={item.id}
-                onClick={() => setActiveLightboxMedia(item)}
-                className={`group relative rounded-2xl overflow-hidden border border-zinc-200 bg-zinc-100 cursor-pointer ${
-                  idx === 0 || idx === 3 ? 'md:col-span-2 h-80' : 'col-span-1 h-80'
-                }`}
+                key={mod.key}
+                onClick={() => onNavigate(mod.route || '/search')}
+                className="rounded-2xl border border-slate-200 bg-white hover:border-[#0066FF] p-5 flex flex-col justify-between gap-4 cursor-pointer transition-all"
               >
-                {item.type === 'video' ? (
-                  <video
-                    src={item.url}
-                    poster={item.posterUrl || imageMap.kl}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                  />
-                ) : (
-                  <img
-                    src={item.url}
-                    alt={item.experienceTitle}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                  />
-                )}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
-                <div className="absolute inset-0 p-6 flex flex-col justify-between">
-                  <div className="flex justify-between items-center text-xs text-zinc-100 font-semibold">
-                    <span>{item.location}</span>
-                    <span>{item.type === 'video' ? '▶ Video' : 'Photo'}</span>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-base font-extrabold text-[#0D1B3E]">{mod.label}</h3>
+                    {!mod.bookable && (
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                        Inquiry Desk
+                      </span>
+                    )}
                   </div>
-                  <div>
-                    <p className="text-xs font-bold text-emerald-300 mb-1">
-                      {item.experienceTitle}
-                    </p>
-                    <p className="text-sm text-white font-medium line-clamp-2">
-                      "{item.caption}"
-                    </p>
-                    <p className="text-xs text-zinc-300 mt-2">
-                      {item.customerName} · {item.date}
-                    </p>
-                  </div>
+                  <p className="text-xs text-slate-600">
+                    {mod.bookable
+                      ? mod.subtitle || 'Curated travel service managed by GFK Holidays.'
+                      : mod.comingSoonNote || mod.subtitle || 'Submit an inquiry for custom rates.'}
+                  </p>
+                </div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0066FF]">
+                  <span>{mod.bookable ? 'Explore Service' : 'Open Desk'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </div>
             ))}
           </div>
-        )}
+        </section>
+      )}
 
-        {/* PRESENTATION MODE 4: VERTICAL SOCIAL STORY REELS */}
-        {settings.mediaPresentationStyle === 'stories' && (
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-            {customerMediaList.slice(0, 6).map((item) => (
+      {/* =====================================================================
+          9. PARTNER ALLIANCE & VERIFIED OTA CREDENTIALS
+      ===================================================================== */}
+      <div className="pt-8">
+        <PartnerAllianceSection
+          settings={settings}
+          onNavigate={onNavigate}
+        />
+      </div>
+
+      {/* =====================================================================
+          10. VERIFIED TRAVELER MOMENTS (CMS-Driven)
+      ===================================================================== */}
+      {customerMediaList.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16">
+          <div className="flex items-center justify-between gap-4 mb-6">
+            <div>
+              <h2 className="text-[24px] sm:text-[30px] font-extrabold text-[#0D1B3E] tracking-tight">
+                Real travelers across Malaysia
+              </h2>
+              <p className="text-sm text-slate-500 mt-1">
+                Photos and moments shared by guests who booked direct with GFK Holidays.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+            {customerMediaList.slice(0, 8).map((item) => (
               <div
                 key={item.id}
                 onClick={() => setActiveLightboxMedia(item)}
-                className="group relative h-[420px] rounded-2xl overflow-hidden border border-zinc-200 bg-zinc-100 cursor-pointer"
+                className="group relative rounded-[22px] overflow-hidden bg-slate-100 aspect-[4/3] cursor-pointer border border-slate-100"
               >
-                {item.type === 'video' ? (
-                  <video
-                    src={item.url}
-                    poster={item.posterUrl || imageMap.kl}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                  />
-                ) : (
-                  <img
-                    src={item.url}
-                    alt={item.experienceTitle}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                  />
+                <ServicePhotoFrame
+                  src={item.type === 'video' ? item.posterUrl || item.url : item.url}
+                  alt={item.experienceTitle}
+                  fallbackSrc={imageMap.langkawi || imageMap.kl}
+                  tone="dark"
+                  className="w-full h-full"
+                />
+                {item.type === 'video' && (
+                  <div className="absolute inset-0 z-[2] flex items-center justify-center bg-black/20">
+                    <span className="w-11 h-11 rounded-full bg-white/95 text-[#0066FF] flex items-center justify-center shadow-lg">
+                      <Play className="w-5 h-5 fill-current ml-0.5" />
+                    </span>
+                  </div>
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
-                <div className="absolute inset-0 p-4 flex flex-col justify-between">
-                  <div className="text-[11px] font-bold text-emerald-300 truncate">
+                <div
+                  className="absolute inset-x-0 bottom-0 z-[3] p-4 text-white"
+                  style={{
+                    background:
+                      'linear-gradient(180deg, rgba(13,27,62,0) 0%, rgba(13,27,62,0.88) 100%)'
+                  }}
+                >
+                  <div className="text-[11px] font-semibold text-blue-200 truncate">
                     {item.location}
                   </div>
-                  <div>
-                    <p className="text-xs text-white font-medium line-clamp-3 mb-2">
-                      "{item.caption}"
-                    </p>
-                    <p className="text-[11px] font-bold text-zinc-200 truncate">
-                      {item.customerName}
-                    </p>
+                  <div className="text-sm font-bold leading-snug line-clamp-1">
+                    {item.experienceTitle}
                   </div>
                 </div>
               </div>
             ))}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* =====================================================================
-          5. TRUST, VERIFIED REVIEWS, INCLUSIONS VS EXCLUSIONS & CLEAR TERMS
+          11. TRUST & BOOKING POLICY SECTION
       ===================================================================== */}
-      <TrustAndPolicySection
-        onOpenTerms={() => onNavigate('/terms')}
-        onRequestQuote={() => onNavigate('/flights')}
-      />
+      <div className="pt-10">
+        <TrustAndPolicySection onNavigate={onNavigate} />
+      </div>
 
       {/* =====================================================================
-          6. SOCIAL MEDIA PRESENCE & LIVE COMMUNITY HUB ON HOMEPAGE
+          12. SOCIAL CHANNELS (CMS-Driven)
       ===================================================================== */}
       {activeSocials.length > 0 && (
-        <section id={HOME_SECTIONS.social} className="scroll-mt-24 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 w-full">
-          <div className="flex flex-col md:flex-row md:items-end justify-between mb-10 pb-5 border-b border-zinc-200 gap-4">
-            <div className="space-y-1.5">
-              <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-                Connect With Us
-              </p>
-              <h2 className="text-2xl sm:text-3xl font-black text-zinc-950 tracking-tight leading-tight">
-                Follow GFK Holidays Malaysia
-              </h2>
-              <p className="text-zinc-600 text-sm sm:text-[15px] leading-relaxed max-w-2xl">
-                Join 500,000+ Malaysia travel lovers for daily island reels, street-food trails, weather notes, and direct local deals.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 text-xs font-bold text-zinc-600 shrink-0">
-              <Share2 className="w-4 h-4 text-emerald-700" />
-              <span>Tag #GFKMalaysia to be featured on our homepage</span>
-            </div>
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10">
+          <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+            <h2 className="text-[22px] sm:text-[26px] font-extrabold text-[#0D1B3E] tracking-tight">
+              Follow GFK Holidays
+            </h2>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {activeSocials.map((soc) => (
               <a
                 key={soc.id}
                 href={soc.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="group bg-white hover:bg-zinc-50 rounded-2xl p-5 border border-zinc-200/90 hover:border-emerald-600/60 transition-all flex flex-col justify-between min-w-0 overflow-hidden"
+                className="group p-5 rounded-2xl bg-[#F8FAFC] hover:bg-blue-50/60 border border-slate-200/80 hover:border-[#0066FF]/40 transition-all flex flex-col justify-between"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <span className="text-sm font-extrabold text-zinc-950 truncate">
-                      {soc.platform}
-                    </span>
-                    <ExternalLink className="w-4 h-4 text-zinc-400 group-hover:text-emerald-700 transition-colors shrink-0" />
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-extrabold text-[#0D1B3E]">{soc.platform}</span>
+                    <ExternalLink className="w-4 h-4 text-slate-400 group-hover:text-[#0066FF] transition-colors shrink-0" />
                   </div>
-                  <div className="text-xs font-bold text-emerald-700 mb-2 truncate">
+                  <div className="text-xs font-bold text-[#0066FF] mt-1 truncate">
                     {soc.handle}
                   </div>
-                  <p className="text-xs text-zinc-500 leading-relaxed line-clamp-3 break-words">
+                  <p className="text-xs text-slate-500 leading-relaxed mt-2 line-clamp-2">
                     {soc.highlightText}
                   </p>
                 </div>
-
-                <div className="mt-5 pt-3 border-t border-zinc-100 flex items-center justify-between gap-2 text-xs">
-                  <span className="font-extrabold text-zinc-900 tabular-nums truncate min-w-0">
-                    {soc.followers}
-                  </span>
-                  <span className="font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform shrink-0 whitespace-nowrap">
-                    Connect →
-                  </span>
+                <div className="mt-4 pt-3 border-t border-slate-200/70 flex items-center justify-between text-xs">
+                  <span className="font-bold text-[#0D1B3E] tabular-nums">{soc.followers}</span>
+                  <span className="font-bold text-[#0066FF]">Connect →</span>
                 </div>
               </a>
             ))}
@@ -2129,25 +1778,113 @@ export default function MalaysiaHome({
         </section>
       )}
 
-      {/* Hotel contracts moved seamlessly into sequential section 04 above */}
+      {/* =====================================================================
+          FLIGHT INQUIRY MODAL
+      ===================================================================== */}
+      {inquiryFlight && (
+        <div
+          className="fixed inset-0 z-[100] bg-[#0D1B3E]/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setInquiryFlight(null)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-extrabold text-[#0D1B3E]">
+                  Request Flight Seat
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {inquiryFlight.airline} {inquiryFlight.flightNumber} · {inquiryFlight.originCode} →{' '}
+                  {inquiryFlight.destinationCode} ({inquiryFlight.departureDate})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInquiryFlight(null)}
+                className="p-2 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
+            {flightSubmittedMsg ? (
+              <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 text-sm text-[#0D1B3E] flex items-start gap-2.5">
+                <CheckCircle2 className="w-5 h-5 text-[#0066FF] shrink-0 mt-0.5" />
+                <span>{flightSubmittedMsg}</span>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitFlightRequest} className="space-y-3">
+                <input
+                  required
+                  value={flightGuestName}
+                  onChange={(e) => setFlightGuestName(e.target.value)}
+                  placeholder="Full Name"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-[#0066FF]"
+                />
+                <input
+                  required
+                  type="email"
+                  value={flightGuestEmail}
+                  onChange={(e) => setFlightGuestEmail(e.target.value)}
+                  placeholder="Email Address"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-[#0066FF]"
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <input
+                    required
+                    value={flightGuestPhone}
+                    onChange={(e) => setFlightGuestPhone(e.target.value)}
+                    placeholder="WhatsApp / Phone"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-[#0066FF]"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={flightPaxCount}
+                    onChange={(e) => setFlightPaxCount(Math.max(1, Number(e.target.value) || 1))}
+                    placeholder="Travellers"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums outline-none focus:border-[#0066FF]"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  value={flightNotes}
+                  onChange={(e) => setFlightNotes(e.target.value)}
+                  placeholder="Optional notes (return date, baggage, hotel transfer)..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-[#0066FF]"
+                />
+                <button
+                  type="submit"
+                  disabled={flightSubmitting}
+                  className="w-full py-3 rounded-full bg-[#0066FF] hover:bg-[#0052CC] text-white text-sm font-bold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {flightSubmitting ? 'Submitting...' : 'Send Seat Inquiry'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* =====================================================================
-          LIGHTBOX MODAL FOR CUSTOMER PHOTO / VIDEO PREVIEW
+          CUSTOMER PHOTO / VIDEO LIGHTBOX
       ===================================================================== */}
       {activeLightboxMedia && (
         <div
-          className="fixed inset-0 z-[100] bg-zinc-950/85 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-[100] bg-[#0D1B3E]/85 backdrop-blur-md flex items-center justify-center p-4"
           onClick={() => setActiveLightboxMedia(null)}
         >
           <div
-            className="bg-zinc-900 border border-zinc-800 rounded-3xl max-w-3xl w-full overflow-hidden shadow-2xl relative"
+            className="bg-white rounded-3xl max-w-3xl w-full overflow-hidden shadow-2xl relative"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={() => setActiveLightboxMedia(null)}
-              className="absolute top-4 right-4 z-10 bg-zinc-950/80 hover:bg-zinc-800 text-white p-2 rounded-full transition-colors cursor-pointer"
+              className="absolute top-4 right-4 z-10 bg-black/60 hover:bg-black/80 text-white p-2 rounded-full transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -2171,22 +1908,19 @@ export default function MalaysiaHome({
               )}
             </div>
 
-            <div className="p-6 sm:p-8 text-white">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-400 font-bold mb-2">
-                <span>{activeLightboxMedia.location}</span>
-                <span className="text-zinc-400">
-                  Verified Traveler Moment
-                </span>
+            <div className="p-6 sm:p-7">
+              <div className="text-xs font-bold text-[#0066FF] mb-1">
+                {activeLightboxMedia.location}
               </div>
-              <h3 className="text-xl font-extrabold text-white mb-2">
+              <h3 className="text-xl font-extrabold text-[#0D1B3E] mb-2">
                 {activeLightboxMedia.experienceTitle}
               </h3>
-              <p className="text-sm text-zinc-300 leading-relaxed mb-6">
-                "{activeLightboxMedia.caption}"
+              <p className="text-sm text-slate-600 leading-relaxed mb-5">
+                &ldquo;{activeLightboxMedia.caption}&rdquo;
               </p>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-4 border-t border-zinc-800">
-                <div className="text-xs text-zinc-400">
-                  Shared by <strong className="text-white">{activeLightboxMedia.customerName}</strong> ·{' '}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-100">
+                <div className="text-xs text-slate-500">
+                  Shared by <strong className="text-[#0D1B3E]">{activeLightboxMedia.customerName}</strong> ·{' '}
                   {activeLightboxMedia.date}
                 </div>
                 <button
@@ -2195,9 +1929,9 @@ export default function MalaysiaHome({
                     setActiveLightboxMedia(null);
                     onNavigate('/search');
                   }}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="bg-[#0066FF] hover:bg-[#0052CC] text-white px-5 py-2.5 rounded-full text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
-                  <span>Book This Malaysia Experience</span>
+                  <span>Explore Malaysia Experiences</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -2205,8 +1939,6 @@ export default function MalaysiaHome({
           </div>
         </div>
       )}
-
-      {/* Official Partner Logos placed cleanly above Real Travelers above */}
 
       <PackageQuickViewModal
         pkg={quickViewPackage}
@@ -2217,20 +1949,13 @@ export default function MalaysiaHome({
             : []
         }
         fallbackImageUrl={imageMap.kl}
-        displayPrice={
-          quickViewPackage
-            ? currentAgent
-              ? Math.round((Number(quickViewPackage.base_price) || 0) * (1 - (Number(currentAgent.commission) || 0) / 100))
-              : Number(quickViewPackage.base_price) || 0
-            : 0
-        }
+        displayPrice={quickViewPackage ? getPackageDisplayPrice(quickViewPackage) : 0}
         originalPrice={quickViewPackage?.original_price}
         formatPrice={formatPrice}
         onClose={() => setQuickViewPackage(null)}
         onSelectBook={(p) => onNavigate('/package', { id: p.id })}
         onViewFullDetails={(p) => onNavigate('/package', { id: p.id })}
       />
-      </div>
     </div>
   );
 }

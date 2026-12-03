@@ -3,8 +3,11 @@ export const HOME_SECTIONS = {
   packages: 'packages',
   tickets: 'tickets',
   hotels: 'hotels',
+  transport: 'transport',
   posters: 'posters',
   destinations: 'destinations',
+  visa: 'visa',
+  dining: 'dining-cruises',
   gallery: 'gallery',
   social: 'social'
 } as const;

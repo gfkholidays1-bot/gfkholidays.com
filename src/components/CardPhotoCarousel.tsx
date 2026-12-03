@@ -34,7 +34,7 @@ export default function CardPhotoCarousel({
   showCounter = true,
   counterPositionClass = 'top-3 right-3',
   priority = false,
-  targetWidth = 720,
+  targetWidth = 840,
   children
 }: CardPhotoCarouselProps) {
   const photos = useMemo(
@@ -44,31 +44,34 @@ export default function CardPhotoCarousel({
 
   const [activeIdx, setActiveIdx] = useState(0);
   const [loadedSrc, setLoadedSrc] = useState<string>('');
+  const [failedSrc, setFailedSrc] = useState<string>('');
   const imgRef = useRef<HTMLImageElement | null>(null);
   const safeIdx = Math.min(activeIdx, Math.max(0, photos.length - 1));
   const hasMultiple = photos.length > 1;
 
   const currentRaw = photos[safeIdx] || '';
-  const parsed = useMemo(() => parsePhotoPosition(currentRaw), [currentRaw]);
+  const parsedPos = useMemo(() => parsePhotoPosition(currentRaw), [currentRaw]);
   const optimizedSrc = useMemo(
-    () => getOptimizedImageUrl(currentRaw, targetWidth, 74),
+    () => getOptimizedImageUrl(currentRaw, targetWidth, 86),
     [currentRaw, targetWidth]
   );
   const fallbackOptimized = useMemo(
-    () => getOptimizedImageUrl(imageMap[fallbackKey] || imageMap.kl, targetWidth, 72),
+    () => getOptimizedImageUrl(imageMap[fallbackKey] || imageMap.kl, targetWidth, 84),
     [imageMap, fallbackKey, targetWidth]
   );
+  const displaySrc = failedSrc === optimizedSrc ? fallbackOptimized : optimizedSrc;
 
   useEffect(() => {
     setActiveIdx(0);
+    setFailedSrc('');
   }, [primaryImage]);
 
   useEffect(() => {
     const el = imgRef.current;
     if (el && el.complete && el.naturalWidth > 0) {
-      setLoadedSrc(optimizedSrc);
+      setLoadedSrc(displaySrc);
     }
-  }, [optimizedSrc]);
+  }, [displaySrc]);
 
   const prefetchNextSlide = () => {
     if (!hasMultiple) return;
@@ -76,7 +79,7 @@ export default function CardPhotoCarousel({
     if (!nextRaw) return;
     const pre = new Image();
     pre.referrerPolicy = 'no-referrer';
-    pre.src = getOptimizedImageUrl(nextRaw, targetWidth, 74);
+    pre.src = getOptimizedImageUrl(nextRaw, targetWidth, 86);
   };
 
   const handlePrev = (e: React.MouseEvent) => {
@@ -89,37 +92,34 @@ export default function CardPhotoCarousel({
     setActiveIdx((prev) => (prev + 1) % photos.length);
   };
 
-  const isCurrentLoaded = loadedSrc === optimizedSrc;
+  const isCurrentLoaded = loadedSrc === displaySrc;
 
   return (
     <div
       onMouseEnter={prefetchNextSlide}
-      className={`relative overflow-hidden bg-zinc-200 ${className}`}
+      className={`relative overflow-hidden bg-slate-100 ${className}`}
     >
       {!isCurrentLoaded && (
         <div
           aria-hidden="true"
-          className="absolute inset-0 bg-zinc-200 pointer-events-none"
+          className="absolute inset-0 bg-slate-100 pointer-events-none"
         />
       )}
       <img
         ref={imgRef}
-        src={optimizedSrc}
+        src={displaySrc}
         alt={`${alt}${hasMultiple ? ` (${safeIdx + 1}/${photos.length})` : ''}`}
         loading={priority ? 'eager' : 'lazy'}
         decoding="async"
         fetchPriority={priority ? 'high' : 'auto'}
         referrerPolicy="no-referrer"
-        style={{ objectPosition: parsed.objectPosition }}
-        onLoad={() => setLoadedSrc(optimizedSrc)}
-        onError={(e) => {
-          const el = e.currentTarget;
-          if (el.src !== fallbackOptimized) {
-            el.src = fallbackOptimized;
-          }
-          setLoadedSrc(optimizedSrc);
+        style={{ objectPosition: parsedPos.objectPosition }}
+        onLoad={() => setLoadedSrc(displaySrc)}
+        onError={() => {
+          setFailedSrc(optimizedSrc);
+          setLoadedSrc(fallbackOptimized);
         }}
-        className={`relative z-[1] ${imgClassName}`}
+        className={`transition-transform duration-500 group-hover:scale-[1.04] ${imgClassName}`}
       />
 
       {hasMultiple && (

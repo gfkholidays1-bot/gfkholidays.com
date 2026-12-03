@@ -282,6 +282,10 @@ export function normalizeGlobalSettings(docData: any, defaults: any) {
       ? docData.socialChannels
       : defaults?.socialChannels || [],
     otaPartners: normalizedOta,
+    destinationSpotlights:
+      Array.isArray(docData?.destinationSpotlights) && docData.destinationSpotlights.length > 0
+        ? docData.destinationSpotlights
+        : defaults?.destinationSpotlights || [],
     hotelPartnerLogos: Array.isArray(docData?.hotelPartnerLogos)
       ? docData.hotelPartnerLogos
       : defaults?.hotelPartnerLogos || [],
@@ -414,7 +418,7 @@ async function fetchCollectionFromFirestoreRest(collectionName: string): Promise
     // Read atomic single-doc snapshot mirror AND structured :runQuery in parallel
     const [snapDoc, runQueryRawDocs] = await Promise.all([
       fetchFirestoreDocRest('cms_snapshots', collectionName),
-      fetchCollectionViaRunQuery(collectionName, 200)
+      fetchCollectionViaRunQuery(collectionName, 500)
     ]);
 
     let snapshotItems: any[] | null = null;
@@ -444,15 +448,38 @@ async function fetchCollectionFromFirestoreRest(collectionName: string): Promise
       );
     }
 
-    // Choose authoritative dataset: if snapshot is newer or equal (preserves deletions cleanly!), use snapshot
+    // Merge authoritative snapshot & structured :runQuery so newer additions/edits are never hidden
     if (snapshotItems && snapshotItems.length > 0 && snapshotUpdatedAt >= runQueryMaxUpdatedAt) {
+      const merged = new Map<string, any>();
+      for (const sItem of snapshotItems) {
+        merged.set(String(sItem.id), sItem);
+      }
+      if (runQueryItems) {
+        for (const qItem of runQueryItems) {
+          if ((Number(qItem?._updatedAt) || 0) > snapshotUpdatedAt) {
+            merged.set(String(qItem.id), qItem);
+          }
+        }
+      }
       emitFirebaseStatus('connected', 'Connected to Firebase Firestore');
-      return snapshotItems;
+      return Array.from(merged.values());
     }
 
     if (runQueryItems && runQueryItems.length > 0) {
+      const merged = new Map<string, any>();
+      if (snapshotItems) {
+        for (const sItem of snapshotItems) {
+          merged.set(String(sItem.id), sItem);
+        }
+      }
+      for (const qItem of runQueryItems) {
+        const existing = merged.get(String(qItem.id));
+        if (!existing || (Number(qItem?._updatedAt) || 0) >= (Number(existing?._updatedAt) || 0)) {
+          merged.set(String(qItem.id), qItem);
+        }
+      }
       emitFirebaseStatus('connected', 'Connected to Firebase Firestore');
-      return runQueryItems;
+      return Array.from(merged.values());
     }
 
     if (snapshotItems) {
@@ -461,6 +488,43 @@ async function fetchCollectionFromFirestoreRest(collectionName: string): Promise
     }
   } catch (_e) {}
   return null;
+}
+
+function serializeSnapshotWithSizeGuard(items: any[], limitBytes = 920000): string | null {
+  const cleaned = items.map(stripUndefined);
+  let serialized = JSON.stringify(cleaned);
+  if (serialized.length < limitBytes) {
+    return serialized;
+  }
+  // Progressive guard: strip oversized inline base64 strings from secondary gallery arrays, then cover fallback,
+  // so cms_snapshots NEVER silently freezes on older data when a legacy doc still has inline base64.
+  const gallerySlimmed = cleaned.map((item: any) => {
+    if (!item || typeof item !== 'object') return item;
+    const copy = { ...item };
+    if (Array.isArray(copy.mediaUrls)) {
+      copy.mediaUrls = copy.mediaUrls.filter(
+        (u: any) => !(typeof u === 'string' && u.startsWith('data:image/') && u.length > 12000)
+      );
+    }
+    return copy;
+  });
+  serialized = JSON.stringify(gallerySlimmed);
+  if (serialized.length < limitBytes) {
+    return serialized;
+  }
+  const coverSlimmed = gallerySlimmed.map((item: any) => {
+    if (!item || typeof item !== 'object') return item;
+    const copy = { ...item };
+    if (typeof copy.image === 'string' && copy.image.startsWith('data:image/') && copy.image.length > 24000) {
+      copy.image = '';
+    }
+    if (typeof copy.imageUrl === 'string' && copy.imageUrl.startsWith('data:image/') && copy.imageUrl.length > 24000) {
+      copy.imageUrl = '';
+    }
+    return copy;
+  });
+  serialized = JSON.stringify(coverSlimmed);
+  return serialized.length < 980000 ? serialized : null;
 }
 
 /**
@@ -561,8 +625,8 @@ async function writeDocsToFirestoreRest(
   // receive real-time single-doc push updates (even for deletions and new additions!)
   if (collectionName !== 'settings' && Array.isArray(fullCollection)) {
     try {
-      const serialized = JSON.stringify(fullCollection.map(stripUndefined));
-      if (serialized.length < 950000) {
+      const serialized = serializeSnapshotWithSizeGuard(fullCollection);
+      if (serialized) {
         const snapRes = await fetch(
           `${baseUrl}/cms_snapshots/${encodeURIComponent(collectionName)}${keyParam}`,
           {
@@ -659,6 +723,13 @@ export function useFirestoreCollection<T extends { id: string }>(
           ...b,
           total: Number(b?.total ?? 0) || 0,
           commission: Number(b?.commission ?? 0) || 0
+        })) as T[];
+      }
+
+      if (collectionName === 'visas') {
+        return validItems.map((v) => ({
+          ...v,
+          feeMyr: Number(v?.feeMyr ?? 0) || 0
         })) as T[];
       }
 
@@ -888,6 +959,23 @@ export function useFirestoreCollection<T extends { id: string }>(
       if (serverDocs && serverTs > restTs) {
         if (isMounted) {
           applyIncomingState(serverDocs, 'server-api', serverTs);
+        }
+        // If an admin session is active and server holds newer catalog edits, mirror back into Firestore snapshots
+        if (
+          hasActiveAdminToken() &&
+          ['packages', 'tickets', 'hotels', 'transport'].includes(collectionName)
+        ) {
+          const serverIds = new Set(serverDocs.map((d: any) => String(d?.id || '')));
+          const staleRestIds = (restDocs || [])
+            .map((d: any) => String(d?.id || ''))
+            .filter((id: string) => id && !serverIds.has(id));
+          writeDocsToFirestoreRest(
+            collectionName,
+            serverDocs,
+            staleRestIds,
+            serverDocs,
+            serverTs || Date.now()
+          ).catch(() => {});
         }
       } else if (restDocs && (restDocs.length > 0 || collectionName !== 'settings')) {
         if (isMounted) {
@@ -1250,8 +1338,8 @@ export function useFirestoreCollection<T extends { id: string }>(
         });
 
         if (collectionName !== 'settings') {
-          const serializedSnap = JSON.stringify(normalizedNext.map(stripUndefined));
-          if (serializedSnap.length < 950000) {
+          const serializedSnap = serializeSnapshotWithSizeGuard(normalizedNext);
+          if (serializedSnap) {
             batch.set(
               doc(db, 'cms_snapshots', collectionName),
               { itemsJson: serializedSnap, updatedAt: now },

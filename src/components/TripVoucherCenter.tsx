@@ -13,12 +13,24 @@ import {
 } from '../lib/currency';
 import {
   buildVoucherHtmlDocument,
-  getRecentBookingIds,
-  isCompletePackageProduct,
-  saveRecentBookingId
+  isCompletePackageProduct
 } from '../lib/pricing';
 import { downloadInvoicePdf, formatMyr, resolveInvoiceModel } from '../lib/invoicePdf';
 import { apiFetch } from '../lib/csrf';
+import {
+  clearCustomerSession,
+  getCustomerAuthHeaders,
+  setCustomerOtpSession,
+  useCustomerSession
+} from '../lib/customerSession';
+import { getSiteCopy } from '../lib/siteConfig';
+import GfkBrandLoader from './GfkBrandLoader';
+import {
+  EmbeddedCardPaymentForm,
+  type EmbeddedCardPaymentSuccess
+} from './EmbeddedCardPaymentForm';
+import { auth } from '../lib/firebase';
+import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import {
   CheckCircle2,
   Clock,
@@ -33,15 +45,18 @@ import {
   Phone,
   Mail,
   ShieldCheck,
-  Search,
   FileText,
   ArrowLeft,
   CreditCard,
-  Globe,
   AlertCircle,
   ExternalLink,
   RefreshCw,
-  XCircle
+  XCircle,
+  Lock,
+  LogOut,
+  KeyRound,
+  LifeBuoy,
+  Star
 } from 'lucide-react';
 
 interface OfficialVoucherCardProps {
@@ -96,13 +111,13 @@ export function OfficialVoucherCard({
     : booking.paymentStatus === 'PARTIAL_DEPOSIT'
     ? 'BOOKING CONFIRMED · 30% DEPOSIT PAID'
     : booking.status === 'CONFIRMED_AWAITING_PAYMENT'
-    ? 'AVAILABILITY CONFIRMED · AWAITING STRIPE PAYMENT (UNPAID)'
+    ? 'AVAILABILITY CONFIRMED · AWAITING CARD PAYMENT (UNPAID)'
     : booking.status === 'PENDING' && booking.paymentStatus === 'UNPAID'
     ? 'INQUIRY SUBMITTED · CHECKING AVAILABILITY (RM 0)'
     : booking.paymentMethod === 'bank_transfer'
     ? 'INVOICE ISSUED · PENDING BANK REMITTANCE (UNPAID)'
     : booking.status === 'INVOICE_SENT'
-    ? 'INVOICE ISSUED · AWAITING STRIPE PAYMENT (UNPAID)'
+    ? 'INVOICE ISSUED · AWAITING CARD PAYMENT (UNPAID)'
     : booking.status === 'REJECTED' || booking.status === 'CANCELLED'
     ? booking.status
     : 'AWAITING PAYMENT · NOT YET PAID & SETTLED';
@@ -425,7 +440,7 @@ export function OfficialVoucherCard({
                   ? '100% GFK Travel Credit Issued (Instant, Valid 180 Days)'
                   : booking.refundStatus === 'REFUNDED'
                   ? 'Exception Bank Refund Disbursed'
-                  : 'Approved Exception Refund · Awaiting Stripe 30-Day Payout Clearance'}
+                  : 'Approved Exception Refund · Awaiting Card Settlement Clearance'}
               </div>
               {booking.travelCreditCode && (
                 <p>
@@ -435,8 +450,8 @@ export function OfficialVoucherCard({
               )}
               {booking.refundStatus === 'PENDING_STRIPE_SETTLEMENT' && (
                 <p>
-                  Expected Stripe Malaysia Corporate Settlement Date:{' '}
-                  <strong>{booking.stripeSettlementEta || '30 calendar days from charge date'}</strong>. Bank remittance executes automatically after Stripe clears (less non-recoverable gateway fees).
+                  Expected Card Processor Settlement Date:{' '}
+                  <strong>{booking.stripeSettlementEta || '30 calendar days from charge date'}</strong>. Bank remittance executes automatically once settlement clears (less non-recoverable card fees).
                 </p>
               )}
               {booking.refundNote && <p className="text-zinc-700">Desk Note: {booking.refundNote}</p>}
@@ -654,14 +669,18 @@ export interface UnlockedBookingPaymentPayload {
   stripeFeeMyr: number;
   stripeFeePercent: number;
   arrangementNote?: string;
+  verifiedPaymentIntentId?: string;
+  paymentMode?: 'sandbox' | 'live';
 }
 
 interface TripVoucherCenterProps {
   bookings: Booking[];
   getNormalizedItem: (id: string) => any;
   globalSettings: GlobalSettings;
+  userRole?: 'guest' | 'customer' | 'agent' | 'admin';
   initialBookingId?: string;
   autoOpenStripe?: boolean;
+  onCustomerSignedIn?: (email: string) => void;
   onPayUnlockedBooking?: (booking: Booking, payload: UnlockedBookingPaymentPayload) => Promise<void>;
   onRefreshSupplierTicket?: (booking: Booking) => Promise<void>;
   onNavigate: (path: string, params?: any) => void;
@@ -671,41 +690,42 @@ export default function TripVoucherCenter({
   bookings,
   getNormalizedItem,
   globalSettings,
+  userRole = 'guest',
   initialBookingId,
   autoOpenStripe = false,
+  onCustomerSignedIn,
   onPayUnlockedBooking,
   onRefreshSupplierTicket,
   onNavigate
 }: TripVoucherCenterProps) {
+  const customerSession = useCustomerSession();
+  const siteCopy = useMemo(() => getSiteCopy(globalSettings), [globalSettings]);
   const {
     currency: detectedCurrency,
-    convertToCurrencyExact,
-    formatExact,
-    getEffectiveRateFor,
     toInrExact
   } = useCurrencyRate();
 
-  const recentIds = useMemo(() => getRecentBookingIds(), [bookings.length]);
-  const recentBookings = useMemo(() => {
-    const matched = recentIds
-      .map((id) => bookings.find((b) => b.id === id))
-      .filter(Boolean) as Booking[];
-    return matched;
-  }, [recentIds, bookings]);
+  const isSignedInViewer = Boolean(customerSession || userRole === 'admin');
 
-  const [lookupRef, setLookupRef] = useState('');
-  const [lookupContact, setLookupContact] = useState('');
-  const [activeBookingId, setActiveBookingId] = useState<string>(
-    initialBookingId || recentBookings[0]?.id || ''
-  );
-  const [lookedUpBooking, setLookedUpBooking] = useState<Booking | null>(null);
-  const [lookupAccessToken, setLookupAccessToken] = useState<string | undefined>(undefined);
-  const [lookupBusy, setLookupBusy] = useState(false);
-  const [lookupError, setLookupError] = useState('');
+  // Private bookings loaded strictly from authenticated /api/customer/bookings
+  const [privateBookings, setPrivateBookings] = useState<Booking[]>([]);
+  const [accessTokensMap, setAccessTokensMap] = useState<Record<string, string>>({});
+  const [loadingBookings, setLoadingBookings] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [activeBookingId, setActiveBookingId] = useState<string>(initialBookingId || '');
+
+  // Inline Sign-In Gate state (Google Sign-In or 6-Digit Email OTP)
+  const [authEmail, setAuthEmail] = useState('');
+  const [otpSentTo, setOtpSentTo] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authCooldown, setAuthCooldown] = useState(0);
+  const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
 
   // Unlocked hotel payment controls
-  const [payCurrency, setPayCurrency] = useState<SupportedCurrency>(detectedCurrency || 'INR');
-  const [hasCustomCurrency, setHasCustomCurrency] = useState(false);
+  const [, setPayCurrency] = useState<SupportedCurrency>(detectedCurrency || 'INR');
+  const [hasCustomCurrency] = useState(false);
   const [payMethod, setPayMethod] = useState<'stripe' | 'bank_transfer'>('stripe');
   const [payPlan, setPayPlan] = useState<PaymentPlan>('full');
   const [payArrangementNote, setPayArrangementNote] = useState('');
@@ -718,84 +738,172 @@ export default function TripVoucherCenter({
   }, [detectedCurrency, hasCustomCurrency]);
 
   useEffect(() => {
-    if (initialBookingId && bookings.some((b) => b.id === initialBookingId)) {
-      setActiveBookingId(initialBookingId);
-      saveRecentBookingId(initialBookingId);
-    }
-  }, [initialBookingId, bookings]);
+    if (authCooldown <= 0) return;
+    const id = window.setInterval(() => {
+      setAuthCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [authCooldown]);
 
-  const activeBooking = useMemo(() => {
-    if (lookedUpBooking && (!activeBookingId || lookedUpBooking.id === activeBookingId)) {
-      return bookings.find((b) => b.id === lookedUpBooking.id) || lookedUpBooking;
-    }
-    return bookings.find((b) => b.id === activeBookingId) || null;
-  }, [bookings, activeBookingId, lookedUpBooking]);
-
-  const handleLookup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLookupError('');
-    const refClean = lookupRef.trim().toUpperCase();
-    const emailClean = lookupContact.trim().toLowerCase();
-    if (!refClean || !emailClean) {
-      setLookupError('Enter both your Booking Reference ID and the email address used at checkout.');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
-      setLookupError('Please enter the exact email address used when creating the booking.');
-      return;
-    }
-
-    setLookupBusy(true);
+  const fetchMyBookings = async () => {
+    if (!customerSession) return;
+    setLoadingBookings(true);
+    setLoadError('');
     try {
-      const res = await apiFetch('/api/bookings/lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bookingId: refClean, email: emailClean })
+      const authHeaders = await getCustomerAuthHeaders();
+      const res = await apiFetch('/api/customer/bookings', {
+        method: 'GET',
+        headers: authHeaders
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.ok && data?.booking) {
-        setLookedUpBooking(data.booking as Booking);
-        setLookupAccessToken(data.accessToken ? String(data.accessToken) : undefined);
-        saveRecentBookingId(data.booking.id);
-        setActiveBookingId(data.booking.id);
+      if (!res.ok || !data?.ok) {
+        if (res.status === 401) {
+          await clearCustomerSession();
+        }
+        setLoadError(data?.error || 'Could not load your bookings. Please sign in again.');
+        setPrivateBookings([]);
         return;
       }
-
-      // Fallback strictly for a booking created in the current browser session
-      const localMatch = bookings.find(
-        (b) =>
-          b.id.toUpperCase() === refClean &&
-          (b.email || '').trim().toLowerCase() === emailClean
-      );
-      if (localMatch) {
-        setLookedUpBooking(localMatch);
-        setLookupAccessToken(undefined);
-        saveRecentBookingId(localMatch.id);
-        setActiveBookingId(localMatch.id);
-        return;
-      }
-
-      setLookupError(
-        data?.error || 'No matching booking found. Double-check your Booking Reference ID and email address.'
-      );
-    } catch {
-      const localMatch = bookings.find(
-        (b) =>
-          b.id.toUpperCase() === refClean &&
-          (b.email || '').trim().toLowerCase() === emailClean
-      );
-      if (localMatch) {
-        setLookedUpBooking(localMatch);
-        saveRecentBookingId(localMatch.id);
-        setActiveBookingId(localMatch.id);
+      const list = Array.isArray(data.bookings) ? (data.bookings as Booking[]) : [];
+      setPrivateBookings(list);
+      setAccessTokensMap(data.accessTokens || {});
+      if (initialBookingId && list.some((b) => b.id === initialBookingId)) {
+        setActiveBookingId(initialBookingId);
+      } else if (list.length > 0) {
+        setActiveBookingId((prev) => (prev && list.some((b) => b.id === prev) ? prev : list[0].id));
       } else {
-        setLookupError('Unable to verify booking right now. Please try again shortly.');
+        setActiveBookingId('');
       }
+    } catch {
+      setLoadError('Network error while fetching your bookings.');
     } finally {
-      setLookupBusy(false);
+      setLoadingBookings(false);
     }
   };
 
+  useEffect(() => {
+    if (customerSession) {
+      fetchMyBookings();
+    } else if (userRole === 'admin') {
+      setPrivateBookings(bookings);
+      if (initialBookingId && bookings.some((b) => b.id === initialBookingId)) {
+        setActiveBookingId(initialBookingId);
+      } else if (bookings.length > 0 && !activeBookingId) {
+        setActiveBookingId(bookings[0].id);
+      }
+    } else {
+      setPrivateBookings([]);
+      setAccessTokensMap({});
+      setActiveBookingId('');
+    }
+  }, [customerSession?.email, customerSession?.method, userRole]);
+
+  const handleGoogleSignIn = async () => {
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(auth, provider);
+      const email = cred.user?.email?.trim().toLowerCase();
+      if (email) {
+        onCustomerSignedIn?.(email);
+      }
+    } catch (err: any) {
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        setAuthError(err?.message || 'Google sign-in failed. You can also sign in using a 6-digit email code.');
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSendLoginOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthNotice('');
+    const clean = authEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      setAuthError('Enter the exact email address you used when booking.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await apiFetch('/api/auth/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: clean, purpose: 'login' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setAuthError(data?.error || 'Could not send sign-in code right now.');
+        return;
+      }
+      setOtpSentTo(clean);
+      setOtpCode('');
+      setAuthCooldown(45);
+      setAuthNotice(data?.message || `6-digit sign-in code sent to ${clean}.`);
+    } catch {
+      setAuthError('Network error while sending sign-in code.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleVerifyLoginOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const cleanEmail = otpSentTo || authEmail.trim().toLowerCase();
+    const cleanCode = otpCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setAuthError('Enter the 6-digit verification code sent to your email.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await apiFetch('/api/auth/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: cleanEmail,
+          code: cleanCode,
+          purpose: 'login'
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      const verifiedToken = String(data?.sessionToken || data?.token || '').trim();
+      if (!res.ok || !data?.ok || !verifiedToken) {
+        setAuthError(data?.error || 'Invalid or expired code. Please try again.');
+        return;
+      }
+      setCustomerOtpSession({
+        email: cleanEmail,
+        token: verifiedToken,
+        expiresAt: Number(data.expiresAt) || Date.now() + 24 * 60 * 60 * 1000
+      });
+      onCustomerSignedIn?.(cleanEmail);
+    } catch {
+      setAuthError('Network error while verifying code.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const visibleBookings = useMemo(() => {
+    const source = customerSession ? privateBookings : userRole === 'admin' ? bookings : [];
+    return [...source].sort((a, b) => {
+      const ta = new Date(a.createdAt || a.date || 0).getTime();
+      const tb = new Date(b.createdAt || b.date || 0).getTime();
+      return tb - ta;
+    });
+  }, [customerSession, privateBookings, userRole, bookings]);
+
+  const activeBooking = useMemo(() => {
+    if (!isSignedInViewer) return null;
+    return visibleBookings.find((b) => b.id === activeBookingId) || visibleBookings[0] || null;
+  }, [isSignedInViewer, visibleBookings, activeBookingId]);
+
+  const lookupAccessToken = activeBooking ? accessTokensMap[activeBooking.id] : undefined;
   const activeProduct = activeBooking ? getNormalizedItem(activeBooking.pkgId) : null;
 
   const invoiceModel = useMemo(
@@ -876,6 +984,186 @@ export default function TripVoucherCenter({
     }
   };
 
+  const handleUnlockedEmbeddedCardSuccess = async (result: EmbeddedCardPaymentSuccess) => {
+    if (!activeBooking || !onPayUnlockedBooking) return;
+    setPayingUnlocked(true);
+    try {
+      await onPayUnlockedBooking(activeBooking, {
+        paymentMethod: 'stripe',
+        paymentPlan: isCompletePackageUnlocked && payPlan === 'deposit_30' ? 'deposit_30' : 'full',
+        currency: 'MYR',
+        xeRate: 1,
+        chargedAmount: result.amountPaid || unlockedPayNowMyr,
+        chargedAmountInr: toInrExact(unlockedPayNowMyr),
+        updatedTotalMyr: exactInvoiceTotalMyr,
+        stripeFeeMyr: 0,
+        stripeFeePercent: 0,
+        verifiedPaymentIntentId: result.paymentIntentId,
+        paymentMode: result.paymentMode
+      });
+    } finally {
+      setPayingUnlocked(false);
+    }
+  };
+
+  // STRICT LOGIN GATE: Unauthenticated guests never see bookings or vouchers
+  if (!isSignedInViewer) {
+    return (
+      <div className="max-w-lg mx-auto px-4 sm:px-6 pt-8 pb-20 w-full font-sans space-y-6">
+        <button
+          type="button"
+          onClick={() => onNavigate('/')}
+          className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-600 hover:text-zinc-950 cursor-pointer"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to Home</span>
+        </button>
+
+        <div className="bg-white border border-zinc-200 rounded-3xl p-6 sm:p-8 shadow-sm space-y-6">
+          <div className="text-center space-y-2">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
+              <Lock className="w-6 h-6" />
+            </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-zinc-950 tracking-tight">
+              {siteCopy.myBookingsGateTitle}
+            </h1>
+            <p className="text-xs sm:text-sm text-zinc-600 leading-relaxed">
+              {siteCopy.myBookingsGateSubtitle}
+            </p>
+          </div>
+
+          {/* Option 1: Continue with Google */}
+          <button
+            type="button"
+            disabled={authBusy}
+            onClick={handleGoogleSignIn}
+            className="w-full py-3 px-4 rounded-xl bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-900 font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer min-h-[46px]"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+            </svg>
+            <span>Continue with Google</span>
+          </button>
+
+          <div className="relative flex items-center justify-center">
+            <div className="border-t border-zinc-200 w-full" />
+            <span className="bg-white px-3 text-[11px] font-bold uppercase tracking-wider text-zinc-400 shrink-0">
+              or 6-digit email code
+            </span>
+            <div className="border-t border-zinc-200 w-full" />
+          </div>
+
+          {/* Option 2: Email 6-Digit OTP */}
+          {!otpSentTo ? (
+            <form onSubmit={handleSendLoginOtp} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-zinc-700 mb-1">
+                  Booking Email Address
+                </label>
+                <input
+                  required
+                  type="email"
+                  value={authEmail}
+                  onChange={(e) => {
+                    setAuthEmail(e.target.value);
+                    setAuthError('');
+                  }}
+                  placeholder="you@example.com"
+                  className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-950 outline-none focus:bg-white focus:border-emerald-600 min-h-[46px]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="w-full py-3 px-4 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:bg-zinc-400 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer min-h-[46px]"
+              >
+                <Mail className="w-4 h-4" />
+                <span>{authBusy ? 'Sending Code...' : 'Email Me a 6-Digit Sign-In Code'}</span>
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleVerifyLoginOtp} className="space-y-3">
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 flex items-center justify-between gap-2">
+                <span className="truncate font-semibold">Code sent to <strong>{otpSentTo}</strong></span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpSentTo('');
+                    setOtpCode('');
+                    setAuthError('');
+                    setAuthNotice('');
+                  }}
+                  className="text-xs font-bold text-emerald-800 underline shrink-0 cursor-pointer"
+                >
+                  Change
+                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-zinc-700 mb-1">
+                  Enter 6-Digit Code
+                </label>
+                <input
+                  required
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={otpCode}
+                  onChange={(e) => {
+                    setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    setAuthError('');
+                  }}
+                  placeholder="000000"
+                  className="w-full px-4 py-3 bg-[#F8FAFC] border border-slate-300 rounded-xl text-lg font-mono font-black tracking-[0.35em] text-center text-[#0D1B3E] outline-none focus:bg-white focus:border-[#0066FF] min-h-[48px]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={authBusy || otpCode.length < 6}
+                className="w-full py-3 px-4 rounded-xl bg-[#0066FF] hover:bg-[#0052CC] disabled:bg-slate-300 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer min-h-[46px]"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{authBusy ? 'Verifying...' : 'Unlock My Bookings'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={authBusy || authCooldown > 0}
+                onClick={handleSendLoginOtp as any}
+                className="w-full py-2 text-xs font-bold text-zinc-600 hover:text-zinc-950 disabled:text-zinc-400 cursor-pointer"
+              >
+                {authCooldown > 0 ? `Resend code in ${authCooldown}s` : 'Resend 6-digit code'}
+              </button>
+            </form>
+          )}
+
+          {authNotice && !authError && (
+            <p className="text-xs font-semibold text-emerald-700 text-center">{authNotice}</p>
+          )}
+          {authError && (
+            <p className="text-xs font-bold text-rose-600 text-center">{authError}</p>
+          )}
+
+          <div className="pt-3 border-t border-zinc-100 text-center space-y-2">
+            <p className="text-[11px] text-zinc-500 leading-relaxed">
+              Booked earlier as a guest? Sign in using the exact email you verified at checkout — all your past and upcoming vouchers appear automatically.
+            </p>
+            <button
+              type="button"
+              onClick={() => onNavigate('/help')}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
+            >
+              <LifeBuoy className="w-3.5 h-3.5" />
+              <span>Need help with a booking? Visit Help Center</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-16 w-full font-sans space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -889,66 +1177,97 @@ export default function TripVoucherCenter({
             <span>Back to Home</span>
           </button>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-zinc-950 tracking-tight">
-            My Trips, Confirmations &amp; E-Vouchers
+            My Bookings &amp; Official E-Vouchers
           </h1>
           <p className="text-sm text-zinc-500 mt-1">
-            Check live supplier confirmation status, print your itinerary, or download official travel vouchers.
+            Private trip vault synced live for{' '}
+            <strong className="text-zinc-900">{customerSession?.email || 'Admin View'}</strong>.
           </p>
         </div>
-        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
-          <ShieldCheck className="w-4 h-4 text-emerald-700" />
-          <span>Synced Live with KL Operations Desk</span>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {customerSession && (
+            <button
+              type="button"
+              onClick={fetchMyBookings}
+              disabled={loadingBookings}
+              className="px-3 py-2 rounded-xl bg-white hover:bg-zinc-100 border border-zinc-200 text-xs font-bold text-zinc-800 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingBookings ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigate('/help', activeBooking ? { bookingRef: activeBooking.id } : undefined)}
+            className="px-3 py-2 rounded-xl bg-white hover:bg-zinc-100 border border-zinc-200 text-xs font-bold text-zinc-800 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <LifeBuoy className="w-3.5 h-3.5 text-emerald-700" />
+            <span>Help Center</span>
+          </button>
+          {customerSession && (
+            <button
+              type="button"
+              onClick={async () => {
+                await clearCustomerSession();
+                setPrivateBookings([]);
+              }}
+              className="px-3 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Retrieve Any Booking Form */}
-      <form
-        onSubmit={handleLookup}
-        className="bg-white border border-zinc-200 rounded-2xl p-4 sm:p-5 shadow-xs grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
-      >
-        <div className="md:col-span-4">
-          <label className="block text-xs font-bold text-zinc-600 mb-1">Booking Reference ID</label>
-          <input
-            type="text"
-            value={lookupRef}
-            onChange={(e) => setLookupRef(e.target.value)}
-            placeholder="e.g. GFK842910"
-            className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-bold text-zinc-900 font-mono outline-none focus:border-emerald-600"
-          />
+      {loadError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs font-bold text-rose-800">
+          {loadError}
         </div>
-        <div className="md:col-span-5">
-          <label className="block text-xs font-bold text-zinc-600 mb-1">Registered Booking Email</label>
-          <input
-            type="email"
-            value={lookupContact}
-            onChange={(e) => setLookupContact(e.target.value)}
-            placeholder="traveler@example.com"
-            className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-medium text-zinc-900 outline-none focus:border-emerald-600"
-          />
-        </div>
-        <div className="md:col-span-3">
-          <button
-            type="submit"
-            disabled={lookupBusy}
-            className="w-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-60 text-white py-2.5 px-4 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Search className="w-4 h-4" />
-            <span>{lookupBusy ? 'Verifying...' : 'Retrieve Voucher'}</span>
-          </button>
-        </div>
-        {lookupError && (
-          <p className="md:col-span-12 text-xs font-bold text-rose-600">{lookupError}</p>
-        )}
-      </form>
+      )}
 
-      {/* Recent Bookings Switcher from Device */}
-      {recentBookings.length > 0 && (
-        <div className="space-y-2">
-          <h2 className="text-xs font-extrabold uppercase tracking-wider text-zinc-500">
-            Recent Bookings on This Device
-          </h2>
+      {loadingBookings ? (
+        <GfkBrandLoader
+          settings={globalSettings}
+          variant="section"
+          label="Loading your verified bookings & vouchers..."
+        />
+      ) : visibleBookings.length > 0 ? (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-zinc-500">
+              Your Linked Bookings ({visibleBookings.length})
+            </h2>
+            {activeBooking && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/help', { bookingRef: activeBooking.id })}
+                  className="text-xs font-bold text-emerald-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <LifeBuoy className="w-3.5 h-3.5" />
+                  <span>Need help with #{activeBooking.id}</span>
+                </button>
+                {(activeBooking.paymentStatus === 'PAID' ||
+                  activeBooking.paymentStatus === 'PARTIAL_DEPOSIT' ||
+                  activeBooking.status === 'CONFIRMED' ||
+                  activeBooking.status === 'PAID') &&
+                  activeBooking.pkgId && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/package', { id: activeBooking.pkgId })}
+                      className="text-xs font-bold text-amber-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Star className="w-3.5 h-3.5" />
+                      <span>Write Verified Review</span>
+                    </button>
+                  )}
+              </div>
+            )}
+          </div>
           <div className="flex flex-wrap gap-2">
-            {recentBookings.map((b) => {
+            {visibleBookings.map((b) => {
               const item = getNormalizedItem(b.pkgId);
               const isSelected = activeBooking?.id === b.id;
               return (
@@ -956,14 +1275,23 @@ export default function TripVoucherCenter({
                   key={b.id}
                   type="button"
                   onClick={() => setActiveBookingId(b.id)}
-                  className={`px-3.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`px-3.5 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                     isSelected
-                      ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
-                      : 'bg-white text-zinc-800 border-zinc-200 hover:border-emerald-500'
+                      ? 'bg-[#0066FF] text-white border-[#0066FF] shadow-xs'
+                      : 'bg-white text-[#0D1B3E] border-slate-200 hover:border-[#0066FF]'
                   }`}
                 >
-                  <div className="text-xs font-extrabold font-mono">{b.id}</div>
-                  <div className={`text-[11px] truncate max-w-[200px] ${isSelected ? 'text-emerald-100' : 'text-zinc-500'}`}>
+                  <div className="text-xs font-extrabold font-mono flex items-center gap-2">
+                    <span>{b.id}</span>
+                    <span
+                      className={`text-[10px] font-sans font-bold uppercase ${
+                        isSelected ? 'text-blue-100' : 'text-slate-500'
+                      }`}
+                    >
+                      · {b.status}
+                    </span>
+                  </div>
+                  <div className={`text-[11px] truncate max-w-[220px] ${isSelected ? 'text-blue-100' : 'text-slate-500'}`}>
                     {item?.title || item?.name || b.pkgId} · {b.date}
                   </div>
                 </button>
@@ -971,7 +1299,7 @@ export default function TripVoucherCenter({
             })}
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* Availability Verification States (Hotels & Verification-First Activities) */}
       {isAwaitingHotelVerification && activeBooking && (
@@ -1012,9 +1340,9 @@ export default function TripVoucherCenter({
           <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-zinc-200">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 mb-2">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg">
-                  <CreditCard className="w-3.5 h-3.5 text-indigo-700" />
-                  Stripe Official Invoice Payment Link
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                  <CreditCard className="w-3.5 h-3.5 text-emerald-700" />
+                  Official Invoice Card Checkout
                 </span>
                 <span className="inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wider text-amber-900 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
                   Status: Awaiting Payment (Not Yet Paid &amp; Settled)
@@ -1025,17 +1353,17 @@ export default function TripVoucherCenter({
               </h3>
               <p className="text-xs text-zinc-600 mt-1">
                 Availability confirmed by {activeBooking.supplierName || 'GFK Operations Desk'}
-                {activeBooking.supplierRef ? ` (Ref: ${activeBooking.supplierRef})` : ''}. Pay the exact invoice amount below via Stripe to confirm your booking and receive your <strong>PAID &amp; SETTLED</strong> invoice and E-Voucher.
+                {activeBooking.supplierRef ? ` (Ref: ${activeBooking.supplierRef})` : ''}. Pay the exact invoice amount below by credit/debit card to confirm your booking and receive your <strong>PAID &amp; SETTLED</strong> invoice and E-Voucher.
               </p>
             </div>
-            <div className="bg-indigo-50/80 border border-indigo-200 rounded-2xl px-4 py-3 text-left sm:text-right shrink-0 tabular-nums">
-              <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-800 block">
+            <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl px-4 py-3 text-left sm:text-right shrink-0 tabular-nums">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 block">
                 Exact Invoice Amount Due
               </span>
-              <span className="text-2xl sm:text-3xl font-black text-indigo-950 block mt-0.5">
+              <span className="text-2xl sm:text-3xl font-black text-emerald-950 block mt-0.5">
                 {formatMyr(unlockedPayNowMyr)}
               </span>
-              <span className="text-[11px] font-semibold text-indigo-700 block">
+              <span className="text-[11px] font-semibold text-emerald-700 block">
                 Matches Invoice #{invoiceModel.invoiceNumber}
               </span>
             </div>
@@ -1076,7 +1404,7 @@ export default function TripVoucherCenter({
             )}
             <div className="flex items-center justify-between text-sm font-black text-zinc-950 pt-2 border-t border-zinc-300">
               <span>Invoice Total (Same as PDF Invoice)</span>
-              <span className="text-indigo-700 tabular-nums">{formatMyr(exactInvoiceTotalMyr)}</span>
+              <span className="text-emerald-700 tabular-nums">{formatMyr(exactInvoiceTotalMyr)}</span>
             </div>
           </div>
 
@@ -1090,15 +1418,15 @@ export default function TripVoucherCenter({
               }}
               className={`p-3.5 rounded-2xl border text-left cursor-pointer transition-all ${
                 payMethod === 'stripe' && payPlan === 'full'
-                  ? 'bg-indigo-50/60 border-indigo-600 ring-2 ring-indigo-600/20'
+                  ? 'bg-emerald-50/60 border-emerald-600 ring-2 ring-emerald-600/20'
                   : 'bg-white border-zinc-200 hover:border-zinc-300'
               }`}
             >
               <div className="text-xs font-extrabold text-zinc-950 flex items-center justify-between gap-2">
-                <span>Pay Exact Invoice Amount (Stripe)</span>
-                <CreditCard className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                <span>Pay Exact Invoice by Card</span>
+                <CreditCard className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
               </div>
-              <div className="text-base font-black text-indigo-700 mt-1 tabular-nums">
+              <div className="text-base font-black text-emerald-700 mt-1 tabular-nums">
                 {formatMyr(exactInvoiceDueMyr)}
               </div>
               <div className="text-[11px] text-zinc-500 mt-0.5">
@@ -1115,12 +1443,12 @@ export default function TripVoucherCenter({
                 }}
                 className={`p-3.5 rounded-2xl border text-left cursor-pointer transition-all ${
                   payMethod === 'stripe' && payPlan === 'deposit_30'
-                    ? 'bg-indigo-50/60 border-indigo-600 ring-2 ring-indigo-600/20'
+                    ? 'bg-emerald-50/60 border-emerald-600 ring-2 ring-emerald-600/20'
                     : 'bg-white border-zinc-200 hover:border-zinc-300'
                 }`}
               >
                 <div className="text-xs font-extrabold text-zinc-950 flex items-center justify-between gap-2">
-                  <span>Pay 30% Deposit (Stripe)</span>
+                  <span>Pay 30% Deposit by Card</span>
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                 </div>
                 <div className="text-base font-black text-emerald-700 mt-1 tabular-nums">
@@ -1157,38 +1485,74 @@ export default function TripVoucherCenter({
             </button>
           </div>
 
-          {payMethod === 'stripe' && (
-            <div className="bg-zinc-50 border border-indigo-200 rounded-2xl p-4 space-y-2 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-extrabold text-zinc-900 flex items-center gap-1.5">
-                  <CreditCard className="w-4 h-4 text-indigo-700" />
-                  Stripe Hosted Checkout &middot; Exact Invoice Amount: {formatMyr(unlockedPayNowMyr)}
-                </span>
-                <span className="text-[11px] font-bold text-emerald-700">
-                  PCI-DSS Compliant &middot; Verified by Stripe Webhook
-                </span>
+          {payMethod === 'stripe' ? (
+            <EmbeddedCardPaymentForm
+              intentRequest={{
+                bookingId: activeBooking.id,
+                invoiceNumber: invoiceModel.invoiceNumber,
+                title: `${invoiceModel.documentTitle} #${invoiceModel.invoiceNumber} — ${
+                  activeProduct?.title || activeProduct?.name || activeBooking.pkgId
+                }`,
+                currency: 'MYR',
+                amountPayable: unlockedPayNowMyr,
+                amountMyr: unlockedPayNowMyr,
+                totalTripMyr: exactInvoiceTotalMyr,
+                balanceDueMyr:
+                  isCompletePackageUnlocked && payPlan === 'deposit_30'
+                    ? Math.max(0, exactInvoiceTotalMyr - unlockedPayNowMyr)
+                    : 0,
+                paymentPlan:
+                  isCompletePackageUnlocked && payPlan === 'deposit_30' ? 'deposit_30' : 'full',
+                customerEmail: activeBooking.email || '',
+                customerName: activeBooking.client || 'Traveler',
+                customerPhone: activeBooking.phone,
+                pax: activeBooking.pax || activeBooking.adults || 1,
+                date: activeBooking.date,
+                itemId: activeBooking.pkgId
+              }}
+              disabled={payingUnlocked || !onPayUnlockedBooking}
+              submitLabel={
+                isCompletePackageUnlocked && payPlan === 'deposit_30'
+                  ? `Pay 30% Deposit (${formatMyr(unlockedPayNowMyr)}) & Confirm Booking`
+                  : `Pay ${formatMyr(unlockedPayNowMyr)} & Confirm Booking (Paid & Settled)`
+              }
+              onPaymentSucceeded={handleUnlockedEmbeddedCardSuccess}
+              onFallbackToBankTransfer={() => {
+                setPayMethod('bank_transfer');
+                setPayPlan('approved_arrangement');
+              }}
+            />
+          ) : (
+            <>
+              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 space-y-2 text-xs">
+                <p className="text-amber-950">
+                  Beneficiary: <strong>{globalSettings.bankAccountName || 'GFK HOLIDAYS SDN BHD'}</strong> ·{' '}
+                  Bank: <strong>{globalSettings.bankPartner || 'Maybank'}</strong> · Account:{' '}
+                  <strong className="font-mono break-all">{globalSettings.bankAccountNumber || '5141 2345 6789'}</strong>
+                </p>
+                <input
+                  type="text"
+                  value={payArrangementNote}
+                  onChange={(e) => setPayArrangementNote(e.target.value)}
+                  placeholder="Optional remittance reference or scheduled transfer note..."
+                  className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-medium text-zinc-900 outline-none"
+                />
               </div>
-              <p className="text-zinc-600 leading-relaxed">
-                For your security, card details are never entered on this page. Clicking below redirects you to Stripe&apos;s encrypted checkout (or notifies our Kuala Lumpur desk if manual billing mode is active).
-              </p>
-            </div>
-          )}
 
-          {payMethod === 'bank_transfer' && (
-            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 space-y-2 text-xs">
-              <p className="text-amber-950">
-                Beneficiary: <strong>{globalSettings.bankAccountName || 'GFK HOLIDAYS SDN BHD'}</strong> ·{' '}
-                Bank: <strong>{globalSettings.bankPartner || 'Maybank'}</strong> · Account:{' '}
-                <strong className="font-mono break-all">{globalSettings.bankAccountNumber || '5141 2345 6789'}</strong>
-              </p>
-              <input
-                type="text"
-                value={payArrangementNote}
-                onChange={(e) => setPayArrangementNote(e.target.value)}
-                placeholder="Optional remittance reference or scheduled transfer note..."
-                className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-medium text-zinc-900 outline-none"
-              />
-            </div>
+              <button
+                type="button"
+                disabled={payingUnlocked || !onPayUnlockedBooking}
+                onClick={handlePayNowClick}
+                className="w-full bg-zinc-950 hover:bg-zinc-800 disabled:bg-zinc-400 text-white py-4 px-6 rounded-2xl text-sm sm:text-base font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-md transition-all"
+              >
+                <FileText className="w-5 h-5 shrink-0" />
+                <span>
+                  {payingUnlocked
+                    ? 'Recording Bank Transfer Request...'
+                    : `Submit Bank Transfer Notification · ${formatMyr(exactInvoiceDueMyr)}`}
+                </span>
+              </button>
+            </>
           )}
 
           {activeBooking.paymentLinkUrl && !activeBooking.paymentLinkUrl.includes('/my-bookings') && (
@@ -1196,35 +1560,17 @@ export default function TripVoucherCenter({
               href={activeBooking.paymentLinkUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="w-full bg-zinc-950 hover:bg-zinc-800 text-white py-3 px-6 rounded-xl text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
+              className="w-full bg-zinc-100 hover:bg-zinc-200 text-zinc-900 py-2.5 px-5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 border border-zinc-200"
             >
-              <CreditCard className="w-4 h-4 shrink-0" />
-              <span>Open Custom External Stripe Payment Link ({formatMyr(unlockedPayNowMyr)})</span>
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
+              <span>Open Alternate Invoice Payment Link ({formatMyr(unlockedPayNowMyr)})</span>
             </a>
           )}
-
-          <button
-            type="button"
-            disabled={payingUnlocked || !onPayUnlockedBooking}
-            onClick={handlePayNowClick}
-            className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-zinc-400 text-white py-4 px-6 rounded-2xl text-sm sm:text-base font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-md transition-all"
-          >
-            <CreditCard className="w-5 h-5 shrink-0" />
-            <span>
-              {payingUnlocked
-                ? `Processing Stripe Payment (${formatMyr(unlockedPayNowMyr)})...`
-                : payMethod === 'bank_transfer'
-                ? `Submit Bank Transfer Notification · ${formatMyr(exactInvoiceDueMyr)}`
-                : isCompletePackageUnlocked && payPlan === 'deposit_30'
-                ? `Pay 30% Deposit via Stripe (${formatMyr(unlockedPayNowMyr)}) & Confirm Booking`
-                : `Pay ${formatMyr(unlockedPayNowMyr)} via Stripe & Confirm Booking (Paid & Settled)`}
-            </span>
-          </button>
         </div>
       )}
 
       {/* Active Official E-Voucher */}
-      {activeBooking ? (
+      {!loadingBookings && (activeBooking ? (
         <OfficialVoucherCard
           booking={activeBooking}
           product={activeProduct}
@@ -1238,16 +1584,34 @@ export default function TripVoucherCenter({
           onRefreshSupplierTicket={onRefreshSupplierTicket}
         />
       ) : (
-        <div className="bg-white border border-zinc-200 rounded-3xl p-10 text-center space-y-3">
+        <div className="bg-white border border-zinc-200 rounded-3xl p-10 text-center space-y-4">
           <CheckCircle2 className="w-10 h-10 text-zinc-300 mx-auto" />
-          <h3 className="text-base font-extrabold text-zinc-900">
-            Look up any GFK Holidays reservation above
-          </h3>
-          <p className="text-xs text-zinc-500 max-w-md mx-auto">
-            After completing a booking, your confirmation reference and official downloadable E-Voucher are automatically saved here for instant access before and during travel.
-          </p>
+          <div className="space-y-1">
+            <h3 className="text-base font-extrabold text-zinc-900">
+              No bookings linked to {customerSession?.email || 'this account'} yet
+            </h3>
+            <p className="text-xs text-zinc-500 max-w-md mx-auto leading-relaxed">
+              When you book an experience using this email address, your official voucher, invoice, and live status appear automatically in this private vault.
+            </p>
+          </div>
+          <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => onNavigate('/search')}
+              className="px-5 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold cursor-pointer"
+            >
+              Explore Experiences
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/help')}
+              className="px-5 py-2.5 rounded-xl bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-900 text-xs font-bold cursor-pointer"
+            >
+              Contact Support
+            </button>
+          </div>
         </div>
-      )}
+      ))}
     </div>
   );
 }

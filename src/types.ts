@@ -4,9 +4,44 @@ export interface DayItinerary {
   activities: string;
 }
 
-export interface RoomCategory {
+export type PublishStatus = 'draft' | 'published';
+
+export type OtaPlatformId =
+  | 'getyourguide'
+  | 'viator'
+  | 'tripadvisor'
+  | 'klook'
+  | 'tripcom';
+
+export interface DestinationSpotlight {
+  id: string;
   name: string;
-  price: number;
+  region?: string;
+  subtitle?: string;
+  imageUrl: string;
+  startingPriceRm?: number;
+  filterDestination: string;
+  enabled?: boolean;
+}
+
+export interface ServiceOption {
+  id?: string;
+  name: string;
+  price: number; // Adult / unit price (MYR)
+  childPrice?: number; // Child price (MYR)
+  originalPrice?: number; // Strike-through MSRP (MYR) for auto -X% discount badge
+  durationLabel?: string; // e.g. "20 minutes", "2 hours", "Full Day"
+  location?: string; // e.g. "118 Mall", "KLIA Terminal 1"
+  operatingHours?: string; // e.g. "10:00 - 22:00"
+  spotsLeft?: number | null; // Optional scarcity badge ("Only N spots left")
+  reservePolicy?: string; // e.g. "Reserve now and pay later"
+  cancellationPolicy?: string; // e.g. "Cancel for free up to 24 hours before"
+  description?: string;
+  pax?: number; // Room occupancy (Hotels) / Max pax (Transfers)
+  vehicleKey?: 'car' | 'mpv' | 'van7' | 'van13';
+}
+
+export interface RoomCategory extends ServiceOption {
   pax: number;
 }
 
@@ -27,9 +62,7 @@ export interface SupplierQuestionAnswer {
   answer: string;
 }
 
-export interface TicketCategory {
-  name: string;
-  price: number;
+export interface TicketCategory extends ServiceOption {
   description: string;
   supplierOptionId?: string;
   supplierTicketTypeId?: string;
@@ -248,6 +281,8 @@ export interface Booking {
   chargedAmount?: number;
   chargedAmountInr?: number;
   stripeSessionId?: string;
+  stripePaymentIntentId?: string;
+  paymentMode?: 'sandbox' | 'live';
   paymentLinkUrl?: string;
   stripeCheckoutUrl?: string;
   agentId: string | null; // null for direct customers
@@ -321,6 +356,21 @@ export interface Package {
   tags: string[];
   description: string;
   itinerary?: DayItinerary[];
+  packageOptions?: ServiceOption[];
+  publishStatus?: PublishStatus;
+  productLanguage?: string;
+  productTypeCategory?: string;
+  referenceCode?: string;
+  keywords?: string[];
+  guideInfo?: string;
+  meetingInstructions?: string;
+  subtitle?: string;
+  highlights?: string[];
+  inclusions?: string[];
+  exclusions?: string[];
+  meetingPoint?: string;
+  durationLabel?: string;
+  cancellationPolicy?: string;
   instructions?: string;
   termsAndConditions?: string;
   importantInfo?: string;
@@ -332,13 +382,20 @@ export interface Package {
   requiresAvailabilityCheck?: boolean;
   validityDays?: number;
   allowResale?: boolean;
+  bestTime?: string;
+  marketplaceEnabled?: boolean;
+  listedOtas?: OtaPlatformId[];
+  getyourguideUrl?: string;
+  klookUrl?: string;
   viatorUrl?: string;
   tripadvisorUrl?: string;
+  tripcomUrl?: string;
 }
 
 export interface TransportRoute {
   id: string;
   name: string;
+  location?: string;
   image: string;
   mediaUrls?: string[];
   videoUrl?: string;
@@ -348,6 +405,24 @@ export interface TransportRoute {
   mpv: number;    // price for 4-5 Pax
   van7: number;   // price for 6-7 Pax
   van13: number;  // price for 8-13 Pax
+  childPrice?: number;
+  originalPrice?: number;
+  transferOptions?: ServiceOption[];
+  publishStatus?: PublishStatus;
+  productLanguage?: string;
+  productTypeCategory?: string;
+  referenceCode?: string;
+  keywords?: string[];
+  guideInfo?: string;
+  meetingInstructions?: string;
+  subtitle?: string;
+  description?: string;
+  highlights?: string[];
+  inclusions?: string[];
+  exclusions?: string[];
+  meetingPoint?: string;
+  durationLabel?: string;
+  cancellationPolicy?: string;
   instructions?: string;
   termsAndConditions?: string;
   importantInfo?: string;
@@ -358,8 +433,14 @@ export interface TransportRoute {
   instantVoucher?: boolean;
   validityDays?: number;
   allowResale?: boolean;
+  bestTime?: string;
+  marketplaceEnabled?: boolean;
+  listedOtas?: OtaPlatformId[];
+  getyourguideUrl?: string;
+  klookUrl?: string;
   viatorUrl?: string;
   tripadvisorUrl?: string;
+  tripcomUrl?: string;
 }
 
 export interface Hotel {
@@ -373,8 +454,24 @@ export interface Hotel {
   reviews?: number;
   cat: '3-Star' | '4-Star' | '5-Star' | 'Resort' | 'Regional';
   price: number; // nightly rate
+  childPrice?: number;
   originalPrice?: number;
   contractBadge?: string;
+  publishStatus?: PublishStatus;
+  productLanguage?: string;
+  productTypeCategory?: string;
+  referenceCode?: string;
+  keywords?: string[];
+  guideInfo?: string;
+  meetingInstructions?: string;
+  subtitle?: string;
+  description?: string;
+  highlights?: string[];
+  inclusions?: string[];
+  exclusions?: string[];
+  meetingPoint?: string;
+  durationLabel?: string;
+  cancellationPolicy?: string;
   roomCategories?: RoomCategory[];
   instructions?: string;
   termsAndConditions?: string;
@@ -383,8 +480,14 @@ export interface Hotel {
   childPolicy?: string;
   featuredContract?: boolean;
   trending?: boolean;
+  bestTime?: string;
+  marketplaceEnabled?: boolean;
+  listedOtas?: OtaPlatformId[];
+  getyourguideUrl?: string;
+  klookUrl?: string;
   viatorUrl?: string;
   tripadvisorUrl?: string;
+  tripcomUrl?: string;
 }
 
 export interface Ticket {
@@ -398,7 +501,23 @@ export interface Ticket {
   rating?: number;
   reviews?: number;
   price: number;
+  childPrice?: number;
   originalPrice?: number;
+  publishStatus?: PublishStatus;
+  productLanguage?: string;
+  productTypeCategory?: string;
+  referenceCode?: string;
+  keywords?: string[];
+  guideInfo?: string;
+  meetingInstructions?: string;
+  subtitle?: string;
+  description?: string;
+  highlights?: string[];
+  inclusions?: string[];
+  exclusions?: string[];
+  meetingPoint?: string;
+  durationLabel?: string;
+  cancellationPolicy?: string;
   info: string; // cancellation, etc.
   addInfo: string; // timings, slot info
   ticketCategories?: TicketCategory[];
@@ -413,11 +532,14 @@ export interface Ticket {
   requiresAvailabilityCheck?: boolean;
   validityDays?: number; // 0 = fixed travel date/slot; 15 / 30 / 90 = open days from payment
   allowResale?: boolean;
+  bestTime?: string;
   marketplaceEnabled?: boolean;
+  listedOtas?: OtaPlatformId[];
   getyourguideUrl?: string;
   klookUrl?: string;
   viatorUrl?: string;
   tripadvisorUrl?: string;
+  tripcomUrl?: string;
   // External Supplier API linkage (GlobalTix API Connect v2)
   supplierProvider?: SupplierProviderId;
   supplierProductId?: string;
@@ -497,15 +619,37 @@ export interface Allotment {
   bookedSlots: number; // quantity currently booked
 }
 
-export interface Review {
+export type ReviewStatus = 'pending' | 'approved' | 'rejected';
+export type ReviewProductType = 'package' | 'ticket' | 'hotel' | 'transport' | 'general';
+export type ReviewSource = 'customer_web' | 'verified_booking' | 'admin_import';
+
+export interface CustomerReview {
   id: string;
-  itemId: string;
-  author: string;
+  productId: string;
+  productTitle?: string;
+  productType?: ReviewProductType;
+  userName: string;
+  country?: string;
   rating: number;
-  content: string;
+  title?: string;
+  comment: string;
+  date: string;
   createdAt: string;
-  reply?: string; // Admin reply
+  status: ReviewStatus;
+  verifiedBooking: boolean;
+  purchaseVerified?: boolean;
+  verifiedBookingId?: string;
+  bookingRef?: string;
+  source?: ReviewSource;
+  featured?: boolean;
+  avatar?: string;
+  adminReply?: string;
+  adminRepliedAt?: string;
+  moderatedBy?: string;
+  moderatedAt?: string;
 }
+
+export type Review = CustomerReview;
 
 export interface CustomerMediaItem {
   id: string;
@@ -574,6 +718,7 @@ export interface AvailableFlight {
   cabinClass?: string;
   baggage?: string;
   notes?: string;
+  enabled?: boolean;
 }
 
 export interface FlightInquiry {
@@ -605,6 +750,7 @@ export interface PackagePoster {
   priceLabel: string;
   validUntil?: string;
   linkedPackageId?: string;
+  enabled?: boolean;
 }
 
 export interface GlobalSettings {
@@ -658,6 +804,7 @@ export interface GlobalSettings {
   otaSectionSubtitle?: string;
   availableFlights?: AvailableFlight[];
   packagePosters?: PackagePoster[];
+  destinationSpotlights?: DestinationSpotlight[];
   seoTitle?: string;
   seoDescription?: string;
   seoKeywords?: string;
@@ -691,6 +838,260 @@ export interface GlobalSettings {
   cancellationPolicyHeadline?: string;
   invoiceConfig?: InvoiceTemplateConfig;
   supplierApiConfig?: SupplierApiConfig;
+  bookingLanguages?: BookingLanguageOption[];
+  loaderConfig?: GfkLoaderConfig;
+  siteCopy?: SiteCopyOverrides;
+  helpCenterConfig?: HelpCenterConfig;
+  smartSearchConfig?: SmartSearchConfig;
+  headingAnimations?: HeadingAnimationsConfig;
+  serviceModules?: ServiceModuleSetting[];
+}
+
+export type HeadingAnimationPreset = 'energetic' | 'minimal' | 'festive' | 'static';
+export type HeadingAnimationSpeed = 'gentle' | 'normal' | 'lively';
+export type HeadingMotionStyle =
+  | 'auto'
+  | 'bounce'
+  | 'float'
+  | 'pulse'
+  | 'slide'
+  | 'swing'
+  | 'static';
+export type HeadingColorTheme =
+  | 'ocean_cobalt'
+  | 'sunset_coral'
+  | 'emerald_lagoon'
+  | 'royal_violet'
+  | 'obsidian_gold'
+  | 'custom';
+export type HeadingPoseId =
+  | 'fire_glow'
+  | 'color_wave'
+  | 'tickets_hi'
+  | 'tickets_jumping'
+  | 'hotel_checkin'
+  | 'hotel_sleeping'
+  | 'hotel_bellhop'
+  | 'transfer_running'
+  | 'transfer_car'
+  | 'transfer_van'
+  | 'seasonal_cycle'
+  | 'seasonal_palm'
+  | 'flight_boarding'
+  | 'flight_soaring'
+  | 'visa_thankyou'
+  | 'visa_stamp'
+  | 'explorer_map'
+  | 'explorer_camera'
+  | 'dining_cruise'
+  | 'dining_cloche'
+  | 'none';
+
+export interface HeadingAnimationItemConfig {
+  enabled: boolean;
+  pose: HeadingPoseId;
+  characterPosition?: 'front' | 'end';
+  motionStyle?: HeadingMotionStyle;
+  colorAnimation?: boolean;
+  colorTheme?: HeadingColorTheme;
+  customColorFrom?: string;
+  customColorTo?: string;
+  bubbleText?: string;
+  showFire?: boolean;
+  firePosition?: 'below' | 'behind';
+}
+
+export interface HeadingAnimationsConfig {
+  enabled: boolean;
+  preset: HeadingAnimationPreset;
+  speed: HeadingAnimationSpeed;
+  scrollPlaneEnabled: boolean;
+  scrollPlaneScope: 'mobile_only' | 'all_devices' | 'desktop_only' | 'off';
+  bubblesClearedV2?: boolean;
+  desktopPlaneEnabledV2?: boolean;
+  sections: Record<string, HeadingAnimationItemConfig>;
+}
+
+export interface ServiceModuleSetting {
+  key: string;
+  label: string;
+  subtitle?: string;
+  route?: string;
+  visible: boolean;
+  bookable: boolean;
+  comingSoonNote?: string;
+  isCustom?: boolean;
+  accentColor?: string;
+}
+
+export type VisaProcessingType = 'mdac' | 'evisa' | 'sticker' | 'transit' | 'outbound';
+
+export interface VisaPackage {
+  id: string;
+  title: string;
+  country: string;
+  visaType: VisaProcessingType;
+  processingDays: string;
+  validityLabel: string;
+  feeMyr: number;
+  originalFeeMyr?: number;
+  subtitle?: string;
+  description: string;
+  requiredDocuments: string[];
+  inclusions?: string[];
+  notes?: string;
+  instantAssist?: boolean;
+  featured?: boolean;
+  publishStatus?: PublishStatus;
+}
+
+export type VisaApplicationStatus = 'NEW' | 'DOCS_REVIEW' | 'SUBMITTED' | 'APPROVED' | 'CLOSED';
+
+export interface VisaApplication {
+  id: string;
+  visaId: string;
+  visaTitle: string;
+  country: string;
+  mode: 'direct_apply' | 'inquiry';
+  applicantName: string;
+  applicantEmail: string;
+  applicantPhone: string;
+  nationality: string;
+  passportNumber?: string;
+  travelDate: string;
+  applicantsCount: number;
+  totalFeeMyr: number;
+  notes?: string;
+  status: VisaApplicationStatus;
+  adminNotes?: string;
+  createdAt: string;
+}
+
+export interface SmartSearchConfig {
+  mode: 'catalog_only' | 'auto';
+  voiceSearchEnabled?: boolean;
+  brandBadgeLabel?: string;
+  defaultSummaryTemplate?: string;
+  packagesTemplate?: string;
+  ticketsTemplate?: string;
+  hotelsTemplate?: string;
+  transfersTemplate?: string;
+  flightsTemplate?: string;
+  fallbackTemplate?: string;
+  quickPrompts?: string[];
+}
+
+export interface BookingLanguageOption {
+  id: string;
+  code: string;
+  label: string;
+  region?: string;
+  enabled: boolean;
+}
+
+export type GfkLoaderStyle =
+  | 'breathing_glow'
+  | 'ambient_pulse'
+  | 'orbit_halo'
+  | 'minimal_shimmer';
+
+export interface GfkLoaderConfig {
+  enabled: boolean;
+  style: GfkLoaderStyle;
+  glowColor: string;
+  tagline: string;
+}
+
+export interface SiteCopyOverrides {
+  brandName?: string;
+  brandSubline?: string;
+  navPackages?: string;
+  navTickets?: string;
+  navHotels?: string;
+  navTransport?: string;
+  navFlights?: string;
+  navVisa?: string;
+  navMyBookings?: string;
+  navHelpCenter?: string;
+  productCheckAvailabilityCta?: string;
+  productContinueCheckoutCta?: string;
+  productHighlightsHeading?: string;
+  productDescriptionHeading?: string;
+  productIncludesHeading?: string;
+  productExcludesHeading?: string;
+  productImportantInfoHeading?: string;
+  productMeetingPointHeading?: string;
+  productReviewsHeading?: string;
+  checkoutStep1Title?: string;
+  checkoutStep1Subtitle?: string;
+  checkoutStep2Title?: string;
+  checkoutStep3Title?: string;
+  checkoutConfirmCta?: string;
+  myBookingsTitle?: string;
+  myBookingsSubtitle?: string;
+  myBookingsGateTitle?: string;
+  myBookingsGateSubtitle?: string;
+  reviewsVerifiedNotice?: string;
+  helpCenterTitle?: string;
+  helpCenterSubtitle?: string;
+  footerTagline?: string;
+  companyAddress?: string;
+  modeTogglePrimary?: string;
+  modeToggleSecondary?: string;
+  discoverCtaLabel?: string;
+  discoverDestinationLabel?: string;
+  discoverOriginLabel?: string;
+  discoverLengthLabel?: string;
+  discoverTravellersLabel?: string;
+}
+
+export interface HelpCenterConfig {
+  headline: string;
+  subtitle: string;
+  whatsappNumber: string;
+  supportEmail: string;
+  supportPhone: string;
+  workingHours: string;
+  emergencyNote?: string;
+}
+
+export type HelpArticleCategory =
+  | 'Bookings & Vouchers'
+  | 'Payments & Refunds'
+  | 'Attraction Tickets'
+  | 'Hotels & Packages'
+  | 'Airport Transfers'
+  | 'General Support';
+
+export interface HelpArticle {
+  id: string;
+  category: HelpArticleCategory;
+  question: string;
+  answer: string;
+  sortOrder: number;
+  published: boolean;
+  updatedAt?: string;
+}
+
+export type SupportTicketStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED';
+
+export interface SupportTicket {
+  id: string;
+  ticketCode: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone?: string;
+  bookingRef?: string;
+  bookingMatched?: boolean;
+  category: string;
+  subject: string;
+  message: string;
+  status: SupportTicketStatus;
+  adminReply?: string;
+  repliedAt?: string;
+  repliedBy?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface InvoiceTemplateConfig {

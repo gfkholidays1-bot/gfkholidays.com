@@ -152,14 +152,14 @@ export function buildSecurityHeadersMiddleware(): express.RequestHandler {
     "object-src 'none'",
     "form-action 'self' https://checkout.stripe.com https://*.stripe.com",
     isProd
-      ? "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://js.stripe.com https://www.gstatic.com https://*.firebaseapp.com"
-      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://js.stripe.com https://www.gstatic.com https://*.firebaseapp.com",
+      ? "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://js.stripe.com https://m.stripe.network https://www.gstatic.com https://*.firebaseapp.com"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://js.stripe.com https://m.stripe.network https://www.gstatic.com https://*.firebaseapp.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:*",
     "media-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:*",
-    "connect-src 'self' https://*.googleapis.com https://accounts.google.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.stripe.com https://checkout.stripe.com https://open.er-api.com https://api.frankfurter.app https://ipwho.is https://api.bigdatacloud.net https://nominatim.openstreetmap.org wss: ws:",
-    "frame-src 'self' https://checkout.stripe.com https://js.stripe.com https://accounts.google.com https://*.firebaseapp.com https://*.googleusercontent.com https://www.youtube.com https://player.vimeo.com",
+    "connect-src 'self' https://*.googleapis.com https://accounts.google.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.stripe.com https://checkout.stripe.com https://r.stripe.com https://m.stripe.network https://open.er-api.com https://api.frankfurter.app https://ipwho.is https://api.bigdatacloud.net https://nominatim.openstreetmap.org wss: ws:",
+    "frame-src 'self' https://checkout.stripe.com https://js.stripe.com https://hooks.stripe.com https://m.stripe.network https://accounts.google.com https://*.firebaseapp.com https://*.googleusercontent.com https://www.youtube.com https://player.vimeo.com",
     // Iframe-compatible framing policy (supports AI Studio preview + same-origin without X-Frame-Options: DENY)
     "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com https://*.google.com https://*.googleusercontent.com"
   ].join('; ');
